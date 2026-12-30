@@ -1,7 +1,8 @@
 """Prepare the portable build's eframe path override from a reviewed Cargo archive.
 
 Run from the checkout with Python 3.11 or newer. Pass the registry Cargo.toml
-reported by the initial locked metadata query and a new directory under target/.
+reported by the initial locked metadata query and a directory under target/.
+Reusing a stable path requires an exact match against the locked crate.
 The registry remains untouched. Cargo receives the generated override.toml on
 both the second metadata query and the build.
 """
@@ -14,6 +15,8 @@ import re
 import sys
 import tarfile
 import tomllib
+
+from source_bundle import is_folder
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
@@ -72,7 +75,33 @@ def portable_files(data):
     return files
 
 
-def stage(manifest, out):
+def verify_tree(out, expected):
+    """Check every file, including the path override. Refuse extra folders and links."""
+    folders = {parent for path in expected for parent in path.parents}
+    pending = [Path(".")]
+    found = set()
+    if not is_folder(out):
+        raise ValueError("Expected the eframe staging directory")
+    while pending:
+        folder = pending.pop()
+        for item in (out / folder).iterdir():
+            rel = folder / item.name
+            if is_folder(item):
+                if rel not in folders:
+                    raise ValueError(f"Unexpected staged directory: {rel}")
+                pending.append(rel)
+                continue
+            body = expected.get(rel)
+            info = item.stat()
+            if (body is None or info.st_nlink != 1 or info.st_size != len(body)
+                    or item.read_bytes() != body):
+                raise ValueError(f"Unexpected or changed staged file: {rel}")
+            found.add(rel)
+    if found != expected.keys():
+        raise ValueError("Incomplete staged eframe copy")
+
+
+def stage(manifest, out, *, reuse_verified=False, check=False):
     out = out.absolute()
     target = ROOT / "target"
     if out == target or not out.is_relative_to(target) or out.resolve() != out:
@@ -80,24 +109,29 @@ def stage(manifest, out):
     files = portable_files(checked_archive(manifest))
     if files["Cargo.toml"] != manifest.read_bytes():
         raise ValueError("Registry manifest differs from the reviewed archive")
-    out.mkdir(parents=True, exist_ok=False)
-    directory = out / CRATE
-    for name, body in files.items():
-        path = directory / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("xb") as stream:
-            stream.write(body)
-    paths = json.dumps([directory.as_posix()], ensure_ascii=False)
-    with (out / "override.toml").open("x", encoding="utf-8", newline="\n") as stream:
-        stream.write(f"paths = {paths}\n")
+    paths = json.dumps([(out / CRATE).as_posix()], ensure_ascii=False)
+    expected = {Path(CRATE) / name: body for name, body in files.items()}
+    expected[Path("override.toml")] = f"paths = {paths}\n".encode()
+    if not check and not (reuse_verified and out.exists()):
+        out.mkdir(parents=True, exist_ok=False)
+        for name, body in expected.items():
+            path = out / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as stream:
+                stream.write(body)
+    verify_tree(out, expected)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--reuse-verified", action="store_true",
+                      help="Accept an existing copy only after checking the complete tree")
+    mode.add_argument("--check", action="store_true", help="Verify an existing copy without writing")
     args = parser.parse_args()
-    stage(args.manifest, args.out)
+    stage(args.manifest, args.out, reuse_verified=args.reuse_verified, check=args.check)
 
 
 if __name__ == "__main__":

@@ -47,8 +47,11 @@ in separate output directories.
 
 Cargo runs one job at a time. The [staging helper](tools/stage_eframe.py) reads the cached crates.io
 archive of eframe 0.33.3, checks it against the lockfile and the reviewed inventory, and creates
-a private build copy in `target/`. It omits the fallback artwork and replaces its loader with an
-empty icon. RustCap supplies its own icon. An isolated Cargo path override is used only for this
+a private build copy in `target/rustcap-eframe-v1/`. The stable location keeps random folder
+names out of the compiled programs. Before and after compilation the helper compares the
+entire copy and Cargo override with the expected bytes. If they differ, inspect the staged
+files and use a fresh checkout. The helper never repairs an existing copy in place.
+It omits the fallback artwork and replaces its loader with an empty icon. RustCap supplies its own icon. An isolated Cargo path override is used only for this
 build. The original registry, the lockfile and ordinary Cargo builds remain unchanged. A custom
 registry or vendored cache needs separate review before using this script.
 
@@ -326,7 +329,8 @@ they work.
 
 ## Compare two builds
 
-The linker uses `/Brepro`, paths are remapped and ZIP entries get the time of the base commit.
+MSVC uses `/Brepro`. LLVM-MinGW omits the linker timestamp and uses a zero timestamp on
+converted resources. Both builds remap local paths and give ZIP entries the base commit time.
 For an independent check, use two clean local copies with the same line endings, compiler, SDK
 and linker. Compare `SHA256SUMS.txt` before comparing the ZIP hashes. A second run in the same
 checkout can reuse Cargo artifacts and alone cannot establish reproducibility.

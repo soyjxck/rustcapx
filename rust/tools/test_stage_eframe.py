@@ -110,6 +110,45 @@ class StageEframeTests(unittest.TestCase):
             with self.subTest(name=extra.name), self.assertRaisesRegex(ValueError, "archive member"):
                 stage.portable_files(self.bundle(extra))
 
+    def test_fixed_path_is_rechecked_without_overwriting_anything(self):
+        with self.assertRaises(FileNotFoundError):
+            stage.stage(self.manifest, self.out, check=True)
+        self.assertFalse(self.out.exists())
+        stage.stage(self.manifest, self.out, reuse_verified=True)
+        crate = self.out / stage.CRATE
+        config = self.out / "override.toml"
+        before = config.stat().st_mtime_ns
+        stage.stage(self.manifest, self.out, reuse_verified=True)
+        stage.stage(self.manifest, self.out, check=True)
+        self.assertEqual(before, config.stat().st_mtime_ns)
+        for file in (config, crate / "src/lib.rs", crate / stage.NATIVE):
+            original = file.read_bytes()
+            file.write_bytes(b"changed")
+            for mode in ({"check": True}, {"reuse_verified": True}):
+                with self.subTest(file=file.name, mode=mode), self.assertRaises(ValueError):
+                    stage.stage(self.manifest, self.out, **mode)
+                self.assertEqual(file.read_bytes(), b"changed")
+            file.write_bytes(original)
+        (crate / "LICENSE-MIT").unlink()
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            stage.stage(self.manifest, self.out, reuse_verified=True)
+
+    def test_stable_copy_rejects_extra_files_folders_and_hard_links(self):
+        stage.stage(self.manifest, self.out)
+        crate = self.out / stage.CRATE
+        extra = crate / "build.rs"
+        extra.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "staged file"):
+            stage.stage(self.manifest, self.out, reuse_verified=True)
+        extra.unlink()
+        extra.mkdir()
+        with self.assertRaisesRegex(ValueError, "staged directory"):
+            stage.stage(self.manifest, self.out, check=True)
+        extra.rmdir()
+        (self.root / "alias").hardlink_to(crate / "Cargo.toml")
+        with self.assertRaisesRegex(ValueError, "staged file"):
+            stage.stage(self.manifest, self.out, check=True)
+
     def test_destination_is_fresh_and_inside_target(self):
         for out in [self.root / "outside", self.root / "target", self.out / ".." / ".." / "outside"]:
             with self.subTest(out=out), self.assertRaises(ValueError):

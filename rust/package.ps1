@@ -618,11 +618,13 @@ try
     {
         throw 'Review the eframe version and source before packaging.'
     }
-    $stage = 'target/eframe-' + [guid]::NewGuid().ToString('N')
+    # Cargo uses the staged path in crate identities. A per-run GUID changes all three binaries.
+    $stage = 'target/rustcap-eframe-v1'
     $stagedCrate = [IO.Path]::GetFullPath((Join-Path $repositoryRoot "$stage/eframe-0.33.3"))
     $manifestArgument = '"' + $original[0].manifest_path + '"'
-    $null = Invoke-Tool $python @('-B', '-X', 'utf8', 'rust/tools/stage_eframe.py',
+    $stageArguments = @('-B', '-X', 'utf8', 'rust/tools/stage_eframe.py',
         '--manifest', $manifestArgument, '--out', $stage)
+    $null = Invoke-Tool $python ($stageArguments + '--reuse-verified')
     $override = @('--config', "$stage/override.toml")
     $metadata = ConvertFrom-Json -InputObject (Invoke-Tool $cargo ($metadataArguments + $override))
     $staged = @($metadata.packages | Where-Object { $_.name -ceq 'eframe' })
@@ -633,6 +635,7 @@ try
         throw 'Cargo did not resolve the staged eframe manifest.'
     }
     $messages = Invoke-Tool $cargo ($buildArguments + $override)
+    $null = Invoke-Tool $python ($stageArguments + '--check')
 }
 finally
 {
