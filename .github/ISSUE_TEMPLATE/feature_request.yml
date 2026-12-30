@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest an improvement to a RustCap workflow.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check existing requests first. Keep recordings, private paths and credentials out of this public form.
+        Report suspected vulnerabilities privately using SECURITY.md.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What would you like to do?
+      description: Describe the task and where you get stuck today.
+      placeholder: I want to compare the same time range across three runs without selecting it three times.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a good result look like?
+      description: A short example with invented values helps.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Is there a workaround?
+      description: Mention any constraints, such as needing a borderless window or an offline workflow.

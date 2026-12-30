@@ -1,8 +1,25 @@
 # Contributing to RustCap
 
+## Report a bug
+
+Check existing issues for the same behavior. If you find a match, add any new steps or evidence there. Otherwise, choose **Issues → New issue → Bug report** when available. For possible vulnerabilities or unintended data disclosure, follow the [security policy](SECURITY.md) instead.
+
+Start with the RustCap version or commit, Windows version, steps, expected result and actual result. A source build and a live game are both optional.
+
+- **Analysis or replay.** Try the [built-in sample](rust/README.md#try-it-without-a-game) or a [synthetic CSV](fixtures/synthetic/recordings/). Give the run, selected time range, timing view (Present, Display or Application) and the value you expected.
+- **Capture or overlay.** Say whether readings advanced, whether the HUD appeared during monitoring and recording, and whether the saved run reopened. Include the capture source, game version, graphics API, window mode, GPU and driver if known. Mention frame generation, limiters and other overlays.
+
+Share a short redacted message or an example with invented values. Keep recordings, traces, crash dumps and full logs private. Crop out account names, paths, device IDs and unrelated windows. Leave protections enabled and skip live reproduction if a game's rules are unclear.
+
 ## Build and check a change
 
-Use a current stable x64 Rust MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. Run these commands from the repository root in PowerShell.
+Use stable Rust for Windows x64 MSVC, Visual Studio C++ build tools and a Windows SDK. In PowerShell, open the repository root. To try the CLI without starting a game or recording a trace, analyze a synthetic recording.
+
+```powershell
+cargo run --locked -j 1 --bin rustcap-cli -- analyze fixtures/synthetic/recordings/SyntheticPresentMon.csv
+```
+
+For the desktop sample, run `cargo run --locked -j 1 --bin rustcap`. Check a code change with the following commands.
 
 ```powershell
 cargo build --workspace --locked -j 1
@@ -11,23 +28,10 @@ cargo clippy --workspace --locked --all-targets --all-features -j 1 -- -D warnin
 cargo test --workspace --locked --all-targets --all-features -j 1 -- --test-threads=1
 ```
 
-Run `cargo run --locked -j 1 --bin rustcap` to try the built-in sample. The [offline checks](rust/README.md#offline-verification) cover the CLI, Python tools, builds without the desktop and UI previews.
-
-## Report a compatibility issue
-
-Try the sample or a saved recording first. For a game-specific issue, include whatever you already know.
-
-- RustCap version or commit, Windows version, GPU model and driver version
-- Game version, graphics API, window mode, frame generation and any active frame limit
-- Capture source, overlay settings, steps to reproduce, expected result and actual result
-- Whether frame counts advanced, whether the HUD was visible and whether the saved run reopened
-
-A short description or synthetic example is usually enough. Remove private paths, account names, window titles and device IDs from logs or screenshots. Full recordings and archives can identify your machine. Review any attachment before sharing it.
-
-Respect the game’s rules. Skip live reproduction if protection or anti-cheat restrictions are unclear. Leave protections enabled and avoid injecting code into the game.
+The [offline checks](rust/README.md#offline-verification) cover the CLI, Python tools, builds without the desktop and UI previews. For a documentation change, check links, examples and formatting.
 
 ## Prepare a change for review
 
-Keep the change focused. Explain the user-visible effect, list the checks you ran and flag any untested hardware or game behavior. For a timing fix, include a small regression case with the expected values and the clock used. For UI changes, sample screenshots in both themes help reviewers check readability.
+Open a pull request from a focused branch. Explain the user-visible effect, list the checks you ran and flag any untested hardware or game behavior. For a timing fix, include a small synthetic regression case with the expected values and the clock used. For UI changes, screenshots of the sample in both themes help reviewers check readability.
 
 Keep normal tests independent of games and hardware. Mark device-dependent Rust tests with `#[ignore]` and document how to run them. See the [Windows validation guide](rust/WINDOWS_VALIDATION.md) for recording comparisons.

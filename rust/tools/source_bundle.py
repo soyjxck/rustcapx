@@ -29,6 +29,7 @@ ROOT_FILES = {
     "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md",
     "docs/media/header.svg", "docs/media/start.svg", "docs/media/portable.svg", "docs/media/kofi.svg",
     ".gitignore", ".gitattributes", ".github/workflows/rust.yml", ".github/ISSUE_TEMPLATE/bug_report.yml",
+    ".github/ISSUE_TEMPLATE/feature_request.yml", ".github/PULL_REQUEST_TEMPLATE.md",
     *SCREENSHOTS,
 }
 TOOLCHAIN = "rust-toolchain.toml"  # Optional.
@@ -69,6 +70,9 @@ REQUIRED = ROOT_FILES | FIXTURE_FILES | {MANIFEST} | set(FONTS) | {f"rust/{name}
     "notices/manifest.json", "notices/windows.json", "notices/gnullvm.json",
     "notices/llvm-mingw-NOTICE.txt", "windows/application.manifest",
     "tools/source_bundle.py", "tools/generate_recordings.py", "tools/check_public_history.py",
+    "src/desktop/updates.rs", "src/desktop/updates/feed.rs", "src/desktop/updates/install.rs",
+    "src/desktop/updates/windows.rs", "src/desktop/updates/fetch.ps1", "src/desktop/updates/verify.ps1",
+    "tools/test_update_fetch.ps1", "tools/test_update_verification.ps1", "tools/test_readme.py",
     "tools/stage_eframe.py", "tools/signing_readiness.ps1")}
 
 

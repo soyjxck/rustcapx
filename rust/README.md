@@ -48,6 +48,26 @@ Where the clock, process and swap chain columns identify a late PresentMon row, 
 
 **Library → Browse…** opens a folder of existing records for this session. It leaves your save and export folders alone. **Up one level** stops at the selected root. **Back to save folder** returns to the usual location. Each scan reads one level with up to 512 subfolders and 10,000 recently modified files. Navigation is limited to 32 levels below the chosen root. Filter by filename, sort by date or name, and check up to 32 recordings to open in selection order. **Auto-refresh** scans the folder every five seconds only while the page is visible and idle. Scanning lists filenames without opening records. It starts disabled and resets when changing folders or quitting. **Pin** adds a run to Compare. For a record with several runs, the button names the run it will use. The active record uses the current selection and other records use their longest run by frame count. Choose **Compare pinned** after adding two or more.
 
+## Updates and recovery
+
+Open **Settings → Updates**. **Check for updates** works on demand. RustCap looks for a newer signed Windows ZIP in the 30 most recent public [RustCap releases](https://github.com/soyjxck/rustcap/releases). It skips drafts, GitHub prereleases, source-only releases and unsigned packages. The preview label in a filename is independent of GitHub’s prerelease flag.
+
+| Choice | What happens |
+| --- | --- |
+| Manual (default) | No background requests. Check when you choose. |
+| Notify me | Check shortly after startup and daily while idle. Open Settings to review an available release. |
+| Install on exit | Also download and verify the update while idle, then apply it on a normal exit. You can discard it before then. |
+
+The choice is saved immediately in the current profile, including portable profiles. To take an update now, select **Download and verify** and then **Install and restart**. Save changes first. Restart preserves the portable and opaque modes. Reopen your recordings yourself. If you close during a download or verification, RustCap cancels that task. A staged update is temporary until installed. Close other copies of RustCap and its command-line tools before installing.
+
+**First install.** This source preview has no signed download. A source build or unsigned ZIP can check for releases but cannot install one in place. Rebuild from a reviewed checkout or verify a signed package and extract it into a fresh, writable local folder. Use the same manual process when the signing certificate changes. For portable mode, back up and copy `RustCap-Data` while the app is closed. Keep permanent recordings outside Cargo’s `target` directory.
+
+**What leaves the PC.** A check makes an anonymous HTTPS request to the GitHub releases API. Downloads contact GitHub and its asset hosts. These services see ordinary request information such as the IP address. The updater sends no recordings, sensor readings, game names, tokens or profile data. It uses Windows PowerShell 5.1 without profiles or a proxy. Windows certificate verification can contact certificate authorities. If GitHub limits requests or your network blocks the connection, retry later or use the manual procedure.
+
+**What gets installed.** Run the desktop as a standard user. RustCap checks the ZIP digest, expected files, checksums, executable versions, timestamped Windows signatures and the installed publisher’s exact signing certificate. Only the 15 package files are replaced. A `RustCap-backup-…` folder beside the desktop keeps the old package. The app leaves other files and your data in place.
+
+**Recovery.** File replacement happens in steps. RustCap attempts to undo a failed replacement. A power loss or forced stop can leave a mix of versions. If rollback fails, keep the backup, close all RustCap programs and restore a complete verified package in a fresh folder. Copy your backed-up `RustCap-Data` there for portable mode. Do not start a partial installation.
+
 ## Where records go
 
 | Mode | Preferences | Recordings by default |
@@ -271,7 +291,7 @@ cargo run --locked -j 1 --bin rustcap
 cargo build --release --locked -j 1
 ```
 
-For CLI and MCP only use `cargo build --locked --no-default-features -j 1`. See [PACKAGING.md](PACKAGING.md) for the unsigned Windows ZIP, optional publisher signing and third-party notices. The separate [Windows validation guide](WINDOWS_VALIDATION.md) explains the offline evidence checker and remaining live tests. The Rust application builds independently of the inherited solution. It does not provide the original account service, auto-updater, injection-based fullscreen overlay or privileged sensor services.
+For CLI and MCP only use `cargo build --locked --no-default-features -j 1`. See [PACKAGING.md](PACKAGING.md) for the unsigned Windows ZIP, optional publisher signing and third-party notices. The separate [Windows validation guide](WINDOWS_VALIDATION.md) explains the offline evidence checker and remaining live tests. The Rust application builds independently of the inherited solution. It does not provide the original account service, injection-based fullscreen overlay or privileged sensor services.
 
 ## Measure HUD work on a saved recording
 
@@ -291,6 +311,14 @@ Saved desktop measurements include the requested HUD state and OBS opt-in in
 different requests apart and skip runs in which the HUD was switched during recording.
 
 ## Offline verification
+
+Run the updater checks from the repository root in Windows PowerShell. They use synthetic HTTP responses, certificates and package files. No network or publisher key is needed.
+
+```powershell
+.\rust\tools\test_update_fetch.ps1
+.\rust\tools\test_update_verification.ps1
+cargo test --locked -j 1 --lib -- desktop::updates --test-threads=1
+```
 
 ```powershell
 cargo fmt --all --check

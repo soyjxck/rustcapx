@@ -1,31 +1,37 @@
 # RustCap changelog
 
-## 0.2.0 — Unreleased preview
+## 0.2.0 — Source preview
 
-This Windows x64 preview runs independently of CapFrameX and RTSS. Start with the built-in sample to explore three runs without opening a game.
+RustCap runs on Windows x64 independently of CapFrameX and RTSS. [Build from source](rust/README.md#build-from-source) and try the three synthetic *Harbor flythrough* runs without a game. This preview has no signed Windows download. The [portable ZIP](rust/PACKAGING.md#build-the-zip) is an optional local build.
 
 ### Capture and monitor
 
-- Record DXGI or Direct3D 9 Present calls for one process. RustCap keeps runtimes and swap chains separate. A game can report the same frame through both APIs, so avoid adding their counts.
-- Select a game window, configure global shortcuts or opt into automatic monitoring. Starting a recording discards the monitoring preview and begins a fresh trace.
-- Customize a click-through overlay for windowed and borderless games. Enable **Settings → Show overlay during recordings** to keep it visible while recording. **Large view** puts live or replay readings in RustCap’s main window for a second display.
+- Record Direct3D 9 and DXGI Present calls for one process. RustCap separates runtimes and swap chains so simultaneous streams can be inspected individually.
+- Choose a rendering window, enable optional global shortcuts or let **Auto-monitor** start a preview when the game receives focus. **Start recording** discards the preview and starts a fresh trace.
+- Customize a click-through HUD for windowed and borderless games. **Large view** puts live readings or a replay on a second display. To keep the HUD visible during a saved run, enable **Settings → Show overlay during recordings**.
 
-### Review and compare
+### Analyze and compare
 
-- Open CapFrameX records and supported CSV files, select a scene, compare runs and replay a recording. Export a summary with identifying labels omitted by default.
-- Inspect Present, Display and Application timing when available. The HUD shows Present FPS and uses measured Display intervals for lows and stutter when coverage is sufficient.
-- Use the CLI to analyze saved runs or compare repeated HUD-off and HUD-on recordings with the [offline tools](rust/WINDOWS_VALIDATION.md).
+- Open CapFrameX JSON and supported CSVs, replay a selection, pin runs for comparison and export a RustCap archive. Summary exports omit identifying labels by default.
+- Compare Present, Display and Application timing where the recording supports them. **Frame delivery** shows measurement coverage, drop flags and instrumented latency. The HUD uses Present timing for current FPS and can use measured Display intervals for lows and stutter.
+- Analyze saved runs with the CLI, compare [matched HUD-off and HUD-on recordings](rust/WINDOWS_VALIDATION.md#compare-hud-off-and-on) or give an MCP client access to selected recordings through a read-only local server.
 
-### Build and verification
+### Frame pacing
 
-- Build an optional Windows UCRT package with LLVM-MinGW. RustCap checks the Windows resources, linked startup object, imported DLLs and target-specific notices.
-- Export the three verified programs for signing elsewhere. Assembly checks their original executable images, publisher and timestamps. Release verification now requires the pinned candidate manifest hash.
+- Request a limit at launch in [compatible Source, Godot or DXVK games](rust/README.md#limit-a-compatible-game). Check a recording against a target rate or simulate how different pacing policies recover from a stall.
+- Developers can integrate the [host SDK](rust/host-sdk/README.md) or explicitly enable the [Vulkan pacing layer](rust/vulkan-pacer/README.md). Setting a reference FPS in RustCap leaves a running game unchanged.
 
-- The source bundle includes nine generated recordings, eight original layouts and a local Git history check. The optional compatibility tests can still read separately supplied originals.
-- The Windows package checks the reviewed dependency inventory, embedded fonts and notices. It omits the unused eframe fallback artwork. The signing readiness check is available without opening any private keys.
+### Windows updates
 
-### Frame limits and compatibility
+- **Settings → Updates** can check GitHub on demand or automatically. The default is manual.
+- Signed portable builds can download a newer signed package and install it on restart or on a normal exit. RustCap checks the GitHub digest and the exact signing certificate, backs up the old package and attempts to restore it if a file is locked. See [updates and recovery](rust/README.md#updates-and-recovery) for the first-install and certificate renewal steps.
 
-- Request a limit at launch in compatible Source, Godot and DXVK games. Other applications can integrate the host SDK or explicitly enable the Vulkan pacing layer.
-- Native capture is experimental. Present events alone cannot establish displayed FPS or input latency. The optional PresentMon console is a separate download.
-- Exclusive fullscreen and protected surfaces can hide the overlay even when capture works. See the [tested configurations and remaining gaps](RUST_MIGRATION.md#rtx-4090-validation-plan).
+### Building and verification
+
+- The [source bundle](rust/SOURCE_BUNDLE.md) includes reproducible synthetic recordings and layouts. Tests that need the original CapFrameX fixtures are optional.
+- Choose the default MSVC build or an optional Windows UCRT build with LLVM-MinGW. Packaging checks the executable resources, runtime dependencies, notices and embedded fonts. The UCRT build also checks its linker maps.
+- Export verified programs for [external signing](rust/PACKAGING.md#sign-the-verified-executables-elsewhere). Reassembly compares each program with the reviewed copy and checks its signature, publisher and timestamp.
+
+### Known limits
+
+Native capture is experimental. Present calls alone cannot establish displayed FPS, frame generation or input latency. The optional PresentMon console is a separate download. Protected surfaces and exclusive fullscreen can hide the HUD even when capture succeeds. See [migration notes and Windows test results](RUST_MIGRATION.md#rtx-4090-validation-plan) before relying on a particular configuration.

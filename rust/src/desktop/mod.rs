@@ -17,6 +17,8 @@ mod settings;
 mod spacing;
 mod startup;
 mod theme;
+#[cfg(windows)]
+mod updates;
 
 pub use designs::dashboards::Dashboard;
 pub use settings::Appearance;
@@ -102,6 +104,8 @@ struct Notice {
 pub struct Desktop {
     prefs: Preferences,
     profile: Profile,
+    #[cfg(windows)]
+    updates: updates::Updates,
     applied_appearance: Option<Appearance>,
     remember_appearance: bool,
     fonts_active: bool,
@@ -153,6 +157,8 @@ impl Default for Desktop {
         Self {
             prefs: Preferences::default(),
             profile: Profile::default(),
+            #[cfg(windows)]
+            updates: updates::Updates::default(),
             applied_appearance: None,
             remember_appearance: false,
             fonts_active: false,

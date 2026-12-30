@@ -59,6 +59,8 @@ impl Source {
 #[serde(default)]
 pub(super) struct Preferences {
     pub appearance: Appearance,
+    #[cfg(windows)]
+    pub updates: super::updates::Mode,
     pub recordings: PathBuf,
     pub presentmon: Option<PathBuf>,
     pub source: Source,
@@ -193,6 +195,16 @@ impl Profile {
         self.update(&BTreeMap::from([("appearance", choice)]))
     }
 
+    #[cfg(windows)]
+    pub(super) fn save_updates(&self, mode: super::updates::Mode) -> Result<()> {
+        self.update(&BTreeMap::from([("updates", mode)]))
+    }
+
+    #[cfg(windows)]
+    pub(super) fn is_portable(&self) -> bool {
+        self.portable_dir.is_some()
+    }
+
     /// Writes these settings over the ones in the file. Everything else in it stays, such as what
     /// a newer version added.
     fn update(&self, settings: &impl Serialize) -> Result<()> {
@@ -281,6 +293,8 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             appearance: Appearance::default(),
+            #[cfg(windows)]
+            updates: super::updates::Mode::default(),
             recordings: home().join("Documents").join("RustCap").join("Recordings"),
             presentmon: None,
             source: Source::Native,
@@ -526,6 +540,8 @@ impl Desktop {
                 small(ui, "HUD colors are set separately in Overlay.");
             });
         });
+        #[cfg(windows)]
+        self.update_settings(ui);
         if ui.available_width() >= 980. {
             ui.columns(2, |columns| {
                 self.storage_preferences(&mut columns[0]);
@@ -542,15 +558,8 @@ impl Desktop {
             self.capture_preferences(ui);
         }
         self.system_panel(ui);
-        ui.label(
-            RichText::new(concat!(
-                "RustCap  ",
-                env!("CARGO_PKG_VERSION"),
-                "   /   Local preview"
-            ))
-            .size(12.)
-            .color(colors(ui).muted),
-        );
+        #[cfg(not(windows))]
+        small(ui, concat!("RustCap ", env!("CARGO_PKG_VERSION")));
     }
 
     fn storage_preferences(&mut self, ui: &mut Ui) {
@@ -828,6 +837,27 @@ mod tests {
 
     fn content(profile: &Profile) -> Value {
         serde_json::from_slice(&std::fs::read(&profile.file).unwrap()).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn update_consent_is_explicit_and_independent_of_pending_preferences() {
+        use super::super::updates::Mode;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = standard(dir.path());
+        let old = json!({"duration_s": 77, "future": {"enabled": true}});
+        std::fs::write(&profile.file, old.to_string()).unwrap();
+        assert_eq!(profile.load().unwrap().updates, Mode::Off);
+        for mode in [Mode::Notify, Mode::OnExit, Mode::Off] {
+            profile.save_updates(mode).unwrap();
+            assert_eq!(profile.load().unwrap().updates, mode);
+            let mut fields = content(&profile);
+            fields.as_object_mut().unwrap().remove("updates");
+            assert_eq!(fields, old);
+        }
+        std::fs::write(&profile.file, b"broken").unwrap();
+        assert!(profile.save_updates(Mode::OnExit).is_err());
+        assert_eq!(std::fs::read(&profile.file).unwrap(), b"broken");
     }
 
     #[test]

@@ -81,6 +81,8 @@ pub fn launch(mut paths: Vec<PathBuf>) -> eframe::Result {
         Box::new(move |_| {
             let mut desktop = Desktop::with_paths(paths, launch.mode);
             launch.apply(&mut desktop);
+            #[cfg(windows)]
+            desktop.updates.activate();
             Ok(Box::new(Host(desktop)))
         }),
     )
@@ -90,6 +92,10 @@ struct Host(Desktop);
 
 impl eframe::App for Host {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        if self.0.drive_updates(ctx) {
+            return;
+        }
         self.0.draw(ctx);
     }
 

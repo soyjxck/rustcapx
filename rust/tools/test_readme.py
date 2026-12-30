@@ -1,0 +1,80 @@
+"""Check the root README against the public source bundle, including on Windows."""
+from html.parser import HTMLParser
+import posixpath
+import re
+import sys
+import unittest
+from urllib.parse import unquote, urlsplit
+
+sys.dont_write_bytecode = True
+import source_bundle
+
+
+class HeaderLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = []
+        self.media = []
+
+    def handle_starttag(self, tag, attrs):
+        for name, value in attrs:
+            if name == "href":
+                self.links.append(value or "")
+            elif name == "src":
+                self.media.append(value or "")
+            elif name == "srcset":
+                for item in (value or "").split(","):
+                    self.media.append(item.split()[0] if item.strip() else "")
+
+
+def prose(data):
+    # PowerShell comments inside examples are not Markdown headings.
+    return re.sub(r"^```.*?^```", "", data.decode("utf-8"), flags=re.M | re.S)
+
+
+def broken_links(files):
+    readme = prose(files["README.md"])
+    html = HeaderLinks()
+    html.feed(readme)
+    html.close()
+    # Inline links, including both destinations in [![badge](image)](target).
+    urls = html.links + html.media + re.findall(r"\]\(([^\s)]*)\)", readme)
+    media = set(html.media + re.findall(r"!\[[^\]]*\]\(([^\s)]*)\)", readme))
+    for url in urls:
+        link = urlsplit(url)
+        if link.scheme or link.netloc:
+            continue
+        path = posixpath.normpath(unquote(link.path)) if link.path else "README.md"
+        if not url or (url in media and not link.path):
+            yield url
+        elif path not in files:
+            if url in media or not any(name.startswith(path + "/") for name in files):
+                yield url
+        elif link.fragment and path.endswith(".md"):
+            headings = re.findall(r"^#{1,6} +(.+)$", prose(files[path]), re.M)
+            anchors = {re.sub(r"[^\w -]", "", h.strip().lower()).replace(" ", "-") for h in headings}
+            if unquote(link.fragment) not in anchors:
+                yield url
+
+
+class ReadmeTests(unittest.TestCase):
+    def test_public_links_and_media(self):
+        self.assertEqual(list(broken_links(source_bundle.collect(source_bundle.ROOT))), [])
+
+    def test_missing_media_wrong_case_and_stale_headings(self):
+        files = {
+            "README.md": b"""## Try it!
+[![Badge](https://example.org/badge)](#try-it) [Docs](docs/)
+<a href="docs/guide.md#old"><img src="docs/Icon.png"></a>
+<source srcset="docs/icon.png 1x, missing.png 2x"> ![Preview](docs)
+[![Button](docs/icon.png)](missing.md)""",
+            "docs/icon.png": b"",
+            "docs/guide.md": b"## New\n```powershell\n# Old\n```\n",
+        }
+        self.assertCountEqual(broken_links(files), [
+            "docs/guide.md#old", "docs/Icon.png", "missing.png", "missing.md", "docs",
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()

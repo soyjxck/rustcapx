@@ -4,7 +4,9 @@
 
 <div align="center">
 
-**Record frame times, find stutters and compare runs without RTSS.**
+**Find the stutter your average FPS hides.**
+
+Record frame times, compare runs and watch a live HUD on Windows. No RTSS, driver installation or game injection required.
 
 <a href="#get-started"><img src="docs/media/start.svg" height="42" alt="Get started"></a>
 &nbsp;
@@ -12,58 +14,77 @@
 &nbsp;
 <a href="https://ko-fi.com/soyjack"><img src="docs/media/kofi.svg" height="42" alt="Support RustCap on Ko-fi"></a>
 
-[![Preview 0.2.0](https://img.shields.io/badge/preview-0.2.0-ff8974?labelColor=282C34)](CHANGELOG.md)
+[![Source preview 0.2.0](https://img.shields.io/badge/source%20preview-0.2.0-ff8974?labelColor=282C34)](CHANGELOG.md)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D6?labelColor=282C34)](#get-started)
-[![Rust 2024](https://img.shields.io/badge/Rust-2024-b75e31?labelColor=282C34)](rust/Cargo.toml)
+[![Rust and egui](https://img.shields.io/badge/Rust-egui-b75e31?labelColor=282C34)](rust/Cargo.toml)
 [![License MIT](https://img.shields.io/badge/license-MIT-298168?labelColor=282C34)](LICENSE)
 
-[Compatibility](#will-it-work-with-my-game) · [User guide](rust/README.md) · [Coming from CapFrameX](RUST_MIGRATION.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+[Quick start](#get-started) · [Game support](#will-it-work-with-my-game) · [Updates](#updates) · [User guide](rust/README.md) · [Coming from CapFrameX](RUST_MIGRATION.md)
 
 </div>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/analysis-dark.png">
-  <img src="docs/media/analysis-light.png" width="100%" alt="RustCap analyzing the synthetic Harbor flythrough. Frame time spikes stand out above the 8.33 ms budget.">
+  <img src="docs/media/analysis-light.png" width="100%" alt="RustCap Analysis showing 125.4 FPS on average and six long frame intervals in the synthetic Harbor flythrough.">
 </picture>
 
-RustCap is a Windows desktop app written in Rust. A game can average 125 FPS and still hitch. Drag across a spike in **Analysis** to isolate it, inspect how frames reached the display, then compare the same scene after changing a setting.
+The example above averages **125.4 FPS**, yet the longest frame interval takes **35.67 ms**. At 120 FPS the budget is just 8.33 ms. You can explore those spikes in RustCap without starting a game.
 
 ## Get started
 
-**0.2.0 is an unsigned preview.** This is [soyjxck/rustcap](https://github.com/soyjxck/rustcap), the Windows frame timing app. The `rustcap` package on crates.io is an unrelated network library. Use this repository for source and verify any download against the project’s published checksums and publisher information.
+**0.2.0 is a source preview.** There’s no signed Windows download yet. Build from this repository. The `rustcap` package on crates.io is an unrelated network library.
 
-You can build it locally with the stable Rust MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. From the repository root, run this command in PowerShell.
+On Windows x64, install stable [Rust](https://rustup.rs/) with the MSVC toolchain, the Visual Studio C++ build tools and a Windows SDK. The desktop needs OpenGL. Open PowerShell at the root of the extracted source or checkout and run the following command.
 
 ```powershell
 cargo run --locked -j 1 --bin rustcap
 ```
 
-- **Explore the sample.** The app opens three synthetic runs of *Harbor flythrough*. Open **Analysis**, select a range and choose **+ Compare**. Switch between Light and Dark with the sun or moon in the header.
-- **Watch a game.** Start a windowed or borderless game, choose **Overlay → Set up game HUD**, then **Find windows**. Select the rendering process and choose **Start monitoring**. Monitoring discards the preview when you stop.
-- **Record a run.** Choose **Start recording** to begin a fresh trace. The HUD pauses while recording by default. Enable **Settings → Show overlay during recordings** if you want it to stay visible.
-- **Keep it portable.** [Build the ZIP](rust/PACKAGING.md#build-the-zip), extract it into a writable folder and run `.\rustcap.exe --portable`. Settings and captures stay beside the app in `RustCap-Data`.
+The first build downloads the locked dependencies. RustCap opens **Harbor flythrough**, three synthetic runs generated on your PC.
 
-The sample needs an OpenGL-capable display. Live capture needs Windows event tracing permissions. RustCap installs no service or driver and requires no game injection.
+1. **Find a hitch.** In **Analysis**, drag across the spike near 14 seconds. Hover over a frame to see how far it missed the budget. Double-click to reset the range.
+2. **Compare runs.** Pin the baseline with **+ Compare**, select a second run and pin it too. Open **Compare → Frame pacing** to see both against the same target.
+3. **Try the HUD.** Open **Overlay → Replay open run** or launch the floating sample with the command below. The **REPLAY** label distinguishes it from live data.
 
-## What you can measure
+```powershell
+cargo run --locked -j 1 --bin rustcap -- --demo-hud
+```
 
-- **Capture** records Direct3D 9 and DXGI Present calls. Optional **Auto-monitor** starts an unsaved preview when your chosen game comes into focus. A separately installed PresentMon console can supply additional metrics.
-- **Analysis** keeps swap chains and graphics runtimes separate. **Frame delivery** shows how much of the recording actually has display timing, frame classifications, drop flags and instrumented latency.
-- **Overlay** gives you a customizable, click-through HUD. Use **Large view** on a second display or replay a saved recording. Try `.\rustcap.exe --portable --demo-hud` without a game.
-- **Pacer** can [request a frame limit at launch](rust/README.md#limit-a-compatible-game), check recorded rates against the target and test the local timer. Developers can integrate the [host SDK](rust/host-sdk/README.md) or [explicit Vulkan layer](rust/vulkan-pacer/README.md).
-- **Automation** includes `rustcap-cli` and a read-only `rustcap-mcp` server over standard input and output. Check recordings for private information before sharing them.
+For a self-contained copy, [build the portable ZIP](rust/PACKAGING.md#build-the-zip), extract it to a writable folder outside `target` and run `.\rustcap.exe --portable`. Keep the adjacent `RustCap-Data` folder when upgrading.
+
+## Record a game
+
+Open a game in a window or borderless mode. In **Overlay → Set up game HUD**, select **Find windows**, pick the window rendering the game and choose **Start monitoring**. If the launcher hands off to another process, select the game again after it loads.
+
+**Monitor only** discards the preview on stop. **Start recording** begins a fresh capture. The HUD pauses during recording by default to reduce overhead. Enable **Settings → Show overlay during recordings** beforehand to keep it visible.
 
 ## Will it work with my game?
 
-Capture, HUD visibility and frame limiting work independently. A launcher can have a different process ID from the game. If you see no readings, wait for the game to begin rendering and select its window again.
-
-| What you want | What to expect |
+| Feature | What to expect |
 | --- | --- |
-| FPS and frame times in a Direct3D game | Native capture listens for Direct3D 9 and DXGI Present calls, including typical Direct3D 11 and 12 paths. Windows must allow event tracing. See the [live checks](RUST_MIGRATION.md#updated-standalone-preview-30-december-2026) for tested configurations. |
-| OpenGL, most Vulkan games or DXGI multiplane overlays | Native capture misses these paths. If available, manually select a trusted PresentMon 2 console and check that it produces readings for that game. It is a separate download. |
-| A visible HUD | A game can record successfully while the overlay is hidden. Try windowed or borderless mode, or use **Large view** on a second display. For saved runs, turn on **Settings → Show overlay during recordings** before recording. Protected and anti-cheat titles remain untested. |
-| Frame generation or latency | Native FPS counts Present calls. Use a source with measured display intervals to assess displayed smoothness. PC latency also requires instrumentation. |
-| A frame rate limit | Use **Pacer → Game frame limit at launch** with compatible Source, Godot or DXVK games. Otherwise use the in-game or per-game driver limiter. |
+| Native capture | Experimental Windows event tracing records Direct3D 9 and DXGI Present calls, including common Direct3D 11 and 12 paths. Windows must grant tracing access. RustCap keeps multiple swap chains separate. |
+| Vulkan and OpenGL | Native capture misses most of these paths. A separately installed [PresentMon 2 console](rust/README.md#live-capture-on-windows) may provide readings. |
+| Floating HUD | A click-through desktop window works best over windowed or borderless games. Exclusive fullscreen and protected surfaces can hide it even when capture works. Try **Large view** on another display. |
+| Frame generation and latency | Present calls alone cannot establish displayed FPS or input latency. **Frame delivery** shows which measurements your source actually provides. |
+| Frame limiting | [Request a limit at launch](rust/README.md#limit-a-compatible-game) for supported Source, Godot or DXVK titles. Changing the reference FPS in Analysis only changes the comparison budget. |
+
+See [what was tested on Windows](RUST_MIGRATION.md#updated-standalone-preview-30-december-2026). Keep game protections enabled. Check the game's rules before using monitoring tools.
+
+## Updates
+
+Open **Settings → Updates**. **Manual** is the default. **Check for updates** looks for newer signed Windows packages on GitHub. **Notify me** checks on launch and daily while idle.
+
+A signed portable installation can **Download and verify**, then **Install and restart**. Choose **Install on exit** to download automatically and apply a verified update on a normal exit. RustCap keeps a backup in the app folder. Source builds and unsigned previews need a manual rebuild or a fresh signed package. See [update checks and recovery](rust/README.md#updates-and-recovery).
+
+## Analyze an existing recording
+
+Drop a CapFrameX JSON file or a supported CSV onto the desktop. To try the CLI without a graphics context, analyze one of the [synthetic fixtures](fixtures/synthetic/recordings/).
+
+```powershell
+cargo run --locked -j 1 --no-default-features --bin rustcap-cli -- analyze fixtures/synthetic/recordings/SyntheticPresentMon.csv
+```
+
+Explore [CLI and read-only MCP](rust/README.md#command-line), [sensor sampling and OBS](rust/README.md#sensors-and-obs), the [host SDK](rust/host-sdk/README.md) or the [explicit Vulkan pacing layer](rust/vulkan-pacer/README.md).
 
 ## Build and verify
 
@@ -72,14 +93,16 @@ cargo build --workspace --locked -j 1
 cargo test --workspace --locked --all-targets --all-features -j 1 -- --test-threads=1
 ```
 
-See [all verification commands](rust/README.md#offline-verification), [Windows packaging](rust/PACKAGING.md), [redistribution review](rust/REDISTRIBUTION.md), [game and overlay checks](rust/WINDOWS_VALIDATION.md), [source bundles](rust/SOURCE_BUNDLE.md) and the [developer kit](rust/DEVELOPER_KIT.md). The desktop, CLI and SDK build from this workspace alone. The optional legacy reader check takes a separate CapFrameX checkout.
+The workspace builds independently of CapFrameX. See [offline verification](rust/README.md#offline-verification), [Windows validation](rust/WINDOWS_VALIDATION.md), [source bundles](rust/SOURCE_BUNDLE.md) and [release packaging](rust/PACKAGING.md).
 
 ## Help and feedback
 
-See [Contributing](CONTRIBUTING.md) for checks and bug reports. Follow the [security policy](SECURITY.md) to report a security issue privately.
+- [Report a bug](CONTRIBUTING.md#report-a-bug) using synthetic data when possible. Raw recordings can reveal application names, paths and hardware details.
+- [Contribute a change](CONTRIBUTING.md#prepare-a-change-for-review) or [report a security concern privately](SECURITY.md).
+- Read the [changelog](CHANGELOG.md) and [migration guide](RUST_MIGRATION.md).
 
 ## Origins and licenses
 
-RustCap is an independent Rust rewrite based on the public [CapFrameX 1.9.3.3 source](https://github.com/CXWorld/CapFrameX/tree/46f7632635c42618b958417e90d0a9fd4fa02134). The original MIT copyright and permission notice are preserved in [LICENSE](LICENSE). The original installer, drivers and private overlay binaries are outside this repository. RustCap is independent of the Rust Project, Rust Foundation, Facepunch and CapFrameX.
+RustCap is an independent Rust rewrite based on the public [CapFrameX source](https://github.com/CXWorld/CapFrameX/tree/46f7632635c42618b958417e90d0a9fd4fa02134). The original MIT notice is preserved in [LICENSE](LICENSE). RustCap has no affiliation with the Rust Project, Rust Foundation, Facepunch or CapFrameX.
 
-The required tests use [original synthetic recordings and layouts](fixtures/synthetic/). You can [reproduce the recordings and check the source archive](rust/SOURCE_BUNDLE.md). The public source excludes upstream recordings and overlay artwork. The [fonts](rust/fonts/README.md) and [dependency notices](rust/notices/) have their own terms. Review the [distribution checklist](rust/PACKAGING.md#before-you-share-it) before publishing a build or its source archive.
+Public tests use original synthetic inputs. The [fonts](rust/fonts/README.md) and [dependency notices](rust/notices/) have their own terms. See [redistribution review](rust/REDISTRIBUTION.md) before sharing a build.

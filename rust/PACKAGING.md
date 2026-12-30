@@ -342,6 +342,14 @@ programs are the same.
 `BUILD-INFO.txt` lists the Git base separately from the fingerprint over the Cargo files and
 everything in `rust/`. A local preview can contain substantial work beyond its base commit.
 
+## Preparing an in-app update
+
+The first signed package must be distributed and verified manually. The updater can then move from a trusted signed portable installation to a newer one. For an approved release, use a normal published GitHub Release in `soyjxck/rustcap` with an exact `vX.Y.Z` tag and a single matching `rustcap-X.Y.Z-x64-signed-preview.zip` asset. Keep the ZIP under 64 MiB. The [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#list-releases) must supply an uploaded asset with a SHA-256 digest and the canonical GitHub download URL. A source release by itself triggers no installation.
+
+Keep the same signing certificate on all three executables. A certificate renewal or identity change requires a manually verified fresh install. Keep the existing 15-file layout, metadata fields and sorted checksums. An older updater will reject an incompatible package layout. Offer clear manual migration steps for such releases.
+
+Before enabling distribution, test a signed upgrade on a separate Windows installation. Confirm the backup, portable settings, restart, ordinary exit and handling of locked files. Keep the release in draft or prerelease while testing. Those releases stay out of automatic checks. The offline suites exercise the checks with synthetic data. They cannot establish public Windows trust or replace a live signed upgrade test.
+
 ## Before you share it
 
 The build provides a technical inventory. Distribution still requires review.

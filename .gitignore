@@ -5,6 +5,8 @@ __pycache__/
 
 # Local application data, credentials, captures and generated packages
 RustCap-Data/
+RustCap-backup-*/
+.rustcap-update-*/
 portable/
 review/
 logs/

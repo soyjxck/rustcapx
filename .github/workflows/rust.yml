@@ -59,6 +59,18 @@ jobs:
         shell: powershell
         run: .\rust\tools\test_signing_readiness.ps1
 
+      - name: Test update downloads and signed package validation offline
+        shell: powershell
+        run: |
+          .\rust\tools\test_update_fetch.ps1
+          .\rust\tools\test_update_verification.ps1
+
+      - name: Check the source archive and README
+        run: |
+          python -B -X utf8 rust/tools/test_readme.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -X utf8 rust/tools/source_bundle.py
+
       - name: Show the toolchain of the runner image
         run: |
           rustc --version --verbose

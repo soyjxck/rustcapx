@@ -1,0 +1,102 @@
+#requires -Version 5.1
+# Feed synthetic HttpResponseMessages to a fake client. No HTTP requests or credentials.
+$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+. (Join-Path $root 'rust\src\desktop\updates\fetch.ps1')
+
+function New-TestReply([int]$Status, [byte[]]$Bytes = @(), [string]$Location, [int]$Length = -1) {
+    $reply = [Net.Http.HttpResponseMessage]::new([Enum]::ToObject([Net.HttpStatusCode], $Status))
+    if ($Location) { $reply.Headers.Location = [Uri]::new($Location, [UriKind]::RelativeOrAbsolute) }
+    $reply.Content = [Net.Http.ByteArrayContent]::new($Bytes)
+    if ($Length -ge 0) { $reply.Content.Headers.ContentLength = $Length }
+    return $reply
+}
+
+$api = 'https://api.github.com/repos/soyjxck/rustcap/releases?per_page=30'
+$zip = 'https://github.com/soyjxck/rustcap/releases/download/v1.2.3/rustcap-1.2.3-x64-signed-preview.zip'
+$cdn = 'https://release-assets.githubusercontent.com/example.zip?key=example&more=1'
+$objects = 'https://objects.githubusercontent.com/object'
+$work = [IO.Path]::Combine($root, 'target', 'test-update-fetch-' + [guid]::NewGuid().ToString('N'))
+$feedPath = [IO.Path]::Combine($work, 'feed.json')
+$zipPath = [IO.Path]::Combine($work, 'payload.zip')
+
+function Assert-Fetch([int]$Expected, [object[]]$Replies, [string]$Url = $api,
+                      [string]$Size = '3', [string]$Directory = $work) {
+    $client = [pscustomobject]@{ Pending = [Collections.Queue]::new(); Requests = 0; NextUrl = $Url }
+    foreach ($reply in $Replies) { $client.Pending.Enqueue($reply) }
+    $client | Add-Member ScriptMethod GetAsync {
+        param($Uri, $Option)
+        $this.Requests++
+        if ($Option -ne [Net.Http.HttpCompletionOption]::ResponseHeadersRead) { throw 'Buffered HTTP mode' }
+        if ($Uri.OriginalString -cne $this.NextUrl) { throw 'Unexpected request' }
+        $item = $this.Pending.Dequeue()
+        if ($item.Headers.Location) { $this.NextUrl = $item.Headers.Location.OriginalString }
+        $task = [Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new()
+        $task.SetResult($item)
+        return $task.Task
+    }
+    try { $actual = Invoke-RustCapFetch $client $Directory $Url $Size }
+    catch {
+        if ($Expected -ne 1) { throw }
+        $actual = 1
+    }
+    if ($actual -ne $Expected -or $client.Requests -ne $Replies.Count -or $client.Pending.Count) {
+        throw ('Expected status {0} for {1} request(s), got {2} for {3}' -f $Expected, $Replies.Count, $actual, $client.Requests)
+    }
+}
+
+$handler = New-RustCapHttpHandler
+try {
+    if ($handler.AllowAutoRedirect -or $handler.UseCookies -or $handler.UseDefaultCredentials -or
+        $handler.UseProxy -or $null -ne $handler.Credentials) { throw 'Unexpected HTTP handler defaults' }
+} finally { $handler.Dispose() }
+
+[void][IO.Directory]::CreateDirectory($work)
+try {
+    foreach ($bad in ($api + '&extra=1'), $zip.Replace('v1.', 'v2.'), $zip.Replace('1.2.3', '01.2.3'),
+        $zip.Replace('1.2.3', '1.2.65536'), $zip.Replace('https:', 'http:'),
+        $zip.Replace('signed-', 'unsigned-'), ($zip + '?other')) {
+        Assert-Fetch 1 @() $bad
+    }
+    foreach ($size in '', '0', '03', '-2', '3e0', '67108865') { Assert-Fetch 1 @() $zip $size }
+    Assert-Fetch 1 @() -Directory 'relative'
+    Assert-Fetch 1 @() -Directory '\\unavailable\share'
+    Assert-Fetch 44 (New-TestReply 404)
+    Assert-Fetch 44 (New-TestReply 404) $zip
+    Assert-Fetch 43 (New-TestReply 403)
+    Assert-Fetch 43 (New-TestReply 429)
+    Assert-Fetch 1 (New-TestReply 500)
+    Assert-Fetch 1 (New-TestReply 206) $zip
+    Assert-Fetch 1 (New-TestReply 302 -Location $cdn)
+    foreach ($bad in '/relative', 'https://github.com/foo', 'https://objects.githubusercontent.com.example.com/a',
+        'https://user@objects.githubusercontent.com/a', 'https://objects.githubusercontent.com:8080/a',
+        'http://objects.githubusercontent.com/a', ($cdn + '#fragment')) {
+        Assert-Fetch 1 (New-TestReply 302 -Location $bad) $zip
+    }
+    Assert-Fetch 1 @((New-TestReply 302 -Location $cdn), (New-TestReply 307 -Location $objects),
+                     (New-TestReply 302 -Location $cdn)) $zip
+    Assert-Fetch 1 (New-TestReply 200)
+    Assert-Fetch 1 (New-TestReply 200 -Length (3MB + 1))
+    Assert-Fetch 1 (New-TestReply 200 ([byte[]]::new(3MB + 1)) -Length 3MB)
+    Assert-Fetch 1 (New-TestReply 200 @(1,2) -Length 3) $zip
+    Assert-Fetch 1 (New-TestReply 200 @(1,2,3,4) -Length 3) $zip
+    if ([IO.File]::Exists($feedPath) -or [IO.File]::Exists($zipPath)) { throw 'Partial download remained' }
+
+    Assert-Fetch 0 (New-TestReply 200 @(91,93))
+    Assert-Fetch 1 (New-TestReply 200 @(65))
+    if ([IO.File]::ReadAllText($feedPath) -cne '[]') { throw 'Feed was overwritten' }
+    Assert-Fetch 0 @((New-TestReply 302 -Location $cdn), (New-TestReply 307 -Location $objects),
+                     (New-TestReply 200 @(0,1,255))) $zip
+    Assert-Fetch 1 (New-TestReply 200 @(65,66,67)) $zip
+    if (([IO.File]::ReadAllBytes($zipPath) -join ',') -ne '0,1,255') { throw 'ZIP data changed' }
+
+    $pending = [Threading.Tasks.TaskCompletionSource[int]]::new()
+    $timedOut = $false
+    try { Wait-RustCapRead $pending.Task 5 }
+    catch { $timedOut = $_.Exception.Message -eq 'Download timed out' }
+    if (!$timedOut) { throw 'Unbounded read' }
+    Write-Output 'RustCap offline update download tests passed.'
+} finally {
+    [IO.File]::Delete($feedPath)
+    [IO.File]::Delete($zipPath)
+    [IO.Directory]::Delete($work)
+}
