@@ -1,0 +1,81 @@
+[package]
+name = "rustcap"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+license = "MIT"
+description = "Frame capture, timing analysis, cooperative frame pacing and a Windows overlay"
+default-run = "rustcap"
+autobins = false
+
+[features]
+default = ["desktop"]
+desktop = ["dep:eframe", "dep:egui", "dep:png", "dep:base64"]
+
+[dependencies]
+anyhow = "1.0"
+base64 = { version = "0.22.1", optional = true }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4.6", features = ["derive"] }
+csv = "1.4"
+encoding_rs = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10.9"
+tempfile = "3.27"
+png = { version = "0.18", optional = true }
+egui = { version = "0.33.3", optional = true }
+eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "glow", "x11"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+libloading = "0.8.9"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Devices_Display",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Etw",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[[bin]]
+name = "rustcap"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "rustcap-cli"
+path = "src/rustcap_cli.rs"
+
+[[bin]]
+name = "rustcap-mcp"
+path = "src/rustcap_mcp.rs"
+
+[[example]]
+name = "hud_cost"
+path = "examples/hud_cost.rs"
+required-features = ["desktop"]
+
+[[example]]
+name = "desktop_preview"
+path = "examples/desktop_preview.rs"
+required-features = ["desktop"]

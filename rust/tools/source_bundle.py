@@ -1,0 +1,383 @@
+"""Pack the Rust workspace and its public fixtures into a source ZIP that builds on its own.
+
+Without an option this creates target/source-check-*/ with the ZIP, its .sha256 file and an
+extracted copy for an isolated build. The same files always give the same ZIP. With --verify it
+only reads. It starts neither cargo nor git nor any other program and needs no network.
+"""
+import argparse
+import hashlib
+import io
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+import tomllib
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+MANIFEST = "SOURCE-FILES.sha256"  # The only file of a bundle that is not in the checkout.
+
+SCREENSHOTS = {
+    "docs/media/analysis-dark.png": "b93b1f0d70c6467bafe0d98f2d53ee63b7d306de89a6649ca401974762051580",
+    "docs/media/analysis-light.png": "8c748ec880578965d45b8121994773a996246eeaa3883eb8c01935941a80d9b1",
+}
+ROOT_FILES = {
+    "Cargo.toml", "Cargo.lock", "LICENSE", "README.md", "RUST_MIGRATION.md",
+    "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md",
+    "docs/media/header.svg", "docs/media/start.svg", "docs/media/portable.svg", "docs/media/kofi.svg",
+    ".gitignore", ".gitattributes", ".github/workflows/rust.yml", ".github/ISSUE_TEMPLATE/bug_report.yml",
+    *SCREENSHOTS,
+}
+TOOLCHAIN = "rust-toolchain.toml"  # Optional.
+
+# Only the two fonts and two reviewed sample renders may be binary.
+FONTS = {
+    "rust/fonts/HostGrotesk-Text.ttf": "e2bb8cf7f7177fd64fc2149ffd7740840e552a7d0290e825d5103dd2ce1004d9",
+    "rust/fonts/HostGrotesk-Semibold.ttf": "4b935e982eb327aedf779451e823b4262fd150f8bbb7a150c073c666eb051cc1",
+}
+
+# These original inputs make the public build independent of upstream recordings
+# and designs. Never walk the legacy directories, even in a private checkout.
+FIXTURES = {
+    "fixtures/synthetic/layouts": "strip.json history.json heat.json rows.json",
+    "fixtures/synthetic/designs": "hybrid.json saved.json loads.json clocks.json",
+    "fixtures/synthetic/recordings": """
+        SyntheticFrameView2x.csv SyntheticFrameView6x.csv SyntheticFrameViewDual.csv
+        SyntheticFrameViewBattery.csv SyntheticPresentMon.csv SyntheticPresentMonNoTime.csv
+        SyntheticHeader.csv SyntheticOCAT.csv SyntheticShort.csv""",
+}
+FIXTURE_FILES = {f"{folder}/{name}" for folder, names in FIXTURES.items() for name in names.split()}
+# Pin the examples independently of the manifest provided inside the ZIP.
+FIXTURE_SHA256 = "a2c26c0047c901086531a2b10e515fafc6fd5a4dc1e1519b60bd9bba0eabd9fb"
+
+# rust/ may hold source and documents in every folder, but data only where a tool expects it. The
+# folder names have no dots, so a name that matches can neither leave rust/ nor be hidden.
+RUST_FILE = re.compile(r"""
+    rust/ (?:[\w-]+/)* (?: [\w-]+\.(?:rs|toml|c|cpp|h|md|py|ps1|manifest) | Cargo\.lock | LICENSE )
+    | rust/notices/ [\w-]+\.txt
+    | rust/(?:notices|vulkan-pacer)/ [\w-]+\.json
+    """, re.ASCII | re.VERBOSE)
+
+REQUIRED = ROOT_FILES | FIXTURE_FILES | {MANIFEST} | set(FONTS) | {f"rust/{name}" for name in (
+    "fonts/OFL-HostGrotesk.txt",
+    "Cargo.toml", "build.rs", "package.ps1", "README.md", "PACKAGING.md", "SOURCE_BUNDLE.md",
+    "src/lib.rs", "src/main.rs", "src/rustcap_cli.rs", "src/rustcap_mcp.rs",
+    "host-sdk/include/rustcap_host.h", "vulkan-pacer/rustcap_vulkan_pacer.json",
+    "notices/manifest.json", "notices/windows.json", "notices/gnullvm.json",
+    "notices/llvm-mingw-NOTICE.txt", "windows/application.manifest",
+    "tools/source_bundle.py", "tools/generate_recordings.py", "tools/check_public_history.py",
+    "tools/stage_eframe.py", "tools/signing_readiness.ps1")}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def listing(names):
+    """The first names for an error message, one per line."""
+    names = sorted(names)
+    rest = [f"and {len(names) - 20} more"] if len(names) > 20 else []
+    return "".join(f"\n  {name}" for name in names[:20] + rest)
+
+
+# --- Folders ------------------------------------------------------------------------------------
+
+def is_folder(path):
+    """Tell a folder from a file. Links are refused, because they can lead out of the project."""
+    info = os.lstat(path)
+    # Windows reports a junction as a plain folder. Only this attribute gives it away.
+    reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    folder = stat.S_ISDIR(info.st_mode)
+    require(not reparse and (folder or stat.S_ISREG(info.st_mode)),
+            f"This is a link or a special file: {path}")
+    return folder
+
+
+def locate(root, name):
+    """The path of a file or folder in the project. No part of its name may be a link."""
+    path = root
+    for part in name.split("/"):
+        path = path / part
+        is_folder(path)
+    return path
+
+
+def list_files(root, folder=""):
+    """The names of all files below a folder, except what cargo built there."""
+    names = []
+    for entry in os.listdir(root / folder):
+        name = f"{folder}/{entry}" if folder else entry
+        if not is_folder(root / name):
+            names.append(name)
+        # cargo builds beside a Cargo.toml. Elsewhere a folder of this name can hold source, such as
+        # tests/target/main.rs, which cargo compiles without being told.
+        elif entry != "target" or not os.path.lexists(root / folder / "Cargo.toml"):
+            names += list_files(root, name)
+    return names
+
+
+def read_folder(folder):
+    """Read an extracted bundle. The names come first: a wrong folder can hold gigabytes."""
+    names = list_files(folder)
+    check_names(names)
+    return {name: (folder / name).read_bytes() for name in names}
+
+
+def write_new(path, data):
+    """Write a file. One that exists already is an error."""
+    with open(path, "xb") as file:
+        file.write(data)
+
+
+def write_folder(folder, files):
+    """Write the files of a bundle into a new folder."""
+    folder.mkdir()
+    for name, data in files.items():
+        require(is_expected(name), f"Refused to write {name}")
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_new(path, data)
+
+
+# --- Rules --------------------------------------------------------------------------------------
+
+def is_expected(name):
+    return name in REQUIRED or name == TOOLCHAIN or RUST_FILE.fullmatch(name) is not None
+
+
+def check_names(names):
+    unexpected = [name for name in names if not is_expected(name)]
+    require(not unexpected, "These files do not belong in the bundle. If the workspace needs them, "
+            f"extend the rules at the top of rust/tools/source_bundle.py:{listing(unexpected)}")
+
+
+def is_text(data):
+    try:
+        return "\0" not in data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+
+
+def load_toml(files, name):
+    try:
+        return tomllib.loads(files[name].decode("utf-8"))
+    except tomllib.TOMLDecodeError as error:
+        raise ValueError(f"{name}: {error}") from error
+
+
+def package_id(files, name):
+    """The name and version of the package that a Cargo.toml describes."""
+    package = load_toml(files, name)["package"]
+    version = package.get("version", "0.0.0")
+    if isinstance(version, dict):  # version.workspace = true
+        version = load_toml(files, "Cargo.toml")["workspace"]["package"]["version"]
+    return package["name"], version
+
+
+def packages(files):
+    return {package_id(files, name) for name in files if name.endswith("/Cargo.toml")}
+
+
+def check_packages(files):
+    """Every crate has to come from crates.io or from the bundle, in the version of Cargo.lock."""
+    locked = set()
+    for name in files:
+        if name.endswith("Cargo.lock"):
+            for package in load_toml(files, name)["package"]:
+                if "source" not in package:
+                    locked.add((package["name"], package["version"]))
+                else:
+                    require(package["source"] == CRATES_IO and "checksum" in package,
+                            f"{name}: {package['name']} does not come from crates.io")
+    differing = packages(files) ^ locked
+    require(not differing, "These packages are in Cargo.lock or in the bundle, but not in both. An "
+            f"outdated Cargo.lock needs a cargo build first:{listing(map(' '.join, differing))}")
+
+
+def manifest(files):
+    """The hashes of all other files, in the format of sha256sum."""
+    names = sorted(name for name in files if name != MANIFEST)
+    return "".join(f"{sha(files[name])}  {name}\n" for name in names).encode()
+
+
+def fixture_digest(files):
+    return sha(manifest({name: files[name] for name in FIXTURE_FILES}))
+
+
+def check_bundle(files):
+    """Check the names, the kind, the crates and the hashes of all files of a bundle."""
+    check_names(files)
+    missing = REQUIRED - files.keys()
+    require(not missing, f"These files are missing:{listing(missing)}")
+    require(len({name.lower() for name in files}) == len(files),
+            "Two names differ only in upper and lower case")
+    for name, expected in FONTS.items():
+        require(sha(files[name]) == expected, f"Unexpected font contents: {name}")
+    for name, expected in SCREENSHOTS.items():
+        require(sha(files[name]) == expected, f"Unexpected preview contents: {name}")
+    binary = [name for name, data in files.items()
+              if name not in FONTS and name not in SCREENSHOTS and not is_text(data)]
+    require(not binary, f"These files are not UTF-8 text:{listing(binary)}")
+    check_packages(files)
+    require(files[MANIFEST] == manifest(files), f"The files do not match {MANIFEST}")
+    require(fixture_digest(files) == FIXTURE_SHA256,
+            "Unexpected fixture contents. Check the synthetic examples against their reviewed inputs")
+
+
+def bundle_name(files):
+    """The name of the ZIP without its suffix, which is also the folder inside it."""
+    _, version = package_id(files, "rust/Cargo.toml")
+    require(re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}(?:-[0-9A-Za-z.]+)?", version),
+            f"Unexpected version of the Rust package: {version}")
+    return f"rustcap-{version}-source"
+
+
+def path_pattern(folder):
+    """Find the path of a folder with any separators, drive notation and case."""
+    drive = folder.drive
+    start = rf"(?:{re.escape(drive)}|/{re.escape(drive[0])})" if drive else r"(?<![\w.-])"
+    parts = "".join(r"[\\/]+" + re.escape(part) for part in folder.parts[1:])
+    return re.compile(start + parts + r"(?![\w-])", re.IGNORECASE)
+
+
+def check_private(files, folders):
+    """Refuse a text with the path of a folder on this PC, which mostly names its user."""
+    for folder in folders:
+        if len(folder.parts) < 3:  # C:\RustCap or /root name nobody.
+            continue
+        pattern = path_pattern(folder)
+        for name, data in files.items():
+            if (digest := FONTS.get(name) or SCREENSHOTS.get(name)) and sha(data) == digest:
+                continue
+            text = data.decode("utf-8")
+            found = pattern.search(text)
+            if found:
+                line = text.count("\n", 0, found.start()) + 1
+                raise ValueError(f"{name}, line {line}, contains a path of this PC: {found[0]}")
+
+
+# --- ZIP ----------------------------------------------------------------------------------------
+
+def pack(folder, files):
+    """The bytes of a ZIP, which depend on nothing but the names and contents of the files."""
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        for name in sorted(files):
+            # A new entry is dated 1980-01-01. It is not compressed either: another version of zlib
+            # would give other bytes.
+            entry = zipfile.ZipInfo(f"{folder}/{name}")
+            entry.create_system = 3  # Unix, for the permissions in the next line
+            entry.external_attr = (stat.S_IFREG | 0o644) << 16
+            archive.writestr(entry, files[name])
+    return output.getvalue()
+
+
+def unpack(folder, data):
+    """Check every byte of a ZIP and return its files."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            entries = archive.infolist()
+            # Read as they are, the files cannot take more memory than the ZIP itself.
+            plain = all((entry.compress_type, entry.flag_bits, entry.compress_size) ==
+                        (zipfile.ZIP_STORED, 0, entry.file_size) for entry in entries)
+            require(plain and sum(entry.file_size for entry in entries) <= len(data),
+                    "The ZIP has compressed, encrypted or overlapping files")
+            files = {entry.filename.removeprefix(f"{folder}/"): archive.read(entry)
+                     for entry in entries}
+    except (EOFError, NotImplementedError, zipfile.BadZipFile) as error:
+        raise ValueError(f"The ZIP is damaged: {error}") from error
+    # zipfile accepts data around the ZIP, a second file of the same name, links, backslashes and any
+    # metadata without a word. Packing the files again leaves all of that out, so the bytes differ.
+    require(pack(folder, files) == data, "The ZIP has something in it that this script never writes")
+    check_bundle(files)
+    require(bundle_name(files) == folder, "The ZIP is named after another version")
+    return files
+
+
+def sidecar(name, data):
+    """The contents of the .sha256 file beside a ZIP, in the format of sha256sum."""
+    return f"{sha(data)}  {name}\n".encode()
+
+
+# --- Commands -----------------------------------------------------------------------------------
+
+def collect(root):
+    """Read the files of a bundle from a checkout. Unexpected ones are refused unread."""
+    require(not os.path.lexists(root / ".cargo"),
+            f"cargo applies {root / '.cargo'} to the extracted copy as well, and it can hold access "
+            "tokens. The bundle does not contain it, so move it away for this run")
+    names = set(ROOT_FILES)
+    if os.path.lexists(root / TOOLCHAIN):
+        names.add(TOOLCHAIN)
+    for folder in ("rust", "fixtures/synthetic"):
+        locate(root, folder)  # Refuses a link above the folder.
+        names.update(list_files(root, folder))
+    names = {name for name in names if not name.endswith(".pyc")}
+    check_names(names)
+    return {name: locate(root, name).read_bytes() for name in names}
+
+
+def create(root):
+    """Write a bundle into a new folder below target/ and return the path of its ZIP."""
+    files = collect(root)
+    require(collect(root) == files,
+            "Files changed while they were read. Run the script again when nobody edits them")
+    files[MANIFEST] = manifest(files)
+    check_bundle(files)
+    check_private(files, (root, Path.home()))
+    name = bundle_name(files)
+
+    target = root / "target"
+    if not os.path.lexists(target):
+        target.mkdir()
+    require(is_folder(target), f"This is not a folder: {target}")
+    run = Path(tempfile.mkdtemp(prefix="source-check-", dir=target))
+    package = run / f"{name}.zip"
+    write_new(package, pack(name, files))
+    data = package.read_bytes()
+    write_folder(run / name, unpack(name, data))
+    require(read_folder(run / name) == files, "The extracted copy differs from the checkout")
+    # Last, so that a run without this file is recognized as unfinished.
+    write_new(run / f"{package.name}.sha256", sidecar(package.name, data))
+    return package
+
+
+def verify(path):
+    """Check a ZIP and its .sha256 file, or an extracted copy, and return the files."""
+    if path.is_dir():
+        files = read_folder(path)
+        check_bundle(files)
+        return files
+    data = path.read_bytes()
+    require(Path(f"{path}.sha256").read_bytes() == sidecar(path.name, data),
+            "The ZIP does not match its .sha256 file")
+    return unpack(path.stem, data)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify", type=Path, metavar="PATH",
+                        help="Check a ZIP or an extracted copy without writing anything")
+    args = parser.parse_args()
+    try:
+        path = args.verify.resolve() if args.verify else create(ROOT)
+        files = verify(path)
+    except (OSError, ValueError) as error:
+        sys.exit(f"source_bundle.py: {error}")
+    print(f"Verified {len(files)} files: {', '.join(sorted(map(' '.join, packages(files))))}")
+    if path.is_file():
+        print(f"{sha(path.read_bytes())}  {path}")
+    if not args.verify:
+        print(f"Extracted copy: {path.with_suffix('')}")
+
+
+if __name__ == "__main__":
+    main()

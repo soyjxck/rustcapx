@@ -1,0 +1,134 @@
+"""In-memory release history. No Git repositories, processes or network are needed."""
+
+import contextlib
+import io
+from pathlib import Path
+import unittest
+from unittest import mock
+
+import check_public_history as history
+
+
+class PublicHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.info = b"true\nfalse\n\n"
+        self.refs = b"refs/heads/main\0A\0commit\0\n"
+        self.commits = b"A T\n"
+        self.trees = {"T": b"100644 blob B\tREADME.md\0"}
+        self.index = b"100644 B 0\tREADME.md\0"
+        self.data = {b"A": (b"commit", b"tree T\n\nPublic snapshot\n"),
+                     b"B": (b"blob", b"Read me\n")}
+        self.grafts = self.enterContext(mock.patch.object(history.os.path, "lexists", return_value=False))
+        self.enterContext(mock.patch.object(history, "git", side_effect=self.read))
+        self.bundle = self.enterContext(mock.patch.object(history.source, "collect",
+                                                         return_value={"README.md": b"Read me\n"}))
+        self.enterContext(mock.patch.object(history.source, "check_bundle"))
+
+    def read(self, root, command, *args, data=b""):
+        if command == "rev-parse":
+            if "--git-path" in args:
+                return b".git/info/grafts\n"
+            return b"A\n" if "--verify" in args else self.info
+        if command == "for-each-ref":
+            return self.refs
+        if command == "rev-list":
+            self.assertIn("--all", args)
+            self.assertIn("HEAD", args)
+            return self.commits
+        if command == "ls-tree":
+            self.assertIn("-rz", args)
+            return self.trees[args[-1]]
+        if command == "ls-files":
+            return self.index
+        if command == "cat-file":
+            out = bytearray()
+            for oid in data.splitlines():
+                kind, body = self.data[oid]
+                out.extend(b"%s %s %d\n%s\n" % (oid, kind, len(body), body))
+            return bytes(out)
+        self.fail("unexpected Git command")
+
+    def rejected(self, message):
+        with self.assertRaisesRegex(history.Rejected, message):
+            history.audit(Path.cwd())
+
+    def old(self, tree):
+        self.refs += b"refs/remotes/origin/other\0C\0commit\0\n"
+        self.commits += b"C U\n"
+        self.trees["U"] = tree
+        self.data[b"C"] = b"commit", b"tree U\n\nPrevious snapshot\n"
+
+    def test_clean_snapshot_and_annotated_tag(self):
+        self.refs += b"refs/tags/v1\0D\0tag\0commit\n"
+        self.data[b"D"] = b"tag", b"object A\ntype commit\n\nReviewed\n"
+        self.assertEqual(history.audit(Path.cwd()), (1, 1))
+        self.data[b"D"] = b"tag", b"ghp_" + b"z" * 36
+        self.rejected("credential")
+
+    def test_deleted_or_renamed_artifact_is_rejected_even_if_blob_is_shared(self):
+        self.old(b"")
+        for name in ("fixtures/recordings/in.csv", "fixtures/overlay-templates/in.json",
+                     "fixtures/starter-designs/in.json", "fixtures/synthetic/designs/unknown.json",
+                     "fixtures/synthetic/other/file.csv", "target/out.rs", "review/data.md",
+                     "rust/target/main.rs", "rust/credentials.toml", ".env", "SOURCE-FILES.sha256"):
+            with self.subTest(name=name):
+                self.trees["U"] = b"100644 blob B\t" + name.encode() + b"\0"
+                self.rejected("fixture|unapproved")
+
+    def test_history_of_approved_synthetic_path_must_also_be_reviewed(self):
+        path = b"fixtures/synthetic/designs/hybrid.json"
+        self.trees["T"] += b"100644 blob B\t" + path + b"\0"
+        self.index += b"100644 B 0\t" + path + b"\0"
+        self.bundle.return_value[path.decode()] = b"Read me\n"
+        self.assertEqual(history.audit(Path.cwd()), (1, 2))
+        self.old(b"100644 blob D\t" + path + b"\0")
+        self.rejected("historical fixture")
+
+    def test_old_file_or_message_cannot_hide_credentials(self):
+        self.old(b"100644 blob D\trust/notes.md\0")
+        self.data[b"D"] = b"blob", b"-----BEGIN " + b"PRIVATE KEY-----"
+        self.rejected("credential")
+        self.data[b"D"] = b"blob", b"Ordinary notes\n"
+        self.assertEqual(history.audit(Path.cwd()), (2, 1))
+        self.data[b"C"] = b"commit", b'password="' + b"q" * 32 + b'"'
+        self.rejected("credential")
+
+    def test_incomplete_or_rewritten_history(self):
+        self.info = b"true\ntrue\n\n"
+        self.rejected("non-shallow")
+        self.info = b"true\nfalse\n\n"
+        self.grafts.return_value = True
+        self.rejected("grafts")
+        self.grafts.return_value = False
+        self.refs += b"refs/replace/F\0A\0commit\0\n"
+        self.rejected("replacement")
+
+    def test_indirect_tree_and_special_entries_are_not_ignored(self):
+        self.refs = b"refs/tags/v1\0D\0tag\0tree\n"
+        self.rejected("annotated commit")
+        for fields in (b"120000 blob B", b"160000 commit C"):
+            with self.assertRaises(history.Rejected):
+                history.entries(fields + b"\tREADME.md\0")
+        with self.assertRaises(history.Rejected):
+            history.entries(b"100644 B 2\tREADME.md\0", index=True)
+
+    def test_exact_index_and_bundle_match(self):
+        self.index = b"100644 Z 0\tREADME.md\0"
+        self.rejected("index")
+        self.index = b"100644 B 0\tREADME.md\0"
+        self.bundle.return_value["README.md"] = b"Changed\n"
+        self.rejected("bytes")
+        self.bundle.return_value["LICENSE"] = b"Another file\n"
+        self.rejected("file lists")
+
+    def test_errors_do_not_print_private_values(self):
+        self.bundle.side_effect = ValueError("sensitive file and contents")
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output):
+            self.assertEqual(history.main(["--repo", "."]), 1)
+        self.assertIn("source bundle", output.getvalue())
+        self.assertNotIn("sensitive", output.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

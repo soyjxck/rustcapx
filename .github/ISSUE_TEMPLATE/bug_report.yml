@@ -1,0 +1,64 @@
+name: Bug report
+description: Report a problem with RustCap or a specific game.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Treat this report as public.** For a suspected vulnerability, follow the [private reporting guidance](https://github.com/soyjxck/rustcap/security/policy).
+
+        Keep credentials, raw recordings, event traces, crash dumps and full logs out of this form. Remove account names, private paths and tokens from any excerpt. Leave anti-cheat and other protections enabled.
+  - type: input
+    id: version
+    attributes:
+      label: RustCap version or commit
+      description: Include whether you used a portable package or built from source.
+      placeholder: 0.2.0 preview, portable
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start with the page or command you used. If the built-in sample shows the same issue, use it for the steps.
+      placeholder: |
+        1. Enable Show overlay during recordings in Settings.
+        2. Select the game window and start monitoring.
+        3. Switch to recording.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual results
+      description: How often does it happen? For a HUD issue, say whether RustCap still shows frame readings or saves a recording.
+      placeholder: |
+        Expected the HUD to stay visible during recording.
+        It disappears every time, but the saved run contains frames.
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Capture or data source
+      options:
+        - Native Windows
+        - PresentMon console
+        - Imported recording or replay
+        - Built-in sample
+        - Other or unknown
+  - type: textarea
+    id: graphics
+    attributes:
+      label: Game and graphics setup
+      description: For game or graphics issues, fill in what you know. A game title or generic app description is enough.
+      placeholder: |
+        Windows version, GPU and driver version
+        Game or app, graphics API (D3D9, D3D11, D3D12, Vulkan or OpenGL)
+        Windowed, borderless or exclusive fullscreen, refresh rate and display scaling
+        Frame generation, other overlays and Show overlay during recordings setting
+        PresentMon version, if used
+  - type: textarea
+    id: error
+    attributes:
+      label: Short redacted error or example
+      description: Paste only the relevant message, code or a few synthetic values. Check for private details before submitting.

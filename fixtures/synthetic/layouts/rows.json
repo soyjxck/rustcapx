@@ -1,0 +1,51 @@
+{
+  "OverlayEntries": [
+    {
+      "Identifier": "Framerate",
+      "ShowOnOverlay": true,
+      "Color": "FF3CAC96",
+      "ValueFormat": "custom"
+    },
+    {
+      "Identifier": "Frametime",
+      "ShowOnOverlay": true,
+      "ShowGraph": true
+    },
+    {
+      "Identifier": "/atigpu/0/load/0",
+      "ShowOnOverlay": true
+    },
+    {
+      "Identifier": "/atigpu/0/power/0",
+      "ShowOnOverlay": true
+    },
+    {
+      "Identifier": "OnlinePcLatency",
+      "ShowOnOverlay": true
+    },
+    {
+      "Identifier": "DisplayTime",
+      "ShowOnOverlay": true
+    },
+    {
+      "Identifier": "CaptureTimer",
+      "ShowOnOverlay": true
+    },
+    {
+      "Identifier": "Online1PercentLow",
+      "ShowOnOverlay": true
+    },
+    {
+      "Identifier": "OnlineAverage",
+      "ShowOnOverlay": true
+    },
+    {
+      "Identifier": "sample:unknown",
+      "ShowOnOverlay": true
+    },
+    {
+      "Identifier": "OnlineP1",
+      "ShowOnOverlay": false
+    }
+  ]
+}

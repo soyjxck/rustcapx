@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "name": "Numbered lanes",
+  "theme": {
+    "text": "#ECF2FAFF",
+    "accent": "#55B0A2FF",
+    "fontSize": 13,
+    "titleSize": 10
+  },
+  "root": {
+    "type": "panel",
+    "layout": "canvas",
+    "width": 372,
+    "height": 68,
+    "padding": 0,
+    "background": false,
+    "children": [
+      {
+        "type": "heatmap",
+        "title": "Saved workers",
+        "unit": "%",
+        "keys": [
+          "sensor:CPU%2Fload%2FCore%20%231%20P",
+          "sensor:CPU%2Fload%2FCore%20%232%20P",
+          "sensor:CPU%2Fload%2FCore%20%233%20P",
+          "sensor:CPU%2Fload%2FCore%20%234%20P",
+          "sensor:CPU%2Fload%2FCore%20%235%20E",
+          "sensor:CPU%2Fload%2FCore%20%236%20E",
+          "sensor:CPU%2Fload%2FCore%20%237%20E",
+          "sensor:CPU%2Fload%2FCore%20%238%20E",
+          "sensor:CPU%2Fload%2FCore%20%239%20E",
+          "sensor:CPU%2Fload%2FCore%20%2310%20E",
+          "sensor:CPU%2Fload%2FCore%20%2311%20E",
+          "sensor:CPU%2Fload%2FCore%20%2312%20E",
+          "sensor:CPU%2Fload%2FCore%20%2313%20LPE",
+          "sensor:CPU%2Fload%2FCore%20%2314%20LPE",
+          "sensor:CPU%2Fload%2FCore%20%2315%20LPE",
+          "sensor:CPU%2Fload%2FCore%20%2316%20LPE"
+        ],
+        "min": 0,
+        "max": 100,
+        "width": 372,
+        "height": 68,
+        "size": 10,
+        "gap": 2
+      }
+    ]
+  }
+}

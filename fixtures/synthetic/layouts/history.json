@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "name": "Three passes",
+  "theme": {
+    "text": "#ECF2FAFF",
+    "accent": "#55B0A2FF",
+    "fontSize": 13,
+    "titleSize": 10
+  },
+  "root": {
+    "type": "panel",
+    "layout": "canvas",
+    "width": 376,
+    "height": 176,
+    "padding": 0,
+    "background": false,
+    "children": [
+      {
+        "type": "metric",
+        "key": "fpsP1",
+        "label": "Tail",
+        "labelPosition": "left",
+        "unit": "FPS",
+        "format": "%.1f",
+        "valueSize": 17,
+        "x": 16,
+        "y": 10,
+        "width": 154
+      },
+      {
+        "type": "runHistory",
+        "key": "runHistoryTable",
+        "title": "Trial log",
+        "runs": 3,
+        "x": 16,
+        "y": 46,
+        "width": 344,
+        "height": 120,
+        "size": 13
+      }
+    ]
+  }
+}

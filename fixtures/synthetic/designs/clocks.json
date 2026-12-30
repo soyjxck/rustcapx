@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "name": "Worker clocks",
+  "theme": {
+    "text": "#ECF2FAFF",
+    "accent": "#55B0A2FF",
+    "fontSize": 13,
+    "titleSize": 10
+  },
+  "root": {
+    "type": "panel",
+    "layout": "grid",
+    "width": 360,
+    "height": 132,
+    "padding": 0,
+    "background": false,
+    "children": [
+      {
+        "type": "bar",
+        "key": "role:cpu-clocks/1",
+        "label": "Slot 1",
+        "orientation": "vertical",
+        "showValue": false,
+        "height": 42,
+        "color": "#AF93E8FF",
+        "trackColor": "#21344BFF",
+        "unit": "MHz",
+        "min": 0,
+        "max": 6000
+      },
+      {
+        "type": "bar",
+        "key": "role:cpu-clocks/2",
+        "label": "Slot 2",
+        "orientation": "vertical",
+        "showValue": false,
+        "height": 42,
+        "color": "#AF93E8FF",
+        "trackColor": "#21344BFF",
+        "unit": "MHz",
+        "min": 0,
+        "max": 6000
+      },
+      {
+        "type": "bar",
+        "key": "role:cpu-clocks/3",
+        "label": "Slot 3",
+        "orientation": "vertical",
+        "showValue": false,
+        "height": 42,
+        "color": "#AF93E8FF",
+        "trackColor": "#21344BFF",
+        "unit": "MHz",
+        "min": 0,
+        "max": 6000
+      },
+      {
+        "type": "bar",
+        "key": "role:cpu-clocks/4",
+        "label": "Slot 4",
+        "orientation": "vertical",
+        "showValue": false,
+        "height": 42,
+        "color": "#AF93E8FF",
+        "trackColor": "#21344BFF",
+        "unit": "MHz",
+        "min": 0,
+        "max": 6000
+      }
+    ],
+    "columns": 2,
+    "gap": 3
+  }
+}

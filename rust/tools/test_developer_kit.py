@@ -1,0 +1,109 @@
+"""Metadata-only tests. Fixtures are byte tables with no machine code or entry point."""
+import struct
+import unittest
+
+import developer_kit as kit
+
+
+def headers(exports, library=b"kernel32.dll"):
+    data = bytearray(2048)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 0x3C, 128)
+    data[128:134] = b"PE\0\0\x64\x86"
+    struct.pack_into("<H", data, 134, 1)
+    struct.pack_into("<HH", data, 148, 240, 0x2000)
+    optional = 152
+    struct.pack_into("<H", data, optional, 0x20B)
+    struct.pack_into("<IIIII", data, optional + 108, 16, 512, 160, 1024, 40)
+    struct.pack_into("<III", data, optional + 240 + 12, 512, 1536, 512)
+    struct.pack_into("<IIIII", data, 512 + 20, len(exports), len(exports), 560, 604, 580)
+    for i, text in enumerate(exports):
+        struct.pack_into("<I", data, 560 + i*4, 1400 + i*4)
+        struct.pack_into("<H", data, 580 + i*2, i)
+        offset = 680 + i * 90
+        struct.pack_into("<I", data, 604 + 4*i, offset)
+        data[offset:offset+len(text)] = text
+    struct.pack_into("<I", data, 1024 + 12, 1200)
+    data[1200:1200+len(library)] = library
+    return data
+
+
+class PeChecks(unittest.TestCase):
+    def test_sample_must_have_waited_long_enough_to_pace_every_interval(self):
+        timing = (b"rustcap_host 0.2.0\r\n12 intervals with a limit of 60.00 frames per second:\r\n"
+                  b"16.667 ms on average, 4.100 ms of it waiting\r\n")
+        kit.check_measurements(timing)
+        kit.check_measurements(timing.replace(b"16.667", b"20.123").replace(b"\r", b""))
+        for bad in (b"12 intervals", timing.replace(b"12 intervals", b"112 intervals"),
+                    timing.replace(b"16.667", b"1.100"), timing.replace(b"16.667", b"nan"),
+                    timing.replace(b"60.00", b"59.00")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                kit.check_measurements(bad)
+
+    def test_known_symbols(self):
+        host = [b"rustcap_host_pacer_create", b"rustcap_host_hud_render"]
+        layer = [b"vkNegotiateLoaderLayerInterfaceVersion"]
+        self.assertEqual(kit.windows_library("rustcap_host", headers(host)),
+                         ["rustcap_host_hud_render", "rustcap_host_pacer_create"])
+        self.assertEqual(kit.windows_library("rustcap_vulkan_pacer", headers(layer)),
+                         [layer[0].decode()])
+        with self.assertRaises(ValueError):
+            kit.windows_library("rustcap_vulkan_pacer", headers(host))
+
+    def test_rejects_extra_dependency_wrong_arch_or_out_of_section_references(self):
+        host = [b"rustcap_host_pacer_create", b"rustcap_host_hud_render"]
+        for lib in (b"NVML.dll", b"VULKAN-1.dll", b"vcruntime140.dll", b"custom.dll",
+                    b"api-ms-win-../../driver.dll"):
+            with self.subTest(lib=lib), self.assertRaises(ValueError):
+                kit.windows_library("rustcap_host", headers(host, lib))
+        for offset, value in ((132, 0), (152, 0), (604, 0xFFFF_FFFF), (512+24, 10_000),
+                              (560, 520), (564, 0), (580, 42), (512+20, 3),
+                              (152+112+4*8, 1), (152+112+13*8, 1), (152+112+14*8, 1),
+                              (152+112+8, 100_000)):
+            broken = headers(host)
+            struct.pack_into("<I", broken, offset, value)
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                kit.windows_library("rustcap_host", broken)
+
+    def test_duplicate_exports_or_missing_permitted_symbols(self):
+        for exports in ([b"rustcap_host_hud_render"],
+                        [b"rustcap_host_pacer_wait", b"rustcap_host_pacer_wait"],
+                        [b"rustcap_host_hud_render", b"rustcap_host_pacer_wait", b"other"],
+                        [b"cfx_host_hud_render", b"cfx_host_pacer_wait"]):  # The former names.
+            with self.subTest(symbols=exports), self.assertRaises(ValueError):
+                kit.windows_library("rustcap_host", headers(exports))
+
+    def test_checksum_excludes_itself_and_depends_on_content(self):
+        files = {"vulkan/manifest.json": b"{}", "host/host.h": b"v1"}
+        initial = kit.checksums(files)
+        files["SHA256SUMS.txt"] = initial
+        self.assertEqual(kit.checksums(files), initial)
+        files["host/host.h"] = b"v2"
+        self.assertNotEqual(kit.checksums(files), initial)
+
+    def test_export_set_follows_the_published_header(self):
+        header = (kit.RUST / "host-sdk/include/rustcap_host.h").read_bytes()
+        symbols = kit.expected_exports("rustcap_host", header)
+        self.assertEqual(len(symbols), 14)
+        self.assertIn("rustcap_host_pacer_set_enabled", symbols)
+        self.assertIn("rustcap_host_pacer_wait", symbols)
+        self.assertIn("rustcap_host_hud_render", symbols)
+        with self.assertRaises(ValueError):
+            kit.expected_exports("rustcap_host", header + header)
+
+    def test_binding_notice_is_needed_even_when_missing_from_the_app(self):
+        files = {"Cargo.lock": b'[[package]]\nname="ash"\nversion="0.38"\n'
+                               b'source="registry+https://github.com/rust-lang/crates.io-index"\n',
+                 "SDK-DEPENDENCIES.tsv": b"name\tversion\tlicense\nash\t0.38\tMIT\n",
+                 "DEPENDENCIES.tsv": b"name\tversion\tlicense files\n"}
+        with self.assertRaises(ValueError):
+            kit.check_notices(files)
+        files["notices/ash-0.38/LICENSE"] = b"license text"
+        kit.check_notices(files)
+        files["SDK-DEPENDENCIES.tsv"] += b"other\t1\tMIT\n"
+        with self.assertRaises(ValueError):
+            kit.check_notices(files)
+
+
+if __name__ == "__main__":
+    unittest.main()

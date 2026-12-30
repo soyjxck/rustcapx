@@ -1,0 +1,24 @@
+# Rust and Python build output
+target/
+__pycache__/
+*.py[cod]
+
+# Local application data, credentials, captures and generated packages
+RustCap-Data/
+portable/
+review/
+logs/
+*.log
+*.etl
+*.cfx.json
+*.rustcap.json
+*.zip
+*.pfx
+*.p12
+*.key
+.env
+.env.*
+.vs/
+.idea/
+.DS_Store
+Thumbs.db

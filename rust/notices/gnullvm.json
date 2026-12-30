@@ -1,0 +1,13 @@
+{
+  "windows_x86_64_gnullvm 0.52.6": {
+    "role": "programs",
+    "license": "MIT OR Apache-2.0",
+    "selected": "Apache-2.0",
+    "repository": "https://github.com/microsoft/windows-rs",
+    "checksum": "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d",
+    "files": {
+      "license-apache-2.0": "783829b43aacb86cb8e6cedcd777210c13f2081aae94419cc7a30e112977d488",
+      "license-mit": "ff82c90f84945c60601e96b43246009b9bc589f3ebe1cd8a0fd39a3520d8c310"
+    }
+  }
+}

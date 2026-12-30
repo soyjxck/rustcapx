@@ -1,0 +1,713 @@
+//! The rows of a table, decoded by the names in its header.
+
+use super::sensors;
+use crate::model::{Frame, StreamId};
+use anyhow::{Context, Result, bail, ensure};
+use csv::StringRecord;
+use std::borrow::Cow;
+use std::iter;
+use std::str::FromStr;
+
+/// The time columns with their ticks per second, the preferred ones first.
+///
+/// The start of the CPU work leads, as in the original CapFrameX. It has to win over
+/// `TimeInSeconds`: the 31 and 32 columns that CapFrameX records call a column of milliseconds so.
+const CLOCKS: [(&str, f64); 9] = [
+    ("CPUStartQPCTimeInMs", 1e3),
+    ("CPUStartQPCTime", 1e3),
+    ("CPUStartTimeInMs", 1e3),
+    ("CPUStartTime", 1e3),
+    ("TimeInMs", 1e3),
+    ("TimeInSeconds", 1.0),
+    ("AppRenderStart", 1.0),
+    ("elapsed_ms", 1e3),
+    ("elapsed", 1e9),
+];
+
+/// The time columns of PresentMon that are not read: ticks of a counter whose frequency the table
+/// does not say, dates, and the seconds of the first Intel PresentMon app.
+const UNSUPPORTED_CLOCKS: [&str; 5] = [
+    "CPUStartQPC",
+    "CPUStartDateTime",
+    "TimeInQPC",
+    "TimeInDateTime",
+    "Time",
+];
+
+/// The time of the call of the present. The older name is in use for seconds and for milliseconds.
+const PRESENTED: [&str; 2] = ["TimeInMs", "TimeInSeconds"];
+
+/// The system details that a table can have in columns, by the names CapFrameX uses above its own
+/// tables. OCAT has them behind the frame data, FrameView the `GPU` and `CPU` in front.
+pub(super) const DETAILS: [&str; 13] = [
+    "Motherboard",
+    "OS",
+    "Processor",
+    "CPU",
+    "System RAM",
+    "Base Driver Version",
+    "Driver Package",
+    "GPU #",
+    "GPU",
+    "GPU Core Clock (MHz)",
+    "GPU Memory Clock (MHz)",
+    "GPU Memory (MB)",
+    "Comment",
+];
+
+/// A column of the raw frames that this app exports. A 1 says that the 0 in `Dropped` is no answer.
+/// The original CapFrameX takes an empty cell there for a dropped frame, so the export has none.
+pub(crate) const DROPPED_UNKNOWN: &str = "DroppedUnknown";
+
+/// The programs whose tables differ in more than the choice of columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Layout {
+    PresentMon,
+    Ocat,
+    FrameView,
+    MangoHud,
+    SilkHz,
+}
+
+impl Layout {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PresentMon => "PresentMon",
+            Self::Ocat => "OCAT",
+            Self::FrameView => "FrameView",
+            Self::MangoHud => "MangoHud",
+            Self::SilkHz => "SilkHz",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Clock {
+    column: usize,
+    per_second: f64,
+    /// Whether it is the start of the CPU work on a frame.
+    is_cpu_start: bool,
+    /// Whether it is the performance counter in milliseconds.
+    is_qpc: bool,
+}
+
+/// What a table says about the time between two frames.
+#[derive(Debug, Clone, Copy)]
+enum Intervals {
+    /// This column has the present intervals.
+    Presents(usize),
+    /// The `FrameTime` of PresentMon 2.1 to 2.3, which lasts from one start of the CPU work to the
+    /// next. The present intervals follow from it, see [`presents`](super::presents).
+    FrameTime(usize),
+    /// The `CPUWait` of PresentMon 2.0, which only has the two parts of a frame time. `CPUBusy` is
+    /// the other one.
+    CpuWait(usize),
+}
+
+/// A decoded row.
+pub(super) struct Row {
+    pub id: StreamId,
+    pub runtime: String,
+    pub frame: Frame,
+    /// `QPCTime`, whose unit the table does not say.
+    pub counter: Option<f64>,
+    /// The time from the start of the CPU work on this frame to that on the next one, in a table
+    /// without present intervals.
+    pub cpu_frame_ms: Option<f64>,
+    /// The row has a duration below zero, which was left out.
+    pub negative: bool,
+}
+
+/// Turns the rows of a table into frames, by the names in its header.
+///
+/// Names are compared without regard to case. That covers the 31 and 32 columns of the current
+/// CapFrameX, all it recorded before, and the tables of PresentMon 1.x and 2.x, OCAT and FrameView.
+#[derive(Debug, Clone)]
+pub struct RowParser {
+    layout: Layout,
+    /// The columns that every row has to have.
+    width: usize,
+    clock: Option<Clock>,
+    /// The performance counter in milliseconds, in the frames that CapFrameX exports.
+    qpc: Option<usize>,
+    /// The performance counter in a unit that the table does not say.
+    counter: Option<usize>,
+    /// The time of the present, if every present interval lies between two of them.
+    presented: Option<usize>,
+    application: Option<usize>,
+    process_id: Option<usize>,
+    swap_chain: Option<usize>,
+    runtime: Option<usize>,
+    intervals: Intervals,
+    display: Option<usize>,
+    gpu_busy: Option<usize>,
+    cpu_busy: Option<usize>,
+    pc_latency: Option<usize>,
+    animation_error: Option<usize>,
+    in_present: Option<usize>,
+    until_displayed: Option<usize>,
+    display_latency: Option<usize>,
+    render_complete: Option<usize>,
+    dropped: Option<usize>,
+    dropped_unknown: Option<usize>,
+    frame_type: Option<usize>,
+    present_mode: Option<usize>,
+    sync_interval: Option<usize>,
+    tearing: Option<usize>,
+    layer: Option<usize>,
+    present_id: Option<usize>,
+    names: Vec<String>,
+}
+
+impl RowParser {
+    /// Reads the header of a live PresentMon stream.
+    ///
+    /// Fails unless it has the columns that tell streams apart (`Application`, `ProcessID` and
+    /// `SwapChainAddress`), a time and a present interval, or if one that counts is there twice.
+    pub fn new(header: &StringRecord) -> Result<Self> {
+        let parser = Self::from_header(header)?;
+        for (name, column) in [
+            ("Application", parser.application),
+            ("ProcessID", parser.process_id),
+            ("SwapChainAddress", parser.swap_chain),
+            ("time", parser.clock.map(|clock| clock.column)),
+        ] {
+            ensure!(column.is_some(), "The header has no {name} column");
+        }
+        Ok(parser)
+    }
+
+    /// Decodes a row into its stream, its runtime (such as DXGI, D3D9 or Other) and its frame.
+    ///
+    /// The time of the frame is the recorded one in seconds and does not start at 0: with
+    /// `CPUStartQPCTimeInMs` it is the performance counter. A value the row does not have is
+    /// `None`. That goes for the present interval of PresentMon 2.0 to 2.3, which follows from two
+    /// rows: [`RowReader`](super::RowReader) finds it. Requires all data columns. The optional
+    /// trailing raw-export notice and extra empty cells may be omitted. Application names can
+    /// contain commas.
+    pub fn parse(&self, row: &StringRecord) -> Result<(StreamId, String, Frame)> {
+        let row = self.decode(&self.aligned(row))?;
+        Ok((row.id, row.runtime, row.frame))
+    }
+
+    /// Like [`Self::new`], but also for a recording without a clock or a process.
+    pub(super) fn from_header(header: &StringRecord) -> Result<Self> {
+        let mut names: Vec<String> = header.iter().map(|name| name.trim().to_owned()).collect();
+        // A spreadsheet can leave empty columns behind.
+        while names.last().is_some_and(String::is_empty) {
+            names.pop();
+        }
+        // The first of these names that the header has.
+        let find = |aliases: &[&str]| -> Result<Option<usize>> {
+            for alias in aliases {
+                let mut columns =
+                    (0..names.len()).filter(|&column| names[column].eq_ignore_ascii_case(alias));
+                if let Some(column) = columns.next() {
+                    ensure!(
+                        columns.next().is_none(),
+                        "The header has two columns named '{alias}'"
+                    );
+                    return Ok(Some(column));
+                }
+            }
+            Ok(None)
+        };
+
+        let application = find(&["Application"])?;
+        let has_cpu_start = names
+            .iter()
+            .any(|name| name.to_ascii_lowercase().starts_with("cpustart"));
+        // OCAT fills in the system details once, so its other rows end before them.
+        let details = names.iter().position(|name| {
+            is_detail(name)
+                && !name.eq_ignore_ascii_case("GPU")
+                && !name.eq_ignore_ascii_case("CPU")
+        });
+        let layout = if application.is_some() {
+            if details.is_some() {
+                Layout::Ocat
+            } else if sensors::columns(&names).is_empty() {
+                Layout::PresentMon
+            } else {
+                Layout::FrameView
+            }
+        } else if find(&["frametime_ms"])?.is_some() && find(&["elapsed_ms"])?.is_some() {
+            Layout::SilkHz
+        } else if find(&["frametime"])?.is_some() {
+            // Without the first columns, the FrameTime of PresentMon still has its clock.
+            if has_cpu_start {
+                Layout::PresentMon
+            } else {
+                Layout::MangoHud
+            }
+        } else {
+            let start: String = names.join(",").chars().take(60).collect();
+            bail!("This is not a table of frames. Its header starts with '{start}'");
+        };
+
+        let mut clock = None;
+        for (name, per_second) in CLOCKS {
+            if let Some(column) = find(&[name])? {
+                clock = Some(Clock {
+                    column,
+                    per_second,
+                    is_cpu_start: name.starts_with("CPUStart"),
+                    is_qpc: name.starts_with("CPUStartQPCTime"),
+                });
+                break;
+            }
+        }
+        let interval = find(&[
+            "MsBetweenPresents",
+            "MsBetweenAppPresents",
+            "FrameTime",
+            "frametime_ms",
+        ])?;
+        let cpu_busy = find(&["MsCPUBusy", "CPUBusy"])?;
+        // The clock tells whose FrameTime it is. Beside any other than the start of the CPU work it
+        // is that of another program, which means the time since the frame before.
+        let is_cpu_work = match clock {
+            Some(clock) => clock.is_cpu_start,
+            None => has_cpu_start || cpu_busy.is_some(),
+        };
+        let intervals = match interval {
+            Some(column) if is_cpu_work && names[column].eq_ignore_ascii_case("FrameTime") => {
+                Intervals::FrameTime(column)
+            }
+            Some(column) => Intervals::Presents(column),
+            None => {
+                let wait = if is_cpu_work && cpu_busy.is_some() {
+                    find(&["CPUWait"])?
+                } else {
+                    None
+                };
+                wait.map(Intervals::CpuWait)
+                    .context("The header has no present interval, such as MsBetweenPresents")?
+            }
+        };
+
+        let process_id = find(&["ProcessID"])?;
+        let swap_chain = find(&["SwapChainAddress"])?;
+        let qpc = find(&["QPCTimeInMs"])?;
+        // A run can mix several swap chains if the table does not tell them apart, and no interval
+        // lies between two of them. The raw frames that this app exports have a time by the same
+        // name, which can be the start of the CPU work as well.
+        let has_streams = application.is_some() && process_id.is_some() && swap_chain.is_some();
+        let has_presents = matches!(intervals, Intervals::Presents(_));
+        let is_of_presents = has_streams && has_presents && qpc.is_none();
+        let position = |name: &str| {
+            let mut columns = names.iter();
+            columns.position(|column| column.eq_ignore_ascii_case(name))
+        };
+        let presented = PRESENTED
+            .into_iter()
+            .find_map(position)
+            .filter(|_| is_of_presents);
+
+        // Only the first row of a Rust frame export has a notice. Readers
+        // that trim trailing empty cells may remove it from all later rows.
+        let notice = usize::from(
+            names
+                .last()
+                .is_some_and(|name| name.eq_ignore_ascii_case("RawExportNotice")),
+        );
+        Ok(Self {
+            layout,
+            width: details.unwrap_or(names.len() - notice),
+            clock,
+            qpc,
+            counter: find(&["QPCTime"])?,
+            presented,
+            application,
+            process_id,
+            swap_chain,
+            runtime: find(&["PresentRuntime", "Runtime"])?,
+            intervals,
+            display: find(&["MsBetweenDisplayChange", "DisplayedTime"])?,
+            gpu_busy: find(&["MsGPUBusy", "GPUBusy", "MsGPUActive"])?,
+            cpu_busy,
+            pc_latency: find(&["MsPCLatency"])?,
+            animation_error: find(&["MsAnimationError", "AnimationError"])?,
+            in_present: find(&["MsInPresentAPI"])?,
+            until_displayed: find(&["MsUntilDisplayed"])?,
+            display_latency: find(&["DisplayLatency"])?,
+            render_complete: find(&["MsUntilRenderComplete", "MsRenderPresentLatency"])?,
+            dropped: find(&["Dropped", "AppMissed"])?,
+            dropped_unknown: find(&[DROPPED_UNKNOWN])?,
+            frame_type: find(&["FrameType"])?,
+            present_mode: find(&["PresentMode"])?,
+            sync_interval: find(&["SyncInterval"])?,
+            tearing: find(&["AllowsTearing"])?,
+            layer: find(&["LayerIndex"])?,
+            present_id: find(&["PresentId"])?,
+            names,
+        })
+    }
+
+    pub(super) fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// The columns of the header, without the spaces around them.
+    pub(super) fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// The number of columns that every row has to have.
+    pub(super) fn width(&self) -> usize {
+        self.width
+    }
+
+    /// The name of the time column.
+    pub(super) fn clock(&self) -> Option<&str> {
+        self.clock.map(|clock| self.names[clock.column].as_str())
+    }
+
+    /// The name of a time column that cannot be read, for a table without a better one.
+    pub(super) fn unsupported_clock(&self) -> Option<&str> {
+        let mut columns = UNSUPPORTED_CLOCKS
+            .iter()
+            .filter_map(|name| self.position(name));
+        let column = columns.next().filter(|_| self.clock.is_none())?;
+        Some(&self.names[column])
+    }
+
+    /// Whether the table has the intervals between presents. Otherwise it has the times of the CPU
+    /// work, from which they can follow.
+    pub(super) fn has_presents(&self) -> bool {
+        matches!(self.intervals, Intervals::Presents(_))
+    }
+
+    /// When the CPU work on the frame started, as it is written. Only for a table without present
+    /// intervals.
+    pub(super) fn cpu_start<'row>(&self, row: &'row StringRecord) -> Option<&'row str> {
+        let clock = self.clock.filter(|_| !self.has_presents())?;
+        cell(row, clock.column)
+    }
+
+    /// When the frame was presented, as it is written. NaN if the row does not say it, which a live
+    /// capture passes over as well. `None` if the table never says it.
+    pub(super) fn presented(&self, row: &StringRecord) -> Option<f64> {
+        let column = self.presented?;
+        let time = cell(row, column).and_then(|text| text.parse().ok());
+        Some(
+            time.filter(|time: &f64| time.is_finite())
+                .unwrap_or(f64::NAN),
+        )
+    }
+
+    /// Whether the column says how long the CPU took for a frame, in a table without present
+    /// intervals.
+    pub(super) fn is_cpu_frame(&self, column: usize) -> bool {
+        match self.intervals {
+            Intervals::Presents(_) => false,
+            Intervals::FrameTime(own) | Intervals::CpuWait(own) => own == column,
+        }
+    }
+
+    /// The columns that say together when a frame was presented, in a table without present
+    /// intervals.
+    pub(super) fn present_time(&self) -> Option<String> {
+        let clock = self.clock().filter(|_| !self.has_presents())?;
+        let busy = &self.names[self.cpu_busy?];
+        Some(format!("{clock} + {busy}"))
+    }
+
+    /// A warning for a table without present intervals, whether they are `known` in the end or not.
+    pub(super) fn interval_note(&self, known: bool) -> Option<String> {
+        let (frame, meaning) = match self.intervals {
+            Intervals::Presents(_) => return None,
+            Intervals::FrameTime(column) => (
+                &self.names[column],
+                " FrameTime is the time between two starts of the CPU work.",
+            ),
+            Intervals::CpuWait(column) => (&self.names[column], ""),
+        };
+        let note = match self.present_time().filter(|_| known) {
+            Some(present) => format!(
+                "The table has no present intervals. They were worked out from {present} and \
+                 {frame} and are approximate."
+            ),
+            None => "The table has no present intervals, and its rows do not tell them.".to_owned(),
+        };
+        Some(note + meaning)
+    }
+
+    /// The column with the performance counter in milliseconds.
+    pub(super) fn qpc(&self) -> Option<usize> {
+        let clock = self.clock.filter(|clock| clock.is_qpc);
+        clock.map(|clock| clock.column).or(self.qpc)
+    }
+
+    /// The column `QPCTime`, whose unit the table does not say, if there is no better one.
+    pub(super) fn counter(&self) -> Option<usize> {
+        self.counter.filter(|_| self.qpc().is_none())
+    }
+
+    pub(super) fn position(&self, name: &str) -> Option<usize> {
+        self.names
+            .iter()
+            .position(|column| column.eq_ignore_ascii_case(name))
+    }
+
+    /// The fields of the model that the table has, each with its column.
+    pub(super) fn sources(&self) -> Vec<(&'static str, usize)> {
+        let present = match self.intervals {
+            Intervals::Presents(column) => Some(column),
+            Intervals::FrameTime(_) | Intervals::CpuWait(_) => None,
+        };
+        [
+            ("application", self.application),
+            ("pid", self.process_id),
+            ("swap_chain", self.swap_chain),
+            ("runtime", self.runtime),
+            ("time_s", self.clock.map(|clock| clock.column)),
+            ("present_ms", present),
+            ("display_ms", self.display),
+            ("gpu_busy_ms", self.gpu_busy),
+            ("cpu_busy_ms", self.cpu_busy),
+            ("latency_ms", self.pc_latency),
+            ("animation_ms", self.animation_error),
+            ("in_present_ms", self.in_present),
+            (
+                "until_displayed_ms",
+                self.until_displayed.or(self.display_latency),
+            ),
+            ("render_complete_ms", self.render_complete),
+            ("dropped", self.dropped),
+            ("frame_type", self.frame_type),
+            ("present_mode", self.present_mode),
+            ("sync_interval", self.sync_interval),
+            ("tearing", self.tearing),
+            ("layer", self.layer),
+        ]
+        .into_iter()
+        .filter_map(|(field, column)| column.map(|column| (field, column)))
+        .collect()
+    }
+
+    /// The row with the name of the application in one piece. PresentMon writes it first and does
+    /// not quote it, so a comma in it moves all other columns.
+    ///
+    /// The process and the swap chain show how far. The number of cells does not: a spreadsheet
+    /// adds empty ones behind the last column. A row that has both in their place was not moved, so
+    /// what else is wrong with it stays an error, as with two rows on one line.
+    pub(super) fn aligned<'row>(&self, row: &'row StringRecord) -> Cow<'row, StringRecord> {
+        let surplus = row.len().saturating_sub(self.names.len());
+        if surplus == 0 || self.application != Some(0) {
+            return Cow::Borrowed(row);
+        }
+        let is_moved_by = |commas: &usize| {
+            let moved = |column: Option<usize>| {
+                let text = column.and_then(|column| row.get(column + commas));
+                text.unwrap_or_default().trim()
+            };
+            moved(self.process_id).parse::<u32>().is_ok()
+                && moved(self.swap_chain).starts_with("0x")
+        };
+        let commas = (0..=surplus).find(is_moved_by).unwrap_or_default();
+        if commas == 0 {
+            return Cow::Borrowed(row);
+        }
+        let name = row.iter().take(commas + 1).collect::<Vec<_>>().join(",");
+        let others = row.iter().skip(commas + 1);
+        Cow::Owned(iter::once(name.as_str()).chain(others).collect())
+    }
+
+    pub(super) fn decode(&self, row: &StringRecord) -> Result<Row> {
+        ensure!(
+            row.len() >= self.width,
+            "the row has {} of {} columns",
+            row.len(),
+            self.names.len()
+        );
+        ensure!(
+            row.iter()
+                .skip(self.names.len())
+                .all(|text| text.trim().is_empty()),
+            "the row has {} columns and the header {}",
+            row.len(),
+            self.names.len()
+        );
+
+        let mut negative = false;
+        let mut duration = |column: Option<usize>| -> Result<Option<f64>> {
+            let ms = self.number(row, column)?;
+            negative |= ms.is_some_and(|ms| ms < 0.0);
+            Ok(ms.filter(|ms| *ms >= 0.0))
+        };
+        let display_ms = duration(self.display)?;
+        let gpu_busy_ms = duration(self.gpu_busy)?;
+        let cpu_busy_ms = duration(self.cpu_busy)?;
+        let (present_ms, cpu_frame_ms) = match self.intervals {
+            Intervals::Presents(column) => (duration(Some(column))?, None),
+            Intervals::FrameTime(column) => (None, duration(Some(column))?),
+            Intervals::CpuWait(column) => {
+                let parts = cpu_busy_ms.zip(duration(Some(column))?);
+                (None, parts.map(|(busy_ms, wait_ms)| busy_ms + wait_ms))
+            }
+        };
+        let in_present_ms = duration(self.in_present)?;
+        let latency_ms = duration(self.pc_latency)?;
+
+        // None of these takes no time at all. With a 0 a table says that it does not know, for
+        // example because the swap chain has no earlier present or the game no latency markers.
+        let known = |ms: Option<f64>| ms.filter(|ms| *ms != 0.0);
+        let mut frame = Frame {
+            present_ms: known(present_ms),
+            latency_ms: known(latency_ms),
+            until_displayed_ms: known(self.until_displayed_ms(row, cpu_busy_ms)?),
+            render_complete_ms: known(self.number(row, self.render_complete)?),
+            display_ms,
+            gpu_busy_ms,
+            cpu_busy_ms,
+            in_present_ms,
+            animation_ms: self.number(row, self.animation_error)?,
+            dropped: self.dropped_flag(row)?,
+            frame_type: text(row, self.frame_type),
+            present_mode: text(row, self.present_mode),
+            qpc_ms: self.number(row, self.qpc())?,
+            sync_interval: self.integer(row, self.sync_interval)?,
+            tearing: self.flag(row, self.tearing)?,
+            layer: self.display_layer(row)?,
+            ..Frame::default()
+        };
+        if let Some(clock) = self.clock {
+            let ticks = self
+                .number(row, Some(clock.column))?
+                .with_context(|| format!("{} is missing", self.names[clock.column]))?;
+            frame.time_s = ticks / clock.per_second;
+        }
+        // A frame that never reached the screen has a 0 as well. For one that did, it is a
+        // measurement: the frame came on screen together with the one before.
+        if frame.dropped == Some(true) {
+            frame.display_ms = known(frame.display_ms);
+        }
+
+        let pid: u32 = match self.process_id {
+            Some(column) => self
+                .integer(row, self.process_id)?
+                .with_context(|| format!("{} is missing", self.names[column]))?,
+            None => 0,
+        };
+        // Also a name such as "NA" is a name.
+        let label = |column: Option<usize>| {
+            let text = column.and_then(|column| row.get(column));
+            text.unwrap_or_default().trim().to_owned()
+        };
+        Ok(Row {
+            id: StreamId {
+                application: label(self.application),
+                pid,
+                swap_chain: label(self.swap_chain),
+            },
+            runtime: text(row, self.runtime).unwrap_or_default(),
+            frame,
+            counter: self.number(row, self.counter())?,
+            cpu_frame_ms,
+            negative,
+        })
+    }
+
+    /// The time from the present call to the screen.
+    ///
+    /// PresentMon 2.0 to 2.3 has the time from the start of the CPU work instead, which is
+    /// `CPUBusy` before the present call. A row without it, where the table has a 0, does not say
+    /// when the frame was presented.
+    fn until_displayed_ms(
+        &self,
+        row: &StringRecord,
+        cpu_busy_ms: Option<f64>,
+    ) -> Result<Option<f64>> {
+        if self.until_displayed.is_some() {
+            return self.number(row, self.until_displayed);
+        }
+        let latency_ms = self
+            .number(row, self.display_latency)?
+            .filter(|ms| *ms > 0.0);
+        Ok(latency_ms
+            .zip(cpu_busy_ms.filter(|ms| *ms > 0.0))
+            .map(|(latency_ms, busy_ms)| latency_ms - busy_ms))
+    }
+
+    /// Whether the frame was dropped. [`DROPPED_UNKNOWN`] only takes back a 0. A 1 stays what it is
+    /// to every other reader of the table.
+    fn dropped_flag(&self, row: &StringRecord) -> Result<Option<bool>> {
+        let is_unknown = self.flag(row, self.dropped_unknown)? == Some(true);
+        let dropped = self.flag(row, self.dropped)?;
+        Ok(dropped.filter(|dropped| *dropped || !is_unknown))
+    }
+
+    /// The display layer. PresentMon fills it in together with a present ID and has 0 in both for a
+    /// frame whose layer it does not know.
+    fn display_layer(&self, row: &StringRecord) -> Result<Option<i32>> {
+        let known = match self.present_id {
+            Some(_) => self
+                .integer::<u64>(row, self.present_id)?
+                .is_some_and(|id| id != 0),
+            None => true,
+        };
+        if known {
+            self.integer(row, self.layer)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn number(&self, row: &StringRecord, column: Option<usize>) -> Result<Option<f64>> {
+        let number: Option<f64> = self.value(row, column, "a number")?;
+        if let (Some(column), Some(number)) = (column, number) {
+            ensure!(number.is_finite(), "{} is not finite", self.names[column]);
+        }
+        Ok(number)
+    }
+
+    fn integer<T: FromStr>(&self, row: &StringRecord, column: Option<usize>) -> Result<Option<T>> {
+        self.value(row, column, "a whole number in range")
+    }
+
+    fn flag(&self, row: &StringRecord, column: Option<usize>) -> Result<Option<bool>> {
+        let flag: Option<i64> = self.integer(row, column)?;
+        Ok(flag.map(|flag| flag != 0))
+    }
+
+    /// None if the table does not have the column or the row nothing in it.
+    fn value<T: FromStr>(
+        &self,
+        row: &StringRecord,
+        column: Option<usize>,
+        expected: &str,
+    ) -> Result<Option<T>> {
+        let Some(column) = column else {
+            return Ok(None);
+        };
+        let Some(text) = cell(row, column) else {
+            return Ok(None);
+        };
+        match text.parse() {
+            Ok(value) => Ok(Some(value)),
+            Err(_) => bail!("{} is '{text}', not {expected}", self.names[column]),
+        }
+    }
+}
+
+/// The content of a cell. None for the ways in which the recorders write that there is none.
+pub(super) fn cell(row: &StringRecord, column: usize) -> Option<&str> {
+    let text = row.get(column)?.trim();
+    // The last one is how Windows prints the result of 0 / 0.
+    let missing = ["", "NA", "N/A", "-", "NaN", "-nan(ind)"];
+    let is_missing = missing.iter().any(|none| text.eq_ignore_ascii_case(none));
+    (!is_missing).then_some(text)
+}
+
+fn text(row: &StringRecord, column: Option<usize>) -> Option<String> {
+    column
+        .and_then(|column| cell(row, column))
+        .map(str::to_owned)
+}
+
+pub(super) fn is_detail(name: &str) -> bool {
+    DETAILS
+        .iter()
+        .any(|detail| detail.eq_ignore_ascii_case(name))
+}

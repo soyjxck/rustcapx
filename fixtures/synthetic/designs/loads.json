@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "name": "Worker loads",
+  "theme": {
+    "text": "#ECF2FAFF",
+    "accent": "#55B0A2FF",
+    "fontSize": 13,
+    "titleSize": 10
+  },
+  "root": {
+    "type": "panel",
+    "layout": "grid",
+    "width": 360,
+    "height": 66,
+    "padding": 0,
+    "background": false,
+    "children": [
+      {
+        "type": "bar",
+        "key": "role:cpu-loads/1",
+        "label": "Slot 1",
+        "orientation": "vertical",
+        "showValue": false,
+        "height": 42,
+        "color": "#45CD9BFF",
+        "trackColor": "#21344BFF",
+        "unit": "%",
+        "min": 0,
+        "max": 100
+      },
+      {
+        "type": "bar",
+        "key": "role:cpu-loads/2",
+        "label": "Slot 2",
+        "orientation": "vertical",
+        "showValue": false,
+        "height": 42,
+        "color": "#45CD9BFF",
+        "trackColor": "#21344BFF",
+        "unit": "%",
+        "min": 0,
+        "max": 100
+      }
+    ],
+    "columns": 2,
+    "gap": 3
+  }
+}

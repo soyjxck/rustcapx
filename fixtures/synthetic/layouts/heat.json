@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "name": "Worker counters",
+  "theme": {
+    "text": "#ECF2FAFF",
+    "accent": "#55B0A2FF",
+    "fontSize": 13,
+    "titleSize": 10
+  },
+  "root": {
+    "type": "panel",
+    "layout": "canvas",
+    "width": 360,
+    "height": 122,
+    "padding": 0,
+    "background": false,
+    "children": [
+      {
+        "type": "panel",
+        "padding": 0,
+        "background": false,
+        "children": [
+          {
+            "type": "metric",
+            "key": "role:cpu-clocks|P/1",
+            "label": "Lane 1",
+            "labelPosition": "left",
+            "unit": "MHz",
+            "format": "%.0f",
+            "valueSize": 17,
+            "x": 0,
+            "y": 0,
+            "width": 160
+          },
+          {
+            "type": "metric",
+            "key": "role:cpu-clocks|P/2",
+            "label": "Lane 2",
+            "labelPosition": "left",
+            "unit": "MHz",
+            "format": "%.0f",
+            "valueSize": 17,
+            "x": 0,
+            "y": 0,
+            "width": 160
+          }
+        ],
+        "layout": "grid",
+        "x": 12,
+        "y": 8,
+        "width": 336,
+        "columns": 2,
+        "gap": 8
+      },
+      {
+        "type": "panel",
+        "padding": 0,
+        "background": false,
+        "children": [
+          {
+            "type": "panel",
+            "padding": 0,
+            "background": false,
+            "children": [
+              {
+                "type": "heatmap",
+                "title": "Worker activity",
+                "unit": "%",
+                "keys": [
+                  "avg:10:role:cpu-loads/1",
+                  "avg:10:role:cpu-loads/2",
+                  "avg:10:role:cpu-loads/3",
+                  "avg:10:role:cpu-loads/4"
+                ],
+                "min": 0,
+                "max": 100,
+                "width": 336,
+                "height": 76,
+                "size": 10,
+                "gap": 2
+              }
+            ]
+          }
+        ],
+        "x": 12,
+        "y": 38,
+        "width": 336
+      }
+    ]
+  }
+}

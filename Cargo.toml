@@ -1,0 +1,13 @@
+[workspace]
+members = ["rust", "rust/host-sdk", "rust/vulkan-pacer"]
+default-members = ["rust"]
+resolver = "3"
+
+# Limit LLVM workers within each compiler invocation. Use -j 1 for serial builds.
+[profile.dev]
+debug = 0
+codegen-units = 1
+
+[profile.release]
+codegen-units = 1
+strip = "debuginfo"

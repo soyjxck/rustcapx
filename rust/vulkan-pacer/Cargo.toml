@@ -1,0 +1,18 @@
+[package]
+name = "rustcap-vulkan-pacer"
+build = "../build.rs"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+license = "MIT"
+description = "Explicit Vulkan layer that limits the frame rate of applications that ask for it"
+
+[lib]
+name = "rustcap_vulkan_pacer"
+crate-type = ["cdylib"]
+
+[dependencies]
+# Only for the types of Vulkan. Without its default features, ash neither links nor loads a loader.
+ash = { version = "0.38", default-features = false }
+rustcap = { path = "..", default-features = false }

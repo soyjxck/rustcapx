@@ -1,0 +1,222 @@
+[
+  {
+    "file": "clipboard-win-LICENSE.txt",
+    "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+    "source": "https://raw.githubusercontent.com/DoumanAsh/clipboard-win/f5c82a7986ab40b61fc11969cdc10a243e73c175/LICENSE",
+    "revision": "f5c82a7986ab40b61fc11969cdc10a243e73c175",
+    "crates": [
+      "clipboard-win-5.5.1"
+    ]
+  },
+  {
+    "file": "egui-LICENSE-APACHE.txt",
+    "sha256": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90",
+    "source": "https://raw.githubusercontent.com/emilk/egui/44cdd653e2317d300fb8a6c9c36b03f23991e803/LICENSE-APACHE",
+    "revision": "44cdd653e2317d300fb8a6c9c36b03f23991e803",
+    "crates": [
+      "ecolor-0.33.3",
+      "eframe-0.33.3",
+      "egui-0.33.3",
+      "egui-winit-0.33.3",
+      "egui_glow-0.33.3",
+      "emath-0.33.3",
+      "epaint-0.33.3",
+      "epaint_default_fonts-0.33.3"
+    ]
+  },
+  {
+    "file": "egui-LICENSE-MIT.txt",
+    "sha256": "95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c",
+    "source": "https://raw.githubusercontent.com/emilk/egui/44cdd653e2317d300fb8a6c9c36b03f23991e803/LICENSE-MIT",
+    "revision": "44cdd653e2317d300fb8a6c9c36b03f23991e803",
+    "crates": [
+      "ecolor-0.33.3",
+      "eframe-0.33.3",
+      "egui-0.33.3",
+      "egui-winit-0.33.3",
+      "egui_glow-0.33.3",
+      "emath-0.33.3",
+      "epaint-0.33.3",
+      "epaint_default_fonts-0.33.3"
+    ]
+  },
+  {
+    "file": "gl-rs-LICENSE.txt",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "source": "https://raw.githubusercontent.com/brendanzab/gl-rs/ea503e8d5fb6d73c6030e6191ce738cd3bf3433e/LICENSE",
+    "revision": "ea503e8d5fb6d73c6030e6191ce738cd3bf3433e",
+    "crates": [
+      "gl_generator-0.14.0"
+    ]
+  },
+  {
+    "file": "gl-rs-LICENSE.txt",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "source": "https://raw.githubusercontent.com/brendanzab/gl-rs/f150967b1c44ae888e6676f93f639ebc82771bdc/LICENSE",
+    "revision": "f150967b1c44ae888e6676f93f639ebc82771bdc",
+    "crates": [
+      "khronos_api-3.1.0"
+    ]
+  },
+  {
+    "file": "profiling-LICENSE-APACHE.txt",
+    "sha256": "10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551",
+    "source": "https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE",
+    "revision": "8271551172eb6fa4cba47369aedd93790c623df9",
+    "crates": [
+      "profiling-1.0.18"
+    ]
+  },
+  {
+    "file": "profiling-LICENSE-MIT.txt",
+    "sha256": "c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333",
+    "source": "https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT",
+    "revision": "8271551172eb6fa4cba47369aedd93790c623df9",
+    "crates": [
+      "profiling-1.0.18"
+    ]
+  },
+  {
+    "file": "stb-LICENSE.txt",
+    "sha256": "bebfe904b14301657e4e5d655c811d51fd31b97c455b9cc2d8600d6bac6cff63",
+    "source": "https://raw.githubusercontent.com/nothings/stb/5c205738c191bcb0abc65c4febfa9bd25ff35234/LICENSE",
+    "revision": "5c205738c191bcb0abc65c4febfa9bd25ff35234",
+    "crates": [
+      "ab_glyph_rasterizer-0.1.10"
+    ],
+    "evidence": "src/raster.rs#L1-L18",
+    "selected": "MIT"
+  },
+  {
+    "file": "tectonic-NOTICE.txt",
+    "sha256": "9b91ad9c3919a71788ecd6f56a7376b46f34790c2f6d5b7be9f08c73e8854582",
+    "source": "https://raw.githubusercontent.com/tectonic-typesetting/tectonic/f2439b936470ad27bdf92882064bc4702ee01899/cfg_support/src/lib.rs#L1-L2",
+    "revision": "f2439b936470ad27bdf92882064bc4702ee01899",
+    "crates": [
+      "cfg_aliases-0.2.2"
+    ],
+    "evidence": "NOTICES.md",
+    "selected": "MIT"
+  },
+  {
+    "file": "vec-map-LICENSE-MIT.txt",
+    "sha256": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0",
+    "source": "https://raw.githubusercontent.com/contain-rs/vec-map/be5e1fa3c26e351761b33010ddbdaf5f05dbcc33/LICENSE-MIT",
+    "revision": "be5e1fa3c26e351761b33010ddbdaf5f05dbcc33",
+    "crates": [
+      "clap_builder-4.6.10"
+    ],
+    "evidence": "src/parser/matches/arg_matches.rs#L1615-L1618",
+    "selected": "MIT"
+  },
+  {
+    "file": "textwrap-LICENSE.txt",
+    "sha256": "ce93600c49fbb3e14df32efe752264644f6a2f8e08a735ba981725799e5309ef",
+    "source": "https://raw.githubusercontent.com/mgeisler/textwrap/07fdbbb92103a22c48a61be271dca36c739fdde3/LICENSE",
+    "revision": "07fdbbb92103a22c48a61be271dca36c739fdde3",
+    "crates": [
+      "clap_builder-4.6.10"
+    ],
+    "evidence": "src/output/textwrap/mod.rs#L1-L1",
+    "selected": "MIT"
+  },
+  {
+    "file": "aheasing-NOTICE.txt",
+    "sha256": "8408ced10782def4a6b129310dd837e910ae2c78a5c15dffb132f73d8fb843f4",
+    "source": "https://raw.githubusercontent.com/warrenm/AHEasing/82d85f7183e207bf4405d427a723a8a85406ddf4/AHEasing/easing.c#L1-L27",
+    "revision": "82d85f7183e207bf4405d427a723a8a85406ddf4",
+    "crates": [
+      "emath-0.33.3"
+    ],
+    "evidence": "src/easing.rs#L7-L7",
+    "selected": "Unlicense"
+  },
+  {
+    "file": "lyon-LICENSE-MIT.txt",
+    "sha256": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e",
+    "source": "https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-MIT",
+    "revision": "56219c95c658d4f39de7b190d98e57d5773ba241",
+    "crates": [
+      "epaint-0.33.3"
+    ],
+    "evidence": "src/shapes/bezier_shape.rs#L175-L178",
+    "selected": "MIT"
+  },
+  {
+    "file": "rustc-hash-LICENSE-APACHE.txt",
+    "sha256": "95bd3988beee069fa2848f648dab43cc6e0b2add2ad6bcb17360caf749802bcc",
+    "source": "https://raw.githubusercontent.com/rust-lang/rustc-hash/d4175cea6c42a3babe22c925799e6adbfb0b0bae/LICENSE-APACHE",
+    "revision": "d4175cea6c42a3babe22c925799e6adbfb0b0bae",
+    "crates": [
+      "icu_provider-2.4.0"
+    ],
+    "evidence": "src/marker.rs#L251-L262",
+    "selected": "Apache-2.0"
+  },
+  {
+    "file": "doc-comment-LICENSE.txt",
+    "sha256": "7a9b7dd9d68943a39bbf3ea97f37b3c7b257168ecbaa9e00606f64e6ff61fe35",
+    "source": "https://raw.githubusercontent.com/GuillaumeGomez/doc-comment/2bf2d05ab1f9d73c86f461a77cd6ea9a261d48c7/LICENSE",
+    "revision": "2bf2d05ab1f9d73c86f461a77cd6ea9a261d48c7",
+    "crates": [
+      "image-0.25.10"
+    ],
+    "evidence": "src/lib.rs#L293-L298",
+    "selected": "MIT"
+  },
+  {
+    "file": "stb-LICENSE.txt",
+    "sha256": "bebfe904b14301657e4e5d655c811d51fd31b97c455b9cc2d8600d6bac6cff63",
+    "source": "https://raw.githubusercontent.com/nothings/stb/5c205738c191bcb0abc65c4febfa9bd25ff35234/LICENSE",
+    "revision": "5c205738c191bcb0abc65c4febfa9bd25ff35234",
+    "crates": [
+      "png-0.18.1"
+    ],
+    "evidence": "src/filter/paeth.rs#L35-L36",
+    "selected": "MIT"
+  },
+  {
+    "file": "rustybuzz-LICENSE.txt",
+    "sha256": "3a7c3f0b887abb7c638faf022d29257418458614c6724b120ceeffb279f9c7d2",
+    "source": "https://raw.githubusercontent.com/harfbuzz/rustybuzz/8c52723ff75e91a33ae36e527baed871097e64bf/LICENSE",
+    "revision": "8c52723ff75e91a33ae36e527baed871097e64bf",
+    "crates": [
+      "ttf-parser-0.25.1"
+    ],
+    "evidence": "src/ggg/mod.rs#L5-L6",
+    "selected": "MIT"
+  },
+  {
+    "file": "druid-NOTICE.txt",
+    "sha256": "78d7a86e5c9b97680cf642a2d94ee347dbc1420908d0243f3b29f1890e0b643a",
+    "source": "https://raw.githubusercontent.com/linebender/druid/bf19edff54d2e3b057387ccba0c4267e18faecb1/druid-shell/src/platform/windows/keyboard.rs#L1-L13",
+    "revision": "bf19edff54d2e3b057387ccba0c4267e18faecb1",
+    "crates": [
+      "winit-0.30.13"
+    ],
+    "evidence": "src/platform_impl/windows/keyboard.rs#L883-L884",
+    "selected": "Apache-2.0"
+  },
+  {
+    "file": "rust-windows-NOTICE.txt",
+    "sha256": "3b7df402160fc95c1ec4d256f720da6b75b1c5c69ad6826acfa5f096e349a42c",
+    "source": "https://raw.githubusercontent.com/rust-lang/rust/db5476571d9b27c862b95c1e64764b0ac8980e23/src/libstd/sys/windows/mod.rs#L1-L9",
+    "revision": "db5476571d9b27c862b95c1e64764b0ac8980e23",
+    "crates": [
+      "winit-0.30.13"
+    ],
+    "evidence": "src/platform_impl/windows/event_loop.rs#L596-L596",
+    "selected": "Apache-2.0"
+  },
+  {
+    "file": "zmij-cpp-LICENSE.txt",
+    "sha256": "a69b36adb8d116376bcd580772fa45f08fffecc17833cb9822532f4e4f5ec372",
+    "source": "https://raw.githubusercontent.com/vitaut/zmij/b32688a1849d1b8f092c1740c61a6b05ea4679ae/LICENSE",
+    "revision": "b32688a1849d1b8f092c1740c61a6b05ea4679ae",
+    "crates": [
+      "zmij-1.0.23"
+    ],
+    "evidence": "README.md#L11-L14",
+    "selected": "MIT"
+  }
+]

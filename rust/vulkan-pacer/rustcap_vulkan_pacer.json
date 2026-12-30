@@ -1,0 +1,15 @@
+{
+    "file_format_version": "1.2.1",
+    "layer": {
+        "name": "VK_LAYER_RUSTCAP_frame_pacer",
+        "type": "GLOBAL",
+        "library_path": ".\\rustcap_vulkan_pacer.dll",
+        "library_arch": "64",
+        "api_version": "1.4.341",
+        "implementation_version": "1",
+        "description": "Limits the frame rate of an application that asks for it",
+        "introduction": "An application enables this explicit layer by name and sets RUSTCAP_VULKAN_FPS in its own environment before it creates its Vulkan instance. Without a valid rate, presents do not pass through the layer.",
+        "platforms": [ "WINDOWS" ],
+        "status": "ALPHA"
+    }
+}

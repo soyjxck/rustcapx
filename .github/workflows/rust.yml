@@ -1,0 +1,141 @@
+# Formats, lints and tests the root Rust workspace, including the host SDK and mock Vulkan loader.
+#
+# The job only reads the repository. It has no secrets, needs no hardware, driver or PresentMon,
+# installs nothing (the runner image brings Rust) and uploads nothing. Portable previews are built
+# locally with rust/package.ps1. A test that needs a device or a running game has to be #[ignore]d:
+# nothing here runs ignored tests. A manual run also checks an unsigned package on the runner.
+
+name: RustCap CI
+
+# Branches and pull requests only: a tag never starts this workflow.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      check_public_history:
+        description: Audit the proposed public repository including reachable history
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    name: Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 60
+
+    env:
+      # One compiler job and one test at a time, as in the local builds.
+      CARGO_BUILD_JOBS: 1
+      RAYON_NUM_THREADS: 1
+      RUST_TEST_THREADS: 1
+      PYTHONDONTWRITEBYTECODE: 1
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Check out RustCap and its synthetic examples
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ inputs.check_public_history && '0' || '1' }}
+
+      - name: Audit public history
+        if: inputs.check_public_history
+        run: python -B -X utf8 rust/tools/check_public_history.py
+
+      - name: Reproduce the synthetic recordings
+        run: python -B -X utf8 rust/tools/generate_recordings.py --check
+
+      - name: Test signing readiness with synthetic certificates
+        shell: powershell
+        run: .\rust\tools\test_signing_readiness.ps1
+
+      - name: Show the toolchain of the runner image
+        run: |
+          rustc --version --verbose
+          cargo --version
+          cargo clippy --version
+          cargo fmt --version
+
+      - name: Check the formatting
+        run: cargo fmt --all --check
+
+      # The only step that needs the network. --frozen keeps the others to the lock file and offline.
+      - name: Download the locked crates
+        run: cargo fetch --locked --target x86_64-pc-windows-msvc
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --all-features --frozen -- --deny warnings
+
+      # Every member opts out of the desktop feature. Exercise the small SDK build too.
+      - name: Lint the CLI and SDK without the desktop
+        run: cargo clippy --workspace --all-targets --no-default-features --frozen -- --deny warnings
+
+      - name: Test without the desktop
+        run: cargo test --workspace --all-targets --no-default-features --frozen --no-fail-fast
+
+      - name: Test
+        run: cargo test --workspace --all-targets --all-features --frozen --no-fail-fast
+
+      - name: Check documentation examples
+        run: cargo test --workspace --all-features --doc --frozen
+
+      - name: Check the x64 host ABI and the CPU-only pacing example from C and C++
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual C++ x64 tools are required" }
+          $env:Path = (Split-Path -Parent $vswhere) + ";" + $env:Path
+          Import-Module (Join-Path $vs "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=amd64 -host_arch=amd64"
+          python -B -X utf8 rust/tools/developer_kit.py --check-debug-host
+
+      - name: Cross-check the CLI against the CSV fixtures
+        run: |
+          cargo build --bin rustcap-cli --frozen
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -X utf8 rust/tools/verify_metrics.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -X utf8 rust/tools/check_pacing.py
+
+      - name: Check offline verification tools and archive rules against the built CLI
+        run: python -B -X utf8 -m unittest discover -s rust/tools -p "test_*.py"
+
+      # test_package.py also runs the signing fixtures offline with Windows PowerShell.
+      - name: Parse the package and signing scripts
+        shell: powershell
+        run: |
+          Get-ChildItem -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'rust') -Filter '*.ps1' -File -Recurse | ForEach-Object {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errors)
+            if ($errors) { throw ($errors -join [Environment]::NewLine) }
+          }
+
+      # Validate the actual archive without storing it in Actions or exposing signing credentials.
+      - name: Build and smoke-test an unsigned preview on a clean runner
+        if: github.event_name == 'workflow_dispatch'
+        shell: powershell
+        run: |
+          $zip = & .\rust\package.ps1 -Offline
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -X utf8 rust/tools/verify_package.py $zip --smoke
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -X utf8 rust/tools/review_licenses.py $zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $report = @(python -B -X utf8 rust/tools/release_candidate.py prepare $zip)
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $report | Write-Output
+          $candidate = $report[-1]
+          if (-not (Test-Path -LiteralPath $candidate -PathType Container)) { throw 'Candidate not created' }
+          python -B -X utf8 rust/tools/release_candidate.py check $candidate
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
