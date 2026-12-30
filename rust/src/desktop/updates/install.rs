@@ -1,6 +1,7 @@
-//! Replace only the signed portable package. The caller verifies the release and
-//! Authenticode signatures. Local checksums tie each move to the reviewed bytes.
+//! The caller verifies the project signature on the complete ZIP and any
+//! Authenticode signatures. Keep each move tied to the verified manifest.
 
+use super::feed::triplet;
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -64,7 +65,7 @@ fn location(current: &Path) -> Result<&Path> {
             && !current
                 .components()
                 .any(|c| c == std::path::Component::ParentDir),
-        "Updates need the installed rustcap.exe from a signed portable package."
+        "Updates need the installed rustcap.exe from a complete portable package."
     );
     local::drive(current)?;
     current.parent().context("Missing portable folder.")
@@ -98,22 +99,26 @@ fn text(path: &Path) -> Result<String> {
     Ok(data)
 }
 
-fn metadata(info: &str, version: &str) -> Result<()> {
-    let header = format!("RustCap {version}, signed preview");
+// "unsigned" in BUILD-INFO refers only to Windows Authenticode. Both package
+// types require the separate project signature on the release ZIP.
+fn metadata(info: &str, version: &str) -> Result<Option<String>> {
+    let mut lines = info.lines();
+    let header = lines.next().context("Missing RustCap version.")?;
     ensure!(
-        info.lines().next() == Some(header.as_str()),
-        "Expected RustCap {version} from a signed portable preview."
+        !lines.any(|line| line.starts_with("RustCap ")),
+        "Duplicate portable package header."
     );
-    let field = |prefix: &str| {
-        let mut values = info.lines().filter_map(|l| l.strip_prefix(prefix));
-        match (values.next(), values.next()) {
-            (Some(value), None) => Some(value),
-            _ => None,
-        }
+    let field = |name: &str| {
+        let mut entries = info.lines().filter(|line| {
+            line.split_once(':')
+                .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case(name))
+        });
+        let value = entries.next()?.strip_prefix(name)?.strip_prefix(": ")?;
+        entries.next().is_none().then_some(value)
     };
     ensure!(
         matches!(
-            field("Target: "),
+            field("Target"),
             Some(
                 "x86_64-pc-windows-msvc, release profile, static C runtime"
                     | "x86_64-pc-windows-gnullvm, release profile, Windows UCRT"
@@ -121,12 +126,19 @@ fn metadata(info: &str, version: &str) -> Result<()> {
         ),
         "Expected a Windows x64 portable package."
     );
-    ensure!(
-        field("Authenticode publisher: ")
-            .is_some_and(|s| s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit())),
-        "Missing or invalid publisher in the portable package."
-    );
-    Ok(())
+    match field("Authenticode publisher") {
+        Some("none") if header == format!("RustCap {version}, unsigned preview") => Ok(None),
+        Some(id)
+            if header == format!("RustCap {version}, signed preview")
+                && id.len() == 40
+                && id.bytes().all(|c| c.is_ascii_hexdigit()) =>
+        {
+            Ok(Some(id.to_ascii_uppercase()))
+        }
+        _ => bail!(
+            "Expected RustCap {version} with matching portable package and publisher details."
+        ),
+    }
 }
 
 fn hash(file: &File, len: u64) -> Result<String> {
@@ -144,12 +156,13 @@ fn hash(file: &File, len: u64) -> Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
-fn inspect(folder: &Path, version: &str, full: bool) -> Result<Hashes> {
+fn inspect(folder: &Path, version: &str, full: bool) -> Result<(Hashes, Option<String>)> {
     directory(folder)?;
     let sums = text(&folder.join(SUMS)).context("Missing or unreadable portable checksums.")?;
     let mut total = sums.len() as u64;
     let mut lines = sums.lines();
     let mut hashes = Hashes::new();
+    let mut publisher = None;
     hashes.insert(SUMS, format!("{:x}", Sha256::digest(sums.as_bytes())));
     for name in FILES.into_iter().filter(|&name| name != SUMS) {
         let (expected, entry) = lines
@@ -165,7 +178,7 @@ fn inspect(folder: &Path, version: &str, full: bool) -> Result<Hashes> {
         let path = folder.join(name);
         if name == INFO {
             let info = text(&path).context("Missing or unreadable BUILD-INFO.txt.")?;
-            metadata(&info, version)?;
+            publisher = metadata(&info, version)?;
             ensure!(
                 format!("{:x}", Sha256::digest(info.as_bytes())) == expected,
                 "BUILD-INFO.txt has changed."
@@ -189,7 +202,7 @@ fn inspect(folder: &Path, version: &str, full: bool) -> Result<Hashes> {
         lines.next().is_none(),
         "Unexpected entries in SHA256SUMS.txt."
     );
-    Ok(hashes)
+    Ok((hashes, publisher))
 }
 
 /// Cheap preflight for the settings page. No program or license bodies are hashed.
@@ -204,9 +217,19 @@ impl Prepared {
             work.path().parent() == Some(&root),
             "Stage the update inside the portable folder."
         );
-        let old = inspect(&root, env!("CARGO_PKG_VERSION"), true)?;
+        let installed = env!("CARGO_PKG_VERSION");
+        ensure!(
+            triplet(version).context("Invalid update version.")?
+                > triplet(installed).context("Invalid installed version.")?,
+            "Updates require a newer RustCap version."
+        );
+        let (old, old_publisher) = inspect(&root, installed, true)?;
         let next = work.path().join("next");
-        let new = inspect(&next, version, true)?;
+        let (new, new_publisher) = inspect(&next, version, true)?;
+        ensure!(
+            old_publisher.is_none() || old_publisher == new_publisher,
+            "The update must retain the installed Authenticode publisher."
+        );
         only_package_files(&next)?;
         Ok(Self {
             work,
@@ -448,15 +471,21 @@ mod tests {
     const NEW: &str = "8.9.10";
     const MSVC: &str = "x86_64-pc-windows-msvc, release profile, static C runtime";
     const UCRT: &str = "x86_64-pc-windows-gnullvm, release profile, Windows UCRT";
+    const PUBLISHER: &str = "0123456789ABCDEF0123456789ABCDEF01234567";
 
     // These text fixtures never contain executable code or need an actual signature.
-    fn package(folder: &Path, version: &str, target: &str) {
+    fn package(folder: &Path, version: &str, target: &str, publisher: Option<&str>) {
         let mut lines = Vec::new();
         for name in FILES.into_iter().filter(|&n| n != SUMS) {
             let bytes = if name == INFO {
+                let kind = if publisher.is_some() {
+                    "signed"
+                } else {
+                    "unsigned"
+                };
                 format!(
-                    "RustCap {version}, signed preview\nTarget: {target}\nAuthenticode publisher: {}\n",
-                    "A".repeat(40)
+                    "RustCap {version}, {kind} preview\nTarget: {target}\nAuthenticode publisher: {}\n",
+                    publisher.unwrap_or("none")
                 )
             } else {
                 format!("{version} {name}")
@@ -470,13 +499,17 @@ mod tests {
     }
 
     fn example() -> (TempDir, TempDir, PathBuf) {
+        example_with(None, None)
+    }
+
+    fn example_with(installed: Option<&str>, update: Option<&str>) -> (TempDir, TempDir, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let current = root.path().join(DESKTOP);
-        package(root.path(), OLD, MSVC);
+        package(root.path(), OLD, MSVC, installed);
         let work = tempfile::tempdir_in(root.path()).unwrap();
         let next = work.path().join("next");
         fs::create_dir(&next).unwrap();
-        package(&next, NEW, UCRT);
+        package(&next, NEW, UCRT, update);
         (root, work, current)
     }
 
@@ -518,17 +551,64 @@ mod tests {
     }
 
     #[test]
-    fn requires_the_expected_signed_version_and_exact_manifest() {
+    fn permits_adding_authenticode_and_requires_a_matching_publisher_afterwards() {
+        for installed in [None, Some(PUBLISHER)] {
+            let (root, work, current) = example_with(installed, Some(PUBLISHER));
+            eligible(&current).unwrap();
+            Prepared::new(work, &current, NEW)
+                .unwrap()
+                .install()
+                .unwrap();
+            let (_, publisher) = inspect(root.path(), NEW, true).unwrap();
+            assert_eq!(publisher.as_deref(), Some(PUBLISHER));
+            let (_, old) = inspect(&backup(root.path()), OLD, true).unwrap();
+            assert_eq!(old.as_deref(), installed);
+        }
+    }
+
+    #[test]
+    fn rejects_removed_or_changed_authenticode_despite_consistent_checksums() {
+        for update in [None, Some("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")] {
+            let (root, work, current) = example_with(Some(PUBLISHER), update);
+            eligible(&current).unwrap();
+            assert!(Prepared::new(work, &current, NEW).is_err());
+            let (_, publisher) = inspect(root.path(), OLD, true).unwrap();
+            assert_eq!(publisher.as_deref(), Some(PUBLISHER));
+        }
+    }
+
+    #[test]
+    fn rejects_old_equal_and_noncanonical_versions_before_installation() {
+        for version in ["0.0.0", OLD, "08.9.10", "65536.0.0", "8.9.10-alpha"] {
+            let (root, work, current) = example();
+            package(&work.path().join("next"), version, UCRT, None);
+            assert!(Prepared::new(work, &current, version).is_err());
+            inspect(root.path(), OLD, true).unwrap();
+        }
+    }
+
+    #[test]
+    fn requires_the_expected_portable_metadata_and_exact_manifest() {
         let (root, work, current) = example();
         assert!(eligible(&root.path().join("rustcap-cli.exe")).is_err());
         assert!(Prepared::new(work, &current, "1.2.3").is_err());
         let info = root.path().join(INFO);
         let text = fs::read_to_string(&info).unwrap();
+        let signed = text
+            .replace("unsigned", "signed")
+            .replace("none", PUBLISHER);
         for bad in [
-            text.replace("signed", "unsigned"),
-            text.replace(&"A".repeat(40), "none"),
+            text.replace("unsigned", "signed"),
+            text.replace("none", PUBLISHER),
+            text.replace("none", "NONE"),
+            text.replace("Authenticode publisher: none", ""),
+            signed.replace(PUBLISHER, "1234"),
+            signed.replace(PUBLISHER, &"Z".repeat(40)),
             text.replace(MSVC, "other"),
             format!("{text}Target: {UCRT}\n"),
+            format!("{text}RustCap {NEW}, signed preview\n"),
+            format!("{text}Authenticode publisher: none\n"),
+            format!("{text}authenticode publisher:{PUBLISHER}\n"),
         ] {
             assert!(metadata(&bad, OLD).is_err());
         }
@@ -561,7 +641,7 @@ mod tests {
                 if late {
                     let ready = Prepared::new(work, &current, NEW).unwrap();
                     // Even a replacement with a consistent manifest has a different digest.
-                    package(&dir, "9.0.0", MSVC);
+                    package(&dir, "9.0.0", MSVC, None);
                     assert!(ready.install().is_err());
                 } else {
                     fs::write(path, b"edited").unwrap();

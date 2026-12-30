@@ -113,7 +113,7 @@ impl Updates {
                     prepared.install()?;
                     Ok(State::Installed)
                 }
-                _ => Err(anyhow!("Check for a signed Windows package first.")),
+                _ => Err(anyhow!("Check for a RustCap update first.")),
             });
         match result {
             Ok(handle) => {
@@ -313,8 +313,10 @@ impl Desktop {
                     Mode::OnExit => "Check daily, download automatically and install on a normal exit.",
                 });
             });
-            if !packaged {
-                small(ui, "This copy can check for releases. Installation requires a signed portable build.");
+            if packaged {
+                small(ui, "RustCap verifies each update with the project's signing key before installing it.");
+            } else {
+                small(ui, "This copy can check for releases. Installation needs the full portable ZIP extracted to a local folder.");
             }
             if let Some(task) = &self.updates.task {
                 ui.horizontal_wrapped(|ui| {
@@ -356,7 +358,7 @@ impl Desktop {
                     });
                 }
                 State::Failed(reason) => { ui.colored_label(colors(ui).red, reason); }
-                State::Checked => { small(ui, "No newer signed Windows release found."); }
+                State::Checked => { small(ui, "No newer RustCap update found."); }
                 State::Installed => { small(ui, "Update installed. Reopen RustCap to use it."); }
                 State::Idle => {}
             }
@@ -396,6 +398,7 @@ mod tests {
             tag: "v1.2.3".to_string(),
             size: 10,
             sha256: "aa".repeat(32),
+            authenticode: false,
         })
     }
 

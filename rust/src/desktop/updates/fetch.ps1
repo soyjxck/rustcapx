@@ -27,7 +27,7 @@ function Invoke-RustCapFetch($Client, [string]$Work, [string]$Url, [string]$Size
     } else {
         $part = '(?:0|[1-9][0-9]{0,4})'
         $pattern = '\Ahttps://github\.com/soyjxck/rustcap/releases/download/v(?<version>' +
-            $part + '\.' + $part + '\.' + $part + ')/rustcap-\k<version>-x64-signed-preview\.zip\z'
+            $part + '\.' + $part + '\.' + $part + ')/rustcap-\k<version>-x64-(?:un)?signed-preview\.zip(?:\.sig)?\z'
         if ($Url -cnotmatch $pattern) { throw 'Unexpected release URL' }
         foreach ($number in $Matches['version'].Split('.')) {
             if ([int]$number -gt 65535) { throw 'Invalid version component' }
@@ -35,9 +35,15 @@ function Invoke-RustCapFetch($Client, [string]$Work, [string]$Url, [string]$Size
         if ($SizeText -cnotmatch '\A[1-9][0-9]{0,7}\z' -or [int]$SizeText -gt 64MB) {
             throw 'Invalid release size'
         }
-        $file = 'payload.zip'
         $limit = [int]$SizeText
-        $timeout = 90000
+        if ($Url.EndsWith('.sig', [StringComparison]::Ordinal)) {
+            if ($limit -ne 64) { throw 'Invalid signature size' }
+            $file = 'payload.sig'
+            $timeout = 20000
+        } else {
+            $file = 'payload.zip'
+            $timeout = 90000
+        }
     }
 
     $Work = $Work.Replace('/', '\')

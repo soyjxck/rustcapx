@@ -30,14 +30,16 @@ fn system_dir() -> Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_wide(&buf[..n])))
 }
 
-fn run(
-    script: &'static str,
-    work: &Path,
-    current: Option<&Path>,
-    asset: Option<&Release>,
-    cancel: &AtomicBool,
-) -> Result<String> {
-    let verifying = current.is_some();
+#[derive(Clone, Copy)]
+enum Job<'a> {
+    Feed,
+    Signature(&'a Release),
+    Archive(&'a Release),
+    Verify(&'a Release, &'a Path),
+}
+
+fn run(script: &'static str, work: &Path, job: Job<'_>, cancel: &AtomicBool) -> Result<String> {
+    let verifying = matches!(job, Job::Verify(..));
     let dir = system_dir()?;
     let mut command = Command::new(dir.join(r"WindowsPowerShell\v1.0\powershell.exe"));
     command
@@ -55,25 +57,34 @@ fn run(
         .stderr(Stdio::null())
         .env("RUSTCAP_UPDATE_WORK", work)
         .env_remove("RUSTCAP_UPDATE_SIZE");
-    if let Some(current) = current {
-        command.env("RUSTCAP_UPDATE_CURRENT", current);
-    }
-    if let Some(asset) = asset {
-        command
+    match job {
+        Job::Feed => command.env("RUSTCAP_UPDATE_URL", FEED),
+        Job::Signature(asset) => command
+            .env("RUSTCAP_UPDATE_URL", asset.signature_url())
+            .env("RUSTCAP_UPDATE_SIZE", "64"),
+        Job::Archive(asset) => command
             .env("RUSTCAP_UPDATE_URL", asset.download_url())
+            .env("RUSTCAP_UPDATE_SIZE", asset.size.to_string()),
+        Job::Verify(asset, current) => command
+            .env("RUSTCAP_UPDATE_CURRENT", current)
             .env("RUSTCAP_UPDATE_VERSION", &asset.version)
-            .env("RUSTCAP_UPDATE_SIZE", asset.size.to_string())
-            .env("RUSTCAP_UPDATE_SHA256", &asset.sha256);
-    } else {
-        command.env("RUSTCAP_UPDATE_URL", FEED);
-    }
+            .env(
+                "RUSTCAP_UPDATE_KIND",
+                if asset.authenticode {
+                    "signed"
+                } else {
+                    "unsigned"
+                },
+            )
+            .env("RUSTCAP_UPDATE_SHA256", &asset.sha256),
+    };
     ensure!(!cancel.load(Ordering::Relaxed), "Update canceled.");
     let mut child = command
         .spawn()
         .context("Could not start Windows PowerShell.")?;
     let timeout = Duration::from_secs(if verifying {
         150
-    } else if asset.is_some() {
+    } else if matches!(job, Job::Archive(_)) {
         105
     } else {
         30
@@ -96,9 +107,9 @@ fn run(
     match status.code() {
         Some(0) => {}
         _ if verifying => bail!(
-            "Windows could not verify this package. Run as a standard user and check the publisher, timestamp and internet connection."
+            "RustCap could not verify the project signature or package. Run without elevation and check for a new release."
         ),
-        Some(44) if asset.is_none() => bail!(
+        Some(44) if matches!(job, Job::Feed) => bail!(
             "The public RustCap release feed is unavailable. The repository may still be private."
         ),
         Some(44) => bail!("This release is no longer available. Check again."),
@@ -114,7 +125,7 @@ fn run(
 
 pub(super) fn check(cancel: &AtomicBool) -> Result<Option<Release>> {
     let temp = tempfile::Builder::new().prefix("rustcap-feed-").tempdir()?;
-    run(FETCH, temp.path(), None, None, cancel)?;
+    run(FETCH, temp.path(), Job::Feed, cancel)?;
     let mut bytes = Vec::new();
     std::fs::File::open(temp.path().join("feed.json"))?
         .take(3 * 1024 * 1024 + 1)
@@ -132,8 +143,9 @@ pub(super) fn prepare(current: &Path, release: &Release, cancel: &AtomicBool) ->
         .prefix(".rustcap-update-")
         .tempdir_in(current.parent().context("No program folder.")?)
         .context("RustCap needs a writable program folder.")?;
-    run(FETCH, work.path(), None, Some(release), cancel)?;
-    let manifest = run(VERIFY, work.path(), Some(current), Some(release), cancel)?;
+    run(FETCH, work.path(), Job::Signature(release), cancel)?;
+    run(FETCH, work.path(), Job::Archive(release), cancel)?;
+    let manifest = run(VERIFY, work.path(), Job::Verify(release, current), cancel)?;
     let prepared = Prepared::new(work, current, &release.version)?;
     ensure!(
         manifest == prepared.verified_manifest(),
@@ -151,8 +163,7 @@ mod tests {
         let reply = run(
             "[Console]::WriteLine($env:RUSTCAP_UPDATE_WORK.Length); [Console]::WriteLine('A1B2')",
             path,
-            None,
-            None,
+            Job::Feed,
             &AtomicBool::new(false),
         )
         .unwrap();
@@ -165,7 +176,7 @@ mod tests {
         );
     }
     #[test]
-    fn unsigned_programs_cannot_be_upgraded_by_the_embedded_verifier() {
+    fn a_missing_project_signature_cannot_stage_an_update() {
         let root = tempfile::tempdir().unwrap();
         let current = root.path().join("rustcap.exe");
         std::fs::write(&current, b"unsigned fixture").unwrap();
@@ -175,12 +186,12 @@ mod tests {
             version: "1.2.3".into(),
             size: 6,
             sha256: "a1".repeat(32),
+            authenticode: false,
         };
         let failed = run(
             VERIFY,
             root.path(),
-            Some(&current),
-            Some(&release),
+            Job::Verify(&release, &current),
             &AtomicBool::new(false),
         );
         assert!(failed.is_err());

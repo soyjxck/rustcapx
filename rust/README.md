@@ -1,6 +1,6 @@
 # RustCap · Frame timing and analysis for Windows
 
-Project source is [soyjxck/rustcap](https://github.com/soyjxck/rustcap). The similarly named network capture crate and rewards site are unrelated. Check `BUILD-INFO.txt` in the portable package for the build target and signature status.
+Project source is [soyjxck/rustcap](https://github.com/soyjxck/rustcap). The similarly named network capture crate and rewards site are unrelated. Check `BUILD-INFO.txt` in the portable package for the build target and Windows Authenticode status.
 
 **Windows x64 preview** · Rust desktop, CLI and read-only analysis over standard input and output. The original public CapFrameX code at `46f7632635c42618b958417e90d0a9fd4fa02134` is the reference for file compatibility and measurements.
 
@@ -50,7 +50,9 @@ Where the clock, process and swap chain columns identify a late PresentMon row, 
 
 ## Updates and recovery
 
-Open **Settings → Updates**. **Check for updates** works on demand. RustCap looks for a newer signed Windows ZIP in the 30 most recent public [RustCap releases](https://github.com/soyjxck/rustcap/releases). It skips drafts, GitHub prereleases, source-only releases and unsigned packages. The preview label in a filename is independent of GitHub’s prerelease flag.
+Open **Settings → Updates**. **Check for updates** works on demand. The complete portable package supports automatic installation, even when its filename ends in `-x64-unsigned-preview.zip`. Here `unsigned` refers to the Windows executables. RustCap verifies a separate project signature on every update ZIP. This works without a paid Windows certificate.
+
+**First install or earlier preview.** This source preview has no public Windows download yet. [Build the portable ZIP](PACKAGING.md#build-the-zip) from a trusted checkout and extract the whole package into a fresh, writable local folder outside Cargo’s `target` directory. Earlier builds need this manual step once to obtain the updater with RustCap’s public key. If you use `--portable`, close RustCap, back up `RustCap-Data` and copy it beside the new executable. Running a standalone executable from Cargo lets you check for releases only.
 
 | Choice | What happens |
 | --- | --- |
@@ -58,13 +60,15 @@ Open **Settings → Updates**. **Check for updates** works on demand. RustCap lo
 | Notify me | Check shortly after startup and daily while idle. Open Settings to review an available release. |
 | Install on exit | Also download and verify the update while idle, then apply it on a normal exit. You can discard it before then. |
 
-The choice is saved immediately in the current profile, including portable profiles. To take an update now, select **Download and verify** and then **Install and restart**. Save changes first. Restart preserves the portable and opaque modes. Reopen your recordings yourself. If you close during a download or verification, RustCap cancels that task. A staged update is temporary until installed. Close other copies of RustCap and its command-line tools before installing.
+RustCap saves this choice immediately in the current profile. To install an available update now, select **Download and verify** and then **Install and restart**. Finish any capture, save your changes and close other copies of RustCap and its command-line tools first. Restart preserves the portable and opaque modes. Reopen recordings manually. Quitting during download or verification cancels the task.
 
-**First install.** This source preview has no signed download. A source build or unsigned ZIP can check for releases but cannot install one in place. Rebuild from a reviewed checkout or verify a signed package and extract it into a fresh, writable local folder. Use the same manual process when the signing certificate changes. For portable mode, back up and copy `RustCap-Data` while the app is closed. Keep permanent recordings outside Cargo’s `target` directory.
+**Which releases qualify.** RustCap checks the 30 most recent public [RustCap releases](https://github.com/soyjxck/rustcap/releases) for a newer `vX.Y.Z` tag with a Windows ZIP and its matching `.zip.sig` file. It skips drafts, GitHub prereleases and source-only releases. The preview label in a filename is independent of GitHub’s prerelease flag.
 
 **What leaves the PC.** A check makes an anonymous HTTPS request to the GitHub releases API. Downloads contact GitHub and its asset hosts. These services see ordinary request information such as the IP address. The updater sends no recordings, sensor readings, game names, tokens or profile data. It uses Windows PowerShell 5.1 without profiles or a proxy. Windows certificate verification can contact certificate authorities. If GitHub limits requests or your network blocks the connection, retry later or use the manual procedure.
 
-**What gets installed.** Run the desktop as a standard user. RustCap checks the ZIP digest, expected files, checksums, executable versions, timestamped Windows signatures and the installed publisher’s exact signing certificate. Only the 15 package files are replaced. A `RustCap-backup-…` folder beside the desktop keeps the old package. The app leaves other files and your data in place.
+**What gets verified.** RustCap uses its built-in public key to verify the project signature over the entire ZIP (ECDSA P-256 with SHA-256). It also checks GitHub’s digest, the file list, checksums and executable versions. If the installed package already uses Windows Authenticode, updates must also carry valid timestamped Windows signatures from the same certificate. A certificate change requires a manual upgrade.
+
+**What gets installed.** Run the desktop as a standard user. RustCap replaces only the 15 package files. A `RustCap-backup-…` folder beside the desktop keeps the old package. The app leaves other files and your data in place.
 
 **Recovery.** File replacement happens in steps. RustCap attempts to undo a failed replacement. A power loss or forced stop can leave a mix of versions. If rollback fails, keep the backup, close all RustCap programs and restore a complete verified package in a fresh folder. Copy your backed-up `RustCap-Data` there for portable mode. Do not start a partial installation.
 
@@ -291,7 +295,7 @@ cargo run --locked -j 1 --bin rustcap
 cargo build --release --locked -j 1
 ```
 
-For CLI and MCP only use `cargo build --locked --no-default-features -j 1`. See [PACKAGING.md](PACKAGING.md) for the unsigned Windows ZIP, optional publisher signing and third-party notices. The separate [Windows validation guide](WINDOWS_VALIDATION.md) explains the offline evidence checker and remaining live tests. The Rust application builds independently of the inherited solution. It does not provide the original account service, injection-based fullscreen overlay or privileged sensor services.
+For CLI and MCP only use `cargo build --locked --no-default-features -j 1`. See [PACKAGING.md](PACKAGING.md) for the Windows ZIP, project update signatures, optional Authenticode signing and third-party notices. The separate [Windows validation guide](WINDOWS_VALIDATION.md) explains the offline evidence checker and remaining live tests. The Rust application builds independently of the inherited solution. It does not provide the original account service, injection-based fullscreen overlay or privileged sensor services.
 
 ## Measure HUD work on a saved recording
 
@@ -312,7 +316,7 @@ different requests apart and skip runs in which the HUD was switched during reco
 
 ## Offline verification
 
-Run the updater checks from the repository root in Windows PowerShell. They use synthetic HTTP responses, certificates and package files. No network or publisher key is needed.
+Run the updater checks from the repository root in Windows PowerShell. They use local test data. No network or private release key is needed.
 
 ```powershell
 .\rust\tools\test_update_fetch.ps1

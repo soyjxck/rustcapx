@@ -2,7 +2,8 @@
 
 RustCap is a standalone Rust rewrite of CapFrameX. `rust/package.ps1` builds its three
 programs and packs them into a portable ZIP. By default the ZIP is an unsigned preview for your own PCs. If
-you have a code signing certificate, the script can [sign the programs](#sign-the-programs). The licenses
+you have a code signing certificate, the script can [sign the programs](#sign-the-programs).
+[Signing an update](#preparing-an-in-app-update) uses a separate free project key. The licenses
 have not been cleared for redistribution in either case, see [Before you share it](#before-you-share-it).
 
 ## Build the ZIP
@@ -344,11 +345,62 @@ everything in `rust/`. A local preview can contain substantial work beyond its b
 
 ## Preparing an in-app update
 
-The first signed package must be distributed and verified manually. The updater can then move from a trusted signed portable installation to a newer one. For an approved release, use a normal published GitHub Release in `soyjxck/rustcap` with an exact `vX.Y.Z` tag and a single matching `rustcap-X.Y.Z-x64-signed-preview.zip` asset. Keep the ZIP under 64 MiB. The [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#list-releases) must supply an uploaded asset with a SHA-256 digest and the canonical GitHub download URL. A source release by itself triggers no installation.
+RustCap verifies an ECDSA P-256 signature over the exact ZIP bytes with SHA-256. A release
+consists of the portable ZIP and a separate 64-byte `.zip.sig` file in IEEE P1363 format.
+The public key is embedded in the desktop at build time. The `unsigned-preview` label means
+the executables lack Windows Authenticode signatures. Both kinds of ZIP need a project
+signature. This check runs before extraction and does not grant Windows publisher trust.
 
-Keep the same signing certificate on all three executables. A certificate renewal or identity change requires a manually verified fresh install. Keep the existing 15-file layout, metadata fields and sorted checksums. An older updater will reject an incompatible package layout. Offer clear manual migration steps for such releases.
+### Sign a reviewed ZIP
 
-Before enabling distribution, test a signed upgrade on a separate Windows installation. Confirm the backup, portable settings, restart, ordinary exit and handling of locked files. Keep the release in draft or prerelease while testing. Those releases stay out of automatic checks. The offline suites exercise the checks with synthetic data. They cannot establish public Windows trust or replace a live signed upgrade test.
+Use a trusted checkout of the exact revision that built the release. Use Windows PowerShell 5.1
+as the release account. Copy the approved ZIP and its `.zip.sha256` into a fresh folder outside
+the five-file candidate directory. Set `$zip` to the ZIP path and `$reviewedHash` to its SHA-256
+from the independent review. For an Authenticode build also supply `-PublisherThumbprint` with
+the reviewed publisher thumbprint to the signing command.
+
+```powershell
+.\rust\tools\sign_update.ps1 -Sign -Package $zip -ExpectedSha256 $reviewedHash
+.\rust\tools\sign_update.ps1 -Verify -Package $zip
+```
+
+Signing checks the digest, the package against this source tree and the Windows key against
+the embedded public key. It creates `$zip.sig` beside the ZIP without changing either the
+archive or an existing signature. Verification requires only the two files and an independently
+trusted checkout containing the correct public key. The tools never upload anything.
+
+For a release approved for distribution, publish both files together in a regular GitHub
+release at `soyjxck/rustcap` tagged `vX.Y.Z`. Use the original names
+`rustcap-X.Y.Z-x64-unsigned-preview.zip` and `rustcap-X.Y.Z-x64-unsigned-preview.zip.sig`
+(or the corresponding `signed-preview` pair). Keep the ZIP at or below 64 MiB. The
+[release API](https://docs.github.com/en/rest/releases/releases#list-releases) must report
+uploaded assets with canonical URLs, exact sizes and a SHA-256 digest for the ZIP.
+RustCap ignores drafts, prereleases, source archives, unmatched files and versions at or
+below the installed version. It prefers the Authenticode pair at equal versions.
+A previously Authenticode-signed install requires all three programs to retain the same
+trusted, timestamped signing certificate. Keep the existing 15 files and sorted checksums.
+
+### Protect the signing key
+
+The release account owns the named Windows CNG key `RustCap.Release.v1`. The key uses the
+Microsoft Software Key Storage Provider. Signing access belongs to that Windows user, so
+keep untrusted build jobs and pull requests off the signing account. Do not store private
+key material in the source tree, release, logs or CI. The signer permits encrypted export
+for backup and does not enable plaintext export. Keep a protected offline backup and test
+recovery before depending on the key.
+
+For a new independent project only, run `.\rust\tools\sign_update.ps1 -Initialize` once.
+It refuses to replace an existing key. Pin its public output in `$rustCapPublicKey` in
+`rust/src/desktop/updates/verify.ps1` **before** the first build. The `-PublicKey` option
+prints just that public value later. Forks also need their own feed URLs and tests.
+Existing users trust only the key in their current executable. To rotate a healthy key,
+sign a transition release containing the next public key with the old key. Plan a manual
+verified reinstall for anyone who skips the transition. If the key is lost or compromised,
+stop publishing updates and distribute a fresh trusted installation independently.
+
+The first build with this updater requires a manual installation. Verify the ZIP from
+an independent trusted checkout before extraction. Test upgrades on a separate Windows
+installation, including normal exit, restart, locked files, backup recovery and portable data.
 
 ## Before you share it
 

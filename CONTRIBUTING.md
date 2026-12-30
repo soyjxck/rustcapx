@@ -8,6 +8,7 @@ Start with the RustCap version or commit, Windows version, steps, expected resul
 
 - **Analysis or replay.** Try the [built-in sample](rust/README.md#try-it-without-a-game) or a [synthetic CSV](fixtures/synthetic/recordings/). Give the run, selected time range, timing view (Present, Display or Application) and the value you expected.
 - **Capture or overlay.** Say whether readings advanced, whether the HUD appeared during monitoring and recording, and whether the saved run reopened. Include the capture source, game version, graphics API, window mode, GPU and driver if known. Mention frame generation, limiters and other overlays.
+- **Updates.** Include the installed version, target release tag if available, [update mode](rust/README.md#updates-and-recovery) and the step that failed. Say whether you extracted the complete portable package or ran a Cargo build. Keep temporary download URLs private.
 
 Share a short redacted message or an example with invented values. Keep recordings, traces, crash dumps and full logs private. Crop out account names, paths, device IDs and unrelated windows. Leave protections enabled and skip live reproduction if a game's rules are unclear.
 

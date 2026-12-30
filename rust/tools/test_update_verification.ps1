@@ -1,6 +1,6 @@
 #requires -Version 5.1
 # Offline checks with inert bytes and synthetic signature and resource records.
-# Mock only the calls to Windows. All package checks run on real ZIP streams.
+# Mock Authenticode and resources. Project signatures and ZIP streams are real.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
@@ -9,6 +9,16 @@ $code = [IO.File]::ReadAllText($scriptPath)
 if ($code.Length -gt 14500 -or $code -cmatch '[^\x00-\x7f]' -or
     $code -cnotmatch '\nConfirm-RustCapUpdate\s*\z') { throw 'Unexpected embedded script' }
 . ([scriptblock]::Create(($code -creplace '\nConfirm-RustCapUpdate\s*\z', '')))
+
+# Use a disposable CNG key for the test fixtures, never the release key.
+$testSigner = [Security.Cryptography.ECDsaCng]::new(256)
+$testSigner.HashAlgorithm = [Security.Cryptography.CngAlgorithm]::Sha256
+$format = [Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob
+$pin = [Security.Cryptography.CngKey]::Import([Convert]::FromBase64String($rustCapPublicKey), $format)
+try {
+    if ($pin.Algorithm.Algorithm -cne 'ECDSA_P256') { throw 'Expected P-256 project pin' }
+} finally { $pin.Dispose() }
+$rustCapPublicKey = [Convert]::ToBase64String($testSigner.Key.Export($format))
 
 function Test-UpdateElevation { return $case -eq 'administrator' }
 
@@ -21,6 +31,11 @@ function Get-UpdateSignature([string]$Path) {
     $installed = $Path -ceq $current
     $name = [IO.Path]::GetFileName($Path)
     $calls.Add($Path)
+    if (($installed -and $Case -in 'free', 'opt-in-windows', 'mixed-free') -or
+        (!$installed -and $env:RUSTCAP_UPDATE_KIND -ceq 'unsigned' -and
+         !($Case -eq 'mixed-free' -and $name -ceq 'rustcap-cli.exe'))) {
+        return @{ Status = 'NotSigned'; SignerCertificate = $null }
+    }
     $cert = @{ Thumbprint = 'A' * 40; RawData = [byte[]](1, 2, 3) }
     $sig = @{
         SignatureType = 'Authenticode'; Status = 'Valid'
@@ -78,12 +93,12 @@ function Get-SampleHash([byte[]]$Data) {
 }
 
 function New-UpdateSample([string]$ZipPath) {
-    $prefix = 'rustcap-0.2.10-x64-signed-preview/'
+    $prefix = 'rustcap-0.2.10-x64-' + $env:RUSTCAP_UPDATE_KIND + '-preview/'
     if ($case -eq 'wrong-root') { $prefix = 'rustcap-0.2.10-x64-unsigned-preview/' }
-    $id = 'A' * 40
+    $id = if ($env:RUSTCAP_UPDATE_KIND -ceq 'unsigned') { 'none' } else { 'A' * 40 }
     if ($case -eq 'publisher') { $id = 'B' * 40 }
     $lf = [char]10
-    $info = 'RustCap 0.2.10, signed preview' + $lf + $lf + 'Authenticode publisher: ' + $id + $lf
+    $info = 'RustCap 0.2.10, ' + $env:RUSTCAP_UPDATE_KIND + ' preview' + $lf + $lf + 'Authenticode publisher: ' + $id + $lf
     if ($case -eq 'duplicate-publisher') { $info += 'Authenticode publisher: ' + $id + $lf }
     if ($case -eq 'unsigned-title') { $info = $info.Replace('signed preview', 'unsigned preview') }
     if ($case -eq 'huge-info') { $info += 'X' * 65537 }
@@ -151,7 +166,25 @@ function Test-UpdateCase([string]$Case, [string]$Problem) {
     [void][IO.Directory]::CreateDirectory($work)
     $next = Join-Path $work 'next'
     $payload = Join-Path $work 'payload.zip'
+    $env:RUSTCAP_UPDATE_KIND = if ($Case -in 'free', 'mixed-free', 'drop-windows') { 'unsigned' } else { 'signed' }
     $expected = New-UpdateSample $payload
+    $bytes = [IO.File]::ReadAllBytes($payload)
+    $signature = $testSigner.SignData($bytes)
+    switch ($Case) {
+        'wrong-key' {
+            $wrong = [Security.Cryptography.ECDsaCng]::new(256)
+            try { $signature = $wrong.SignData($bytes) } finally { $wrong.Dispose() }
+        }
+        'bad-sig' { $signature[0] = $signature[0] -bxor 1 }
+        'short-sig' { $signature = [byte[]]::new(63) }
+        'long-sig' { $signature = [byte[]]::new(65) }
+        'changed-zip' {
+            # Even a matching updated GitHub digest cannot replace the project signature.
+            $bytes[100] = $bytes[100] -bxor 1
+            [IO.File]::WriteAllBytes($payload, $bytes)
+        }
+    }
+    if ($case -ne 'no-sig') { [IO.File]::WriteAllBytes((Join-Path $work 'payload.sig'), $signature) }
     $env:RUSTCAP_UPDATE_WORK = $work
     $env:RUSTCAP_UPDATE_CURRENT = $current
     $env:RUSTCAP_UPDATE_VERSION = '0.2.10'
@@ -164,6 +197,7 @@ function Test-UpdateCase([string]$Case, [string]$Problem) {
         'same' { $env:RUSTCAP_UPDATE_VERSION = '0.2.9' }
         'noncanonical' { $env:RUSTCAP_UPDATE_VERSION = '0.2.010' }
         'overflow' { $env:RUSTCAP_UPDATE_VERSION = '0.2.65536' }
+        'bad-kind' { $env:RUSTCAP_UPDATE_KIND = 'other' }
         'relative' { $env:RUSTCAP_UPDATE_CURRENT = 'rustcap.exe' }
         'existing' { [void][IO.Directory]::CreateDirectory($next) }
     }
@@ -176,14 +210,18 @@ function Test-UpdateCase([string]$Case, [string]$Problem) {
         if (!$reason -or !$reason.Contains($Problem) -or $output.Count) {
             throw ('{0} expected rejection [{1}], got [{2}] and {3} output lines' -f $Case, $Problem, $reason, $output.Count)
         }
+        if ($case -in 'bad-sig', 'wrong-key', 'short-sig', 'long-sig', 'no-sig', 'changed-zip' -and
+            [IO.Directory]::Exists($next)) { throw 'Unverified ZIP was extracted' }
         if ($Case -ceq 'administrator' -and $calls.Count) { throw 'Elevated verifier reached signer' }
     } else {
         if ($reason -or $output.Count -ne 1 -or $output[0] -cne $expected) {
             throw ('{0} expected one matching manifest digest, got [{1}] and {2} output lines' -f $Case, $reason, $output.Count)
         }
-        $checked = @($current, 'chain')
+        $checked = @($current)
+        if ($case -notin 'free', 'opt-in-windows') { $checked += 'chain' }
         foreach ($exe in 'rustcap.exe', 'rustcap-cli.exe', 'rustcap-mcp.exe') {
             $checked += Join-Path $next $exe
+            if ($case -ceq 'opt-in-windows' -and $exe -ceq 'rustcap.exe') { $checked += 'chain' }
         }
         if (($calls -join '|') -cne ($checked -join '|') -or [IO.Directory]::GetFiles($next).Length -ne 15) {
             throw 'Unexpected publisher checks or staged contents'
@@ -199,7 +237,10 @@ $sorted = @('BUILD-INFO.txt', 'Cargo.lock', 'DEPENDENCIES.tsv', 'DEVELOPER_KIT.m
     'LICENSE', 'PACKAGING.md', 'README.md', 'RUST-STD-COPYRIGHT.html', 'SOURCE_BUNDLE.md',
     'THIRD-PARTY-LICENSES.txt', 'WINDOWS_VALIDATION.md', 'rustcap-cli.exe', 'rustcap-mcp.exe', 'rustcap.exe')
 $cases = [ordered]@{
-    valid = ''; unix = ''
+    valid = ''; unix = ''; free = ''; 'opt-in-windows' = ''
+    'bad-kind' = 'signing mode'; 'drop-windows' = 'embedded signature'; 'mixed-free' = 'embedded signature'
+    'bad-sig' = 'project signature'; 'wrong-key' = 'project signature'; 'no-sig' = 'payload.sig'
+    'short-sig' = 'project signature size'; 'long-sig' = 'project signature size'; 'changed-zip' = 'project signature'
     administrator = 'non-elevated'; relative = 'local absolute'; existing = 'Staging folder exists'
     'unsigned-installed' = 'embedded signature'; 'untrusted-installed' = 'embedded signature'
     'untimed-installed' = 'embedded signature'; 'invalid-chain' = 'Untrusted code signing'
@@ -226,7 +267,7 @@ $fixture = [IO.Path]::Combine($target, ('update-test-' + [guid]::NewGuid().ToStr
 [void](New-Item -ItemType Directory -Path $fixture)
 $previous = @{}
 try {
-    foreach ($key in 'CURRENT', 'WORK', 'VERSION', 'SHA256') {
+    foreach ($key in 'CURRENT', 'WORK', 'VERSION', 'SHA256', 'KIND') {
         $name = 'RUSTCAP_UPDATE_' + $key
         $previous[$name] = [Environment]::GetEnvironmentVariable($name)
     }
@@ -237,6 +278,7 @@ try {
     foreach ($pair in $cases.GetEnumerator()) { Test-UpdateCase $pair.Key $pair.Value }
     Write-Output ('Passed {0} offline RustCap update checks' -f $cases.Count)
 } finally {
+    $testSigner.Dispose()
     foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name]) }
     $resolved = Get-UpdatePath $fixture $true
     if ([IO.Path]::GetDirectoryName($resolved) -ceq $target -and

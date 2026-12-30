@@ -73,6 +73,7 @@ REQUIRED = ROOT_FILES | FIXTURE_FILES | {MANIFEST} | set(FONTS) | {f"rust/{name}
     "src/desktop/updates.rs", "src/desktop/updates/feed.rs", "src/desktop/updates/install.rs",
     "src/desktop/updates/windows.rs", "src/desktop/updates/fetch.ps1", "src/desktop/updates/verify.ps1",
     "tools/test_update_fetch.ps1", "tools/test_update_verification.ps1", "tools/test_readme.py",
+    "tools/sign_update.ps1",
     "tools/stage_eframe.py", "tools/signing_readiness.ps1")}
 
 

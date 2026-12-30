@@ -32,7 +32,7 @@ The example above averages **125.4 FPS**, yet the longest frame interval takes *
 
 ## Get started
 
-**0.2.0 is a source preview.** There’s no signed Windows download yet. Build from this repository. The `rustcap` package on crates.io is an unrelated network library.
+**0.2.0 is a source preview.** There’s no public Windows download yet. Build from this repository. The `rustcap` package on crates.io is an unrelated network library.
 
 On Windows x64, install stable [Rust](https://rustup.rs/) with the MSVC toolchain, the Visual Studio C++ build tools and a Windows SDK. The desktop needs OpenGL. Open PowerShell at the root of the extracted source or checkout and run the following command.
 
@@ -72,9 +72,11 @@ See [what was tested on Windows](RUST_MIGRATION.md#updated-standalone-preview-30
 
 ## Updates
 
-Open **Settings → Updates**. **Manual** is the default. **Check for updates** looks for newer signed Windows packages on GitHub. **Notify me** checks on launch and daily while idle.
+Open **Settings → Updates**. **Manual** is the default. Use **Check for updates** to look on GitHub now or **Notify me** to check at startup and daily while idle.
 
-A signed portable installation can **Download and verify**, then **Install and restart**. Choose **Install on exit** to download automatically and apply a verified update on a normal exit. RustCap keeps a backup in the app folder. Source builds and unsigned previews need a manual rebuild or a fresh signed package. See [update checks and recovery](rust/README.md#updates-and-recovery).
+With the complete portable package, choose **Download and verify** followed by **Install and restart**. For automatic downloads and installation when you quit, select **Install on exit**. RustCap verifies each update with its built-in public key and keeps a backup. No paid Windows signing certificate is required.
+
+Earlier previews need a one-time manual upgrade. Running directly from Cargo lets you check for updates only. See [first install and recovery](rust/README.md#updates-and-recovery).
 
 ## Analyze an existing recording
 

@@ -2,7 +2,7 @@
 
 ## 0.2.0 — Source preview
 
-RustCap runs on Windows x64 independently of CapFrameX and RTSS. [Build from source](rust/README.md#build-from-source) and try the three synthetic *Harbor flythrough* runs without a game. This preview has no signed Windows download. The [portable ZIP](rust/PACKAGING.md#build-the-zip) is an optional local build.
+RustCap runs on Windows x64 independently of CapFrameX and RTSS. [Build from source](rust/README.md#build-from-source) and try the three synthetic *Harbor flythrough* runs without a game. This preview has no public Windows download. The [portable ZIP](rust/PACKAGING.md#build-the-zip) is an optional local build.
 
 ### Capture and monitor
 
@@ -24,7 +24,8 @@ RustCap runs on Windows x64 independently of CapFrameX and RTSS. [Build from sou
 ### Windows updates
 
 - **Settings → Updates** can check GitHub on demand or automatically. The default is manual.
-- Signed portable builds can download a newer signed package and install it on restart or on a normal exit. RustCap checks the GitHub digest and the exact signing certificate, backs up the old package and attempts to restore it if a file is locked. See [updates and recovery](rust/README.md#updates-and-recovery) for the first-install and certificate renewal steps.
+- Complete portable builds can install a verified update immediately and restart, or download it automatically and install it on exit. RustCap backs up the previous package and attempts to restore it if a file is locked.
+- Each update requires a separate `.zip.sig` signature from the RustCap project. Windows Authenticode signing is optional. Installations that already use Authenticode also require the same publisher certificate. See [updates and recovery](rust/README.md#updates-and-recovery) for upgrading an earlier preview.
 
 ### Building and verification
 

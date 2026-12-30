@@ -4,6 +4,29 @@ $ErrorActionPreference = 'Stop'
 Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1')
 [void][Reflection.Assembly]::Load('System.IO.Compression, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089')
 
+# CNG ECCPUBLICBLOB. This pin travels inside rustcap.exe, never in release metadata.
+$rustCapPublicKey = 'RUNTMSAAAADsk9XiIaQWazvCEBmgPAtCtte3P/xqjUTK9Qy1cAPCkCRzXPD+CMIFhSCZL7YvQDMh9i17WN5zA++SPGelvgHX'
+
+function Confirm-ProjectSignature($Stream, [string]$Work) {
+    $path = Get-UpdatePath ([IO.Path]::Combine($Work, 'payload.sig')) $false
+    $inputFile = [IO.File]::OpenRead($path)
+    try {
+        if ($inputFile.Length -ne 64) { throw 'Invalid project signature size' }
+        $signature = [byte[]]::new(64)
+        if ($inputFile.Read($signature, 0, 64) -ne 64) { throw 'Short project signature' }
+    } finally { $inputFile.Dispose() }
+    $key = [Security.Cryptography.CngKey]::Import(
+        [Convert]::FromBase64String($rustCapPublicKey), [Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
+    try {
+        $verifier = [Security.Cryptography.ECDsaCng]::new($key)
+        try {
+            $verifier.HashAlgorithm = [Security.Cryptography.CngAlgorithm]::Sha256
+            $Stream.Position = 0
+            if (!$verifier.VerifyData($Stream, $signature)) { throw 'Invalid project signature' }
+        } finally { $verifier.Dispose() }
+    } finally { $key.Dispose() }
+}
+
 function Test-UpdateElevation {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     try {
@@ -37,8 +60,12 @@ function Confirm-UpdateChain($Certificate) {
     } finally { $chain.Dispose() }
 }
 
-function Confirm-UpdateProgram([string]$Path, [string]$Name, $Installed, [string]$Version) {
+function Get-UpdatePublisher([string]$Path, $Installed) {
     $sig = Get-UpdateSignature $Path
+    if ($sig -and [string]$sig.Status -ceq 'NotSigned' -and !$sig.SignerCertificate) {
+        if ($Installed -and $Installed.Identity) { throw 'Expected a valid embedded signature and timestamp' }
+        return @{ Identity = ''; Thumbprint = 'none' }
+    }
     if (!$sig -or [string]$sig.Status -cne 'Valid' -or [string]$sig.SignatureType -cne 'Authenticode' -or
         !$sig.SignerCertificate -or !$sig.TimeStamperCertificate) {
         throw 'Expected a valid embedded signature and timestamp'
@@ -48,12 +75,17 @@ function Confirm-UpdateProgram([string]$Path, [string]$Name, $Installed, [string
     if (!$identity -or $cert.Thumbprint -cnotmatch '\A[0-9A-F]{40}\z') {
         throw 'Missing publisher identity'
     }
-    if ($null -eq $Installed) {
+    if (!$Installed -or !$Installed.Identity) {
         Confirm-UpdateChain $cert
     } elseif (!$identity.Equals($Installed.Identity) -or !$cert.Thumbprint.Equals($Installed.Thumbprint)) {
         throw 'Publisher certificate changed'
     }
 
+    return @{ Identity = $identity; Thumbprint = $cert.Thumbprint }
+}
+
+function Confirm-UpdateProgram([string]$Path, [string]$Name, $Installed, [string]$Version) {
+    $publisher = Get-UpdatePublisher $Path $Installed
     $info = Get-UpdateVersionInfo $Path
     $product = '{0}.{1}.{2}' -f $info.ProductMajorPart, $info.ProductMinorPart, $info.ProductBuildPart
     $file = '{0}.{1}.{2}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart
@@ -63,7 +95,8 @@ function Confirm-UpdateProgram([string]$Path, [string]$Name, $Installed, [string
         ($null -ne $Installed -and !$product.Equals($Version))) {
         throw 'Unexpected RustCap program or version'
     }
-    return @{ Identity = $identity; Thumbprint = $cert.Thumbprint; Version = [version]$product }
+    $publisher.Version = [version]$product
+    return $publisher
 }
 
 function Get-UpdatePath([string]$Path, [bool]$Directory) {
@@ -127,6 +160,8 @@ function Copy-UpdateEntry($Entry, [string]$Path) {
 
 function Confirm-RustCapUpdate {
     if (Test-UpdateElevation) { throw 'Updates require a non-elevated desktop' }
+    $kind = $env:RUSTCAP_UPDATE_KIND
+    if ($kind -cnotin 'signed', 'unsigned') { throw 'Unexpected Windows signing mode' }
     $version = $env:RUSTCAP_UPDATE_VERSION
     $digest = $env:RUSTCAP_UPDATE_SHA256
     if (!$version -or $version -cnotmatch '\A(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}\z' -or
@@ -159,11 +194,13 @@ function Confirm-RustCapUpdate {
         $locks.Add($stream)
         if ($stream.Length -lt 22 -or $stream.Length -gt 64MB) { throw 'Unexpected ZIP size' }
         if (!(Get-UpdateDigest $stream).Equals($digest)) { throw 'Release digest mismatch' }
+        # Verify the complete, locked archive before parsing any ZIP entries.
+        Confirm-ProjectSignature $stream $work
         Confirm-UpdateDirectory $stream $files.Length
         $archive = [IO.Compression.ZipArchive]::new($stream, 'Read', $true)
         try {
             $entries = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
-            $prefix = 'rustcap-' + $version + '-x64-signed-preview/'
+            $prefix = 'rustcap-' + $version + '-x64-' + $kind + '-preview/'
             $total = 0L
             foreach ($entry in $archive.Entries) {
                 $total += $entry.Length
@@ -203,12 +240,16 @@ function Confirm-RustCapUpdate {
         if (!$sums.Equals($manifest.ToString())) { throw 'Package checksum mismatch' }
         $info = [IO.File]::ReadAllLines([IO.Path]::Combine($next, 'BUILD-INFO.txt'), $utf8)
         $publishers = @($info -imatch '^Authenticode publisher:')
-        if (!$info[0].Equals('RustCap ' + $version + ', signed preview') -or
-            $publishers.Count -ne 1 -or !$publishers[0].Equals('Authenticode publisher: ' + $installed.Thumbprint)) {
-            throw 'Unexpected signed package identity'
-        }
+        $publisher = $installed
         foreach ($name in $programs) {
-            [void](Confirm-UpdateProgram ([IO.Path]::Combine($next, $name)) $name $installed $version)
+            $checked = Confirm-UpdateProgram ([IO.Path]::Combine($next, $name)) $name $publisher $version
+            if (($kind -ceq 'signed') -ne [bool]$checked.Identity) { throw 'Unexpected embedded signature' }
+            # A first Authenticode release establishes the publisher for the other two files.
+            $publisher = $checked
+        }
+        if (!$info[0].Equals('RustCap ' + $version + ', ' + $kind + ' preview') -or
+            $publishers.Count -ne 1 -or !$publishers[0].Equals('Authenticode publisher: ' + $publisher.Thumbprint)) {
+            throw 'Unexpected package identity'
         }
         # The installer rechecks this digest and uses the manifest it just authenticated.
         $receipt

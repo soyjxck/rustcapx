@@ -19,6 +19,8 @@ The desktop needs OpenGL. It opens three synthetic **Harbor flythrough** runs wi
 
 The [normal profile](rust/README.md#where-records-go) keeps recordings under your Windows Documents folder. For an isolated profile, [build a portable ZIP](rust/PACKAGING.md#build-the-zip), extract it to a writable folder and run `.\rustcap.exe --portable`. Portable mode stores settings and recordings in `RustCap-Data` beside the executable. Keep that folder outside `target` so `cargo clean` cannot erase your recordings.
 
+To use **Install on exit**, keep the complete portable package together. The executable built by Cargo alone can check for updates. If you have an earlier RustCap preview, [upgrade manually once](rust/README.md#updates-and-recovery) to get the updater with the project’s public key.
+
 ### Bring over a recording
 
 1. In **Library → Browse…**, choose the folder containing your existing CapFrameX JSON or supported CSV files. Browsing leaves your save location unchanged. Open one file and check the import notes, process and swap chain.
@@ -45,7 +47,7 @@ The file limit is 512 MiB per input. See [storage, export and upgrade notes](rus
 | Capture without an overlay | Leave **External overlay** off. [Native Windows](rust/README.md#live-capture-on-windows) listens for Direct3D 9 and DXGI Present calls. For other graphics paths, try a separately installed, trusted PresentMon 2 console and verify that it reports the required data. |
 | Benchmark series | Start each repetition manually. RustCap uses the largest stream by frame count and keeps every original. Check the selected stream before comparing results. |
 | Sensors and stream output | [Opt-in sensors and OBS](rust/README.md#sensors-and-obs) can use Windows counters, NVML or an existing HWiNFO feed. Attaching system details is a separate choice. A power log can be aligned after recording. |
-| Accounts and automation | Use [folder sharing](rust/README.md#sharing-between-pcs), the [CLI or read-only MCP server](rust/README.md#command-line). The desktop can [check for updates](rust/README.md#updates-and-recovery). There is no hosted account service or remote capture control. |
+| Accounts and automation | Use [folder sharing](rust/README.md#sharing-between-pcs), the [CLI or read-only MCP server](rust/README.md#command-line). The portable package supports [automatic updates](rust/README.md#updates-and-recovery). There is no hosted account service or remote capture control. |
 
 ### Differences to check before switching
 

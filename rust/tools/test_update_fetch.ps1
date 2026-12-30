@@ -13,11 +13,14 @@ function New-TestReply([int]$Status, [byte[]]$Bytes = @(), [string]$Location, [i
 
 $api = 'https://api.github.com/repos/soyjxck/rustcap/releases?per_page=30'
 $zip = 'https://github.com/soyjxck/rustcap/releases/download/v1.2.3/rustcap-1.2.3-x64-signed-preview.zip'
+$portable = $zip.Replace('signed-', 'unsigned-')
+$sig = $portable + '.sig'
 $cdn = 'https://release-assets.githubusercontent.com/example.zip?key=example&more=1'
 $objects = 'https://objects.githubusercontent.com/object'
 $work = [IO.Path]::Combine($root, 'target', 'test-update-fetch-' + [guid]::NewGuid().ToString('N'))
 $feedPath = [IO.Path]::Combine($work, 'feed.json')
 $zipPath = [IO.Path]::Combine($work, 'payload.zip')
+$sigPath = [IO.Path]::Combine($work, 'payload.sig')
 
 function Assert-Fetch([int]$Expected, [object[]]$Replies, [string]$Url = $api,
                       [string]$Size = '3', [string]$Directory = $work) {
@@ -54,14 +57,21 @@ try {
 try {
     foreach ($bad in ($api + '&extra=1'), $zip.Replace('v1.', 'v2.'), $zip.Replace('1.2.3', '01.2.3'),
         $zip.Replace('1.2.3', '1.2.65536'), $zip.Replace('https:', 'http:'),
-        $zip.Replace('signed-', 'unsigned-'), ($zip + '?other')) {
+        $zip.Replace('signed-', 'other-'), ($zip + '?other')) {
         Assert-Fetch 1 @() $bad
     }
+    foreach ($bad in ($sig + '.sig'), $sig.Replace('v1.', 'v2.'), $sig.Replace('.zip.sig', '.sig'),
+        $sig.Replace('.sig', '.SIG'), ($sig + '?other'), $sig.Replace('unsigned', 'ununsigned')) {
+        Assert-Fetch 1 @() $bad '64'
+    }
+    foreach ($size in '', '0', '63', '064', '65', '67108864') { Assert-Fetch 1 @() $sig $size }
     foreach ($size in '', '0', '03', '-2', '3e0', '67108865') { Assert-Fetch 1 @() $zip $size }
     Assert-Fetch 1 @() -Directory 'relative'
     Assert-Fetch 1 @() -Directory '\\unavailable\share'
     Assert-Fetch 44 (New-TestReply 404)
     Assert-Fetch 44 (New-TestReply 404) $zip
+    Assert-Fetch 44 (New-TestReply 404) ($zip + '.sig') '64'
+    Assert-Fetch 44 (New-TestReply 404) $portable
     Assert-Fetch 43 (New-TestReply 403)
     Assert-Fetch 43 (New-TestReply 429)
     Assert-Fetch 1 (New-TestReply 500)
@@ -71,6 +81,7 @@ try {
         'https://user@objects.githubusercontent.com/a', 'https://objects.githubusercontent.com:8080/a',
         'http://objects.githubusercontent.com/a', ($cdn + '#fragment')) {
         Assert-Fetch 1 (New-TestReply 302 -Location $bad) $zip
+        Assert-Fetch 1 (New-TestReply 302 -Location $bad) $sig '64'
     }
     Assert-Fetch 1 @((New-TestReply 302 -Location $cdn), (New-TestReply 307 -Location $objects),
                      (New-TestReply 302 -Location $cdn)) $zip
@@ -79,13 +90,24 @@ try {
     Assert-Fetch 1 (New-TestReply 200 ([byte[]]::new(3MB + 1)) -Length 3MB)
     Assert-Fetch 1 (New-TestReply 200 @(1,2) -Length 3) $zip
     Assert-Fetch 1 (New-TestReply 200 @(1,2,3,4) -Length 3) $zip
-    if ([IO.File]::Exists($feedPath) -or [IO.File]::Exists($zipPath)) { throw 'Partial download remained' }
+    foreach ($length in 63, 65) {
+        $body = [byte[]]::new($length)
+        Assert-Fetch 1 (New-TestReply 200 $body) $sig '64'
+        Assert-Fetch 1 (New-TestReply 200 $body -Length 64) $sig '64'
+    }
+    if ([IO.File]::Exists($feedPath) -or [IO.File]::Exists($zipPath) -or [IO.File]::Exists($sigPath)) {
+        throw 'Partial download remained'
+    }
 
     Assert-Fetch 0 (New-TestReply 200 @(91,93))
     Assert-Fetch 1 (New-TestReply 200 @(65))
     if ([IO.File]::ReadAllText($feedPath) -cne '[]') { throw 'Feed was overwritten' }
     Assert-Fetch 0 @((New-TestReply 302 -Location $cdn), (New-TestReply 307 -Location $objects),
-                     (New-TestReply 200 @(0,1,255))) $zip
+                     (New-TestReply 200 @(0,1,255))) $portable
+    $signature = [byte[]](192..255)
+    Assert-Fetch 0 @((New-TestReply 302 -Location $cdn), (New-TestReply 200 $signature)) $sig '64'
+    Assert-Fetch 1 (New-TestReply 200 ([byte[]]::new(64))) ($zip + '.sig') '64'
+    if (([IO.File]::ReadAllBytes($sigPath) -join ',') -ne ($signature -join ',')) { throw 'Signature data changed' }
     Assert-Fetch 1 (New-TestReply 200 @(65,66,67)) $zip
     if (([IO.File]::ReadAllBytes($zipPath) -join ',') -ne '0,1,255') { throw 'ZIP data changed' }
 
@@ -98,5 +120,6 @@ try {
 } finally {
     [IO.File]::Delete($feedPath)
     [IO.File]::Delete($zipPath)
+    [IO.File]::Delete($sigPath)
     [IO.Directory]::Delete($work)
 }
