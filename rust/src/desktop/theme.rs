@@ -262,10 +262,14 @@ fn focus_ring(p: &Painter, response: &Response, rect: Rect) {
 }
 
 /// Show the destination mode. The button stays in place as header actions change.
-pub(super) fn appearance_button(ui: &mut Ui, current: Appearance) -> Option<Appearance> {
+pub(super) fn appearance_button(
+    ui: &mut Ui,
+    current: Appearance,
+    lang: super::language::Language,
+) -> Option<Appearance> {
     let (next, label) = match current {
-        Appearance::Dark => (Appearance::Light, "Switch to light mode"),
-        Appearance::Light => (Appearance::Dark, "Switch to dark mode"),
+        Appearance::Dark => (Appearance::Light, lang.text("Switch to light mode")),
+        Appearance::Light => (Appearance::Dark, lang.text("Switch to dark mode")),
     };
     let (rect, response) = ui.allocate_exact_size(vec2(34., 34.), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
@@ -461,7 +465,13 @@ fn page_keys_shown(ui: &Ui) -> bool {
     ui.input(|i| i.modifiers.alt && !i.modifiers.ctrl)
 }
 
-pub(super) fn nav_item(ui: &mut Ui, page: Page, selected: bool, height: f32) -> Response {
+pub(super) fn nav_item(
+    ui: &mut Ui,
+    page: Page,
+    selected: bool,
+    height: f32,
+    lang: super::language::Language,
+) -> Response {
     let pal = colors(ui);
     let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let p = ui.painter();
@@ -477,7 +487,7 @@ pub(super) fn nav_item(ui: &mut Ui, page: Page, selected: bool, height: f32) -> 
     let middle = rect.center();
     let compact = height < 48.;
     let font = if selected { bold(p, 12.) } else { body(p, 12.) };
-    let label = p.layout_no_wrap(page.label().to_owned(), font, ink);
+    let label = p.layout_no_wrap(lang.text(page.label()).to_owned(), font, ink);
     let gap = if compact { 2. } else { 4. };
     let icon = if compact { 17. } else { 20. };
     let top = middle.y - (icon + gap + label.size().y) / 2.;
@@ -497,7 +507,7 @@ pub(super) fn nav_item(ui: &mut Ui, page: Page, selected: bool, height: f32) -> 
             WidgetType::SelectableLabel,
             ui.is_enabled(),
             selected,
-            page.label(),
+            lang.text(page.label()),
         )
     });
     res.on_hover_cursor(CursorIcon::PointingHand)
@@ -626,7 +636,7 @@ pub(super) fn toast(ctx: &Context, message: &str, error: bool) -> bool {
 }
 
 /// Cover the window while files hover over it.
-pub(super) fn drop_target(ctx: &Context) {
+pub(super) fn drop_target(ctx: &Context, lang: super::language::Language) {
     let pal = for_context(ctx);
     let p = ctx.layer_painter(LayerId::new(Order::Foreground, "drop_target".into()));
     let area = ctx.content_rect();
@@ -635,13 +645,17 @@ pub(super) fn drop_target(ctx: &Context) {
     p.rect_stroke(area.shrink(16.), 12, edge, StrokeKind::Inside);
     let center = area.center();
     Glyph::Open.paint(&p, center - vec2(0., 36.), 32., pal.trace);
-    let title = p.layout_no_wrap("Drop to open".to_owned(), bold(&p, 23.), pal.text);
+    let title = p.layout_no_wrap(
+        lang.text("Drop to open").to_owned(),
+        bold(&p, 23.),
+        pal.text,
+    );
     let at = pos2(center.x - title.size().x / 2., center.y);
     p.galley(at, title, pal.text);
     p.text(
         center + vec2(0., 44.),
         Align2::CENTER_CENTER,
-        "CSV or JSON recordings",
+        lang.text("CSV or JSON recordings"),
         FontId::proportional(14.),
         pal.muted,
     );
@@ -690,7 +704,7 @@ mod tests {
         let found = labels(900., |ui| {
             brand(ui);
             section(ui, "Frame times");
-            nav_item(ui, Page::Capture, true, 54.);
+            nav_item(ui, Page::Capture, true, 54., Default::default());
             ui.add(tool(Glyph::Record, "New capture", Tone::Primary));
             option(ui, "Native Windows", true);
             badge(ui, "Synthetic", pal.gold);

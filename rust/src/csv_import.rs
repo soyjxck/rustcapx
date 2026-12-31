@@ -17,6 +17,11 @@
 //!
 //! # Rules
 //!
+//! - **Input and frame timing** measurements listed in `row::TIMINGS` become
+//!   separate millisecond tracks on the recorded row clock. Only `MsPCLatency`
+//!   supplies PC latency. A generation multiplier never supplies frame labels.
+//!   `csv.tracks` maps track keys to source headers, including columns where
+//!   all readings are missing and no track is emitted.
 //! - **One run per stream.** Rows belong together if application, process and swap chain are the
 //!   same. The run with the most frames comes first.
 //! - **Time** starts at 0 with the first frame of a run, for its frames and its readings alike. The
@@ -59,7 +64,7 @@ pub use presents::RowReader;
 pub(crate) use row::DROPPED_UNKNOWN;
 pub use row::RowParser;
 
-use crate::model::{Run, Session, StreamId};
+use crate::model::{Run, Sample, Session, StreamId};
 use anyhow::{Context, Error, Result, anyhow, ensure};
 use chrono::NaiveDateTime;
 use csv::{Reader, ReaderBuilder, StringRecord};
@@ -397,7 +402,7 @@ fn collect(
             "More than {MAX_FRAMES} frames in one file. Split the recording before importing."
         );
         ensure!(
-            count.saturating_mul(columns.len()) <= MAX_SENSOR_CELLS,
+            count.saturating_mul(columns.len() + parser.timings.len()) <= MAX_SENSOR_CELLS,
             "More than {MAX_SENSOR_CELLS} sensor cells. Split the log before importing."
         );
         let decoded = parser.decode(row).map_err(|error| rows.error(&error))?;
@@ -418,6 +423,11 @@ fn collect(
                 streams.push(Stream {
                     run: Run {
                         id: decoded.id,
+                        sensors: parser
+                            .timings
+                            .iter()
+                            .map(row::TimingColumn::track)
+                            .collect(),
                         ..Run::default()
                     },
                     ..Stream::default()
@@ -429,10 +439,6 @@ fn collect(
         if stream.run.runtime.is_empty() {
             stream.run.runtime = decoded.runtime;
         }
-        if decoded.negative {
-            stream.negative.get_or_insert_with(|| (0, rows.line())).0 += 1;
-        }
-
         if parser.clock().is_none()
             && let Some(last) = stream.run.frames.last()
         {
@@ -451,6 +457,26 @@ fn collect(
                 )
             })?;
             frame.time_s = last.time_s + interval_ms / 1e3;
+        }
+        // These are event measurements. Preserve each row, even for two equal
+        // latencies in a row or two frames with the same CPU start timestamp.
+        let mut negative = decoded.negative;
+        for (timing, track) in parser.timings.iter().zip(&mut stream.run.sensors) {
+            let ms = if parser.is_cpu_frame(timing.column) {
+                decoded.cpu_frame_ms
+            } else {
+                parser
+                    .number(row, Some(timing.column))
+                    .map_err(|error| rows.error(&error))?
+            };
+            negative |= ms.is_some_and(|value| value < 0.0);
+            track.samples.push(Sample {
+                time_s: frame.time_s,
+                value: ms.filter(|value| *value > 0.0),
+            });
+        }
+        if negative {
+            stream.negative.get_or_insert_with(|| (0, rows.line())).0 += 1;
         }
         readings.clear();
         for column in columns {
@@ -662,6 +688,17 @@ impl Stream {
         for time_s in &mut self.readings.times {
             *time_s = elapsed_s(origin_s, *time_s * factor);
         }
+        // As with the hardware readings, the source timestamps remain the
+        // recorded ones even when late presents required a CPU start repair.
+        self.run
+            .sensors
+            .retain(|track| track.samples.iter().any(|s| s.value.is_some()));
+        for track in &mut self.run.sensors {
+            for sample in &mut track.samples {
+                sample.time_s = elapsed_s(origin_s, sample.time_s * factor);
+            }
+            track.samples.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+        }
         let extras = &mut self.run.extras;
         if scale.is_some() {
             extras.insert("time_origin_s".to_owned(), Value::from(origin_s));
@@ -726,10 +763,12 @@ impl Stream {
 
     fn finish(self, columns: &[SensorColumn], primary: Option<u32>) -> Run {
         let mut run = self.run;
+        let timings = std::mem::take(&mut run.sensors);
         run.sensors = columns
             .iter()
             .enumerate()
             .filter_map(|(index, column)| column.track(self.readings.samples(index), primary))
+            .chain(timings)
             .collect();
         run
     }
@@ -909,9 +948,16 @@ fn session(
     let is_known = runs[0].frames.iter().any(|frame| frame.qpc_ms.is_some());
     let counter = parser.counter().filter(|_| is_known);
     sources.extend(parser.qpc().or(counter).map(|column| ("qpc_ms", column)));
+    let timing_sources = parser.timings.iter().map(|t| (&t.key, t.column));
+    let sensor_sources = columns.iter().map(|s| (&s.key, s.column));
+    let tracks: Map<String, Value> = timing_sources
+        .chain(sensor_sources)
+        .map(|(key, column)| (key.clone(), Value::from(parser.names()[column].as_str())))
+        .collect();
     let is_imported = |column: usize, name: &str| {
         sources.iter().any(|(_, source)| *source == column)
             || columns.iter().any(|sensor| sensor.column == column)
+            || parser.timings.iter().any(|timing| timing.column == column)
             || parser.is_cpu_frame(column)
             || row::is_detail(name)
             || runs[0].extras.contains_key(name)
@@ -931,6 +977,13 @@ fn session(
         .map(|&(field, column)| (field.to_owned(), Value::from(&*parser.names()[column])))
         .collect();
     let mut frames = runs.iter().flat_map(|run| &run.frames);
+    if let Some(source) = parser.derived_display_time()
+        && frames
+            .clone()
+            .any(|frame| frame.until_displayed_ms.is_some())
+    {
+        fields.insert("until_displayed_ms".to_owned(), Value::from(source));
+    }
     if let Some(present_time) = parser.present_time()
         && frames.any(|frame| frame.present_ms.is_some())
     {
@@ -954,6 +1007,7 @@ fn session(
         json!({
             "layout": parser.layout().name(),
             "fields": fields,
+            "tracks": tracks,
             "left_out": left_out,
         }),
     );

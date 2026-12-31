@@ -2079,7 +2079,7 @@ dependencies = [
 
 [[package]]
 name = "rustcap"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -2100,14 +2100,14 @@ dependencies = [
 
 [[package]]
 name = "rustcap-host"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rustcap",
 ]
 
 [[package]]
 name = "rustcap-vulkan-pacer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ash",
  "rustcap",

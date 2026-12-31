@@ -69,6 +69,7 @@ impl Desktop {
         #[cfg(windows)]
         self.live.disarm_detection();
         self.live.cancel_handoff();
+        self.live.repeat = None;
         if sounds {
             cues::play(Cue::Failed);
         }
@@ -109,7 +110,7 @@ impl Desktop {
                 Ok(target) => {
                     // The manual picker remains independent of global capture.
                     let manual = std::mem::replace(&mut self.live.pid, target.pid.to_string());
-                    self.toggle_capture();
+                    self.toggle_for_target(true);
                     self.live.pid = manual;
                     return;
                 }

@@ -30,6 +30,8 @@ fn gpu_busy_and_windows_engine_load_are_distinct_from_bus_and_vram_counters() {
         ("GPU load", "gpuBusLoad"),
         ("GPU Memory Busy", "gpu"),
         ("GPU Video Busy", "gpu"),
+        ("GPU Compute Usage", "gpu"),
+        ("GPU Copy Load", "gpu"),
         ("GPU 3D Controller", "gpu"),
         ("GPU Fan Usage", "gpu"),
     ] {

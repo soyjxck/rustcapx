@@ -374,6 +374,19 @@ fn conclude(
     }
     let derived_intervals = tally.note.is_some();
     warnings.extend(tally.note);
+    if runs.iter().any(|run| {
+        let runtime = run.runtime.trim();
+        runtime.is_empty()
+            || runtime.eq_ignore_ascii_case("Other")
+            || runtime.eq_ignore_ascii_case("Unknown")
+    }) {
+        warnings.push(
+            "PresentMon did not identify the graphics runtime for at least one run. \
+             An unspecified runtime cannot distinguish Vulkan from OpenGL or other APIs. \
+             Check the game's graphics settings to verify the renderer."
+                .into(),
+        );
+    }
     if runs.len() > 1 {
         warnings.push(describe_swap_chains(&runs));
     }
@@ -511,7 +524,8 @@ fn no_frame(pid: u32, outcome: &Outcome) -> String {
         }
         _ => format!(
             "PresentMon reported no frame of process {pid} within {seconds} s. It may be minimized, or only \
-             the launcher of the game"
+             the launcher of the game. Check the rendering process ID and retry during active gameplay. \
+             Some Vulkan and OpenGL paths may produce no usable PresentMon rows"
         ),
     }
 }

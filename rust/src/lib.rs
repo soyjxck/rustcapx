@@ -18,6 +18,7 @@ pub mod export;
 pub mod hwinfo;
 #[cfg(feature = "desktop")]
 mod icon;
+pub mod insights;
 mod logical_cpu;
 pub mod model;
 pub mod native_capture;

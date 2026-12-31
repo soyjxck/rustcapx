@@ -8,6 +8,7 @@ use egui::{Align, ComboBox, Layout, RichText, Stroke, Ui, vec2};
 use std::sync::Arc;
 
 mod delivery;
+mod insights;
 mod table;
 
 pub(super) struct Comparison {
@@ -32,6 +33,7 @@ enum AnalysisView {
     #[default]
     Pacing,
     Consistency,
+    Insights,
     Sync,
 }
 
@@ -49,6 +51,7 @@ pub(super) struct Charts {
     spacing: super::spacing::Spacing,
     inspector: synchronization::Inspector,
     sensor_data: SensorCache,
+    insights: Option<crate::insights::Report>,
 }
 
 #[derive(Default)]
@@ -65,6 +68,7 @@ impl Charts {
     pub fn reset_run(&mut self) {
         self.run_revision = self.run_revision.wrapping_add(1);
         self.sensor_data = SensorCache::default();
+        self.insights = None;
         self.spacing = Default::default();
         self.fit_intervals = false;
     }
@@ -177,6 +181,12 @@ fn stat(ui: &mut Ui, label: &str, value: Option<f64>, unit: &str) {
 }
 
 impl Desktop {
+    /// Open the diagnostics for the selected run without starting a capture.
+    pub fn show_insights(&mut self) {
+        self.select_page(Page::Analysis);
+        self.charts.analysis_view = AnalysisView::Insights;
+    }
+
     /// Open the per-present inspector without activating a recording source.
     pub fn show_sync(&mut self) {
         self.select_page(Page::Analysis);
@@ -332,10 +342,14 @@ impl Desktop {
                 (AnalysisView::Pacing, "Pacing"),
                 (AnalysisView::Consistency, "Consistency"),
                 (AnalysisView::Sync, "Sync & latency"),
+                (AnalysisView::Insights, "Insights"),
             ] {
                 view_tab(ui, &mut self.charts.analysis_view, mode, label);
             }
-            if self.charts.analysis_view != AnalysisView::Sync {
+            if matches!(
+                self.charts.analysis_view,
+                AnalysisView::Pacing | AnalysisView::Consistency
+            ) {
                 ui.separator();
                 if self.simulated_pair() {
                     badge(ui, "Simulated · Present", pal.alternate);
@@ -357,6 +371,28 @@ impl Desktop {
                 }
             });
         });
+        if self.charts.analysis_view == AnalysisView::Insights {
+            let report = self
+                .charts
+                .insights
+                .get_or_insert_with(|| crate::insights::report(run));
+            match insights::show(ui, report) {
+                Some(insights::Open::Spike(time_s)) => {
+                    self.range = Some(crate::model::Window {
+                        start_s: time_s - 1.,
+                        end_s: time_s + 1.,
+                    });
+                    self.show_sync();
+                }
+                Some(insights::Open::Sensor(index)) => {
+                    self.sensor_index = index;
+                    self.range = None;
+                    self.navigate(Page::Sensors);
+                }
+                None => {}
+            }
+            return;
+        }
         if self.charts.analysis_view == AnalysisView::Sync {
             self.range_bar(ui);
             panel(ui).show(ui, |ui| {

@@ -9,19 +9,53 @@ pub(super) struct GameCap {
     launch: windows::Launch,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Recipe {
     #[default]
     Source,
+    Unreal,
+    CryEngine,
+    IoQuake3,
     Godot,
+    Apex,
+    Reforger,
+    VrChat,
     Dxvk3,
     Dxvk2,
 }
 
+type RecipeGroup = (&'static str, &'static [(Recipe, &'static str)]);
+
+const GROUPS: &[RecipeGroup] = &[
+    (
+        "Engine",
+        &[
+            (Recipe::Source, "Source"),
+            (Recipe::Unreal, "Unreal Engine 5"),
+            (Recipe::CryEngine, "CryEngine"),
+            (Recipe::IoQuake3, "ioquake3"),
+            (Recipe::Godot, "Godot 4.2+"),
+        ],
+    ),
+    (
+        "Launcher only",
+        &[
+            (Recipe::Apex, "Apex Legends"),
+            (Recipe::Reforger, "Arma Reforger"),
+            (Recipe::VrChat, "VRChat"),
+        ],
+    ),
+    (
+        "Renderer",
+        &[(Recipe::Dxvk3, "DXVK 3.x"), (Recipe::Dxvk2, "DXVK 2.x")],
+    ),
+];
+
 /// Use the same tokens for preview, clipboard and process creation.
 #[derive(PartialEq, Eq)]
 enum Setting {
-    Argument(&'static str, String),
+    Arguments(Vec<String>),
+    LauncherOnly(String),
     Environment(&'static str, String),
 }
 
@@ -32,8 +66,25 @@ impl Recipe {
         }
         let rate = fps.round() as u16;
         Some(match self {
-            Self::Source => Setting::Argument("+fps_max", rate.to_string()),
-            Self::Godot => Setting::Argument("--max-fps", rate.to_string()),
+            Self::Source => Setting::Arguments(vec!["+fps_max".into(), rate.to_string()]),
+            // Set the frame cap via the device profile. -FPS would change simulation timing.
+            // https://dev.epicgames.com/community/learning/tutorials/qEzo/unreal-engine-profiling-with-purpose-performance-lessons-from-a-real-unreal-project
+            // https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-engine-console-variables-reference
+            Self::Unreal => Setting::Arguments(vec![format!("-DPCVars=t.MaxFPS={rate}")]),
+            // https://www.cryengine.com/docs/static/engines/cryengine-3/categories/1114113/pages/12746775
+            // https://www.cryengine.com/docs/static/engines/cryengine-3/categories/9895942/pages/9215965
+            Self::CryEngine => Setting::Arguments(vec!["+sys_MaxFPS".into(), rate.to_string()]),
+            // https://github.com/ioquake/ioq3/blob/main/README.md
+            Self::IoQuake3 => {
+                Setting::Arguments(vec!["+set".into(), "com_maxfps".into(), rate.to_string()])
+            }
+            Self::Godot => Setting::Arguments(vec!["--max-fps".into(), rate.to_string()]),
+            // https://help.ea.com/en/articles/apex-legends/change-and-cap-fps/
+            Self::Apex => Setting::LauncherOnly(format!("+fps_max {rate}")),
+            // https://community.bistudio.com/wiki/Arma_Reforger:Startup_Parameters#maxFPS
+            Self::Reforger => Setting::LauncherOnly(format!("-maxFPS {rate}")),
+            // https://docs.vrchat.com/docs/launch-options
+            Self::VrChat => Setting::LauncherOnly(format!("--fps={rate}")),
             // DXVK 3.0 removed DXVK_FRAME_RATE. Use its inline configuration instead.
             Self::Dxvk3 => Setting::Environment("DXVK_CONFIG", format!("dxvk.maxFrameRate={rate}")),
             Self::Dxvk2 => Setting::Environment("DXVK_FRAME_RATE", rate.to_string()),
@@ -45,8 +96,26 @@ impl Recipe {
             Self::Source => {
                 "For Source games that accept +fps_max. Some games clamp or save this value."
             }
+            Self::Unreal => {
+                "For UE5 builds that allow device profile overrides. Retail builds may ignore the option or replace it with the in-game limit."
+            }
+            Self::CryEngine => {
+                "For CryEngine games that accept sys_MaxFPS with VSync off. Some games restrict console variables."
+            }
+            Self::IoQuake3 => {
+                "For ioquake3 and compatible Quake III clients. The game may save the limit. Timer precision can affect the actual rate."
+            }
             Self::Godot => {
                 "For games built with Godot 4.2 or later. The game can override this limit."
+            }
+            Self::Apex => {
+                "Use Steam Launch Options or EA app → View properties → Advanced launch options. Check Performance Display in game."
+            }
+            Self::Reforger => {
+                "Prefer the FPS limit in Video Settings. To set the client limit at startup instead, copy this to Steam Launch Options."
+            }
+            Self::VrChat => {
+                "Use Steam Launch Options for VRChat on PC. This game-specific option overrides the default cap. In VR the default follows the headset."
             }
             Self::Dxvk3 => {
                 "Only for games already using DXVK 3.x. Replaces DXVK_CONFIG for this launch and its child processes."
@@ -61,38 +130,64 @@ impl Recipe {
 impl Setting {
     fn text(&self) -> String {
         match self {
-            Self::Argument(key, value) => format!("{key} {value}"),
+            Self::Arguments(args) => args.join(" "),
+            Self::LauncherOnly(text) => text.clone(),
             Self::Environment(key, value) => format!("{key}={value}"),
         }
     }
 
     #[cfg(any(windows, test))]
-    fn command(&self, exe: &std::path::Path) -> std::process::Command {
+    fn command(&self, exe: &std::path::Path) -> Option<std::process::Command> {
         let mut cmd = std::process::Command::new(exe);
-        cmd.current_dir(exe.parent().expect("absolute game path"));
+        cmd.current_dir(exe.parent()?);
         match self {
-            Self::Argument(key, value) => cmd.arg(key).arg(value),
+            Self::Arguments(args) => cmd.args(args),
+            Self::LauncherOnly(_) => return None,
             Self::Environment(key, value) => cmd.env(key, value),
         };
-        cmd
+        Some(cmd)
     }
 }
 
 impl GameCap {
+    fn select(&mut self, recipe: Recipe) {
+        if self.recipe != recipe {
+            self.recipe = recipe;
+            #[cfg(windows)]
+            self.launch.clear_review_and_result();
+        }
+    }
+
     pub(super) fn draw(&mut self, ui: &mut Ui, fps: f64, busy: bool) {
+        ui.collapsing("In-game FPS limits", |ui| {
+            small(ui, "Choose a foreground limit in the game. Set Frame limit above to the same value, record gameplay, then open Check a recorded frame limit.");
+            // https://store.epicgames.com/news/fortnite-on-pc-best-settings-for-competitive-play-in-2026?lang=en-US
+            small(ui, "Fortnite → Settings → Video → Display → Frame Rate Limit");
+            // https://www.epicgames.com/help/c-37599050/c-32343914/fps-rocket-league-a10445751
+            small(ui, "Rocket League → Settings → Video → Frames Per Second");
+            // https://wiki.guildwars2.com/wiki/Options#Graphics_Options
+            small(ui, "Guild Wars 2 → Options → Graphics Options → Display → Frame Limiter");
+            // https://devforum.roblox.com/t/introducing-the-maximum-framerate-setting/2995965
+            small(ui, "Roblox on Windows → Settings → Maximum Framerate");
+            // https://worldofwarcraft.blizzard.com/en-us/news/23814292/hotfixes-november-7-2022
+            small(ui, "World of Warcraft → Options → Graphics → Max Foreground FPS");
+            small(ui, "For other games, look for a gameplay FPS limit in Video or Graphics. Menu and background limits can be separate.");
+        });
         let response = ui.collapsing("Game frame limit at launch", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (recipe, name) in [
-                    (Recipe::Source, "Source"),
-                    (Recipe::Godot, "Godot 4.2+"),
-                    (Recipe::Dxvk3, "DXVK 3.x"),
-                    (Recipe::Dxvk2, "DXVK 2.x"),
-                ] {
-                    if option(ui, name, self.recipe == recipe).clicked() {
-                        self.recipe = recipe;
+            small(ui, "Prefer the game's built-in FPS limit. Use one limiter at a time. Simulation policies apply only to RustCap.");
+            for &(group, recipes) in GROUPS {
+                ui.horizontal_wrapped(|ui| {
+                    small(ui, group);
+                    for &(recipe, name) in recipes {
+                        if option(ui, name, self.recipe == recipe)
+                            .on_hover_text(recipe.hint())
+                            .clicked()
+                        {
+                            self.select(recipe);
+                        }
                     }
-                }
-            });
+                });
+            }
             small(ui, self.recipe.hint());
             let Some(setting) = self.recipe.setting(fps) else {
                 ui.colored_label(colors(ui).gold, "Choose a frame limit from 1 to 1000 FPS.");
@@ -102,16 +197,25 @@ impl GameCap {
                 let text = setting.text();
                 ui.monospace(&text);
                 let label = match setting {
-                    Setting::Argument(..) => "Copy launch options",
+                    Setting::Arguments(_) | Setting::LauncherOnly(_) => "Copy launch options",
                     Setting::Environment(..) => "Copy environment variable",
                 };
                 if ui.add(secondary(label)).clicked() {
                     ui.ctx().copy_text(text);
                 }
                 if fps.fract() != 0.0 {
-                    small(ui, "Rounded to whole FPS for launch.");
+                    small(ui, format!("Rounded to {} FPS for launch. The analysis target stays unchanged.", fps.round()));
                 }
             });
+            small(ui, "Record gameplay and use Check a recorded frame limit with the launch FPS. A game can ignore the request.");
+            if matches!(setting, Setting::Environment(..)) {
+                small(ui, "Only paste this into a launcher that accepts environment variables. Steam’s Windows Launch Options field takes arguments.");
+            } else {
+                small(ui, "In Steam, open Properties → General → Launch Options. Remove the option to stop requesting the cap. Use the approved launcher for protected games.");
+            }
+            if matches!(setting, Setting::LauncherOnly(_)) {
+                return false;
+            }
             #[cfg(windows)]
             self.launch.draw(ui, setting, busy);
             #[cfg(not(windows))]
@@ -174,6 +278,19 @@ fn game_path(input: &str) -> anyhow::Result<&str> {
     ensure!(
         !stem.is_empty() && !stem.ends_with(['.', ' ']) && !stem.contains(".exe "),
         INVALID
+    );
+    // Guard against accidentally using a generic engine preset for a launcher-only title.
+    ensure!(
+        !matches!(
+            stem,
+            "r5apex"
+                | "r5apex_dx12"
+                | "armareforger"
+                | "armareforgersteam"
+                | "vrchat"
+                | "start_protected_game"
+        ),
+        "Use the game's approved launcher and copy the matching launch option."
     );
     const TOOLS: &str = "
         cmd command powershell powershell_ise pwsh pwsh-preview conhost wt wsl sh bash zsh git-bash
@@ -279,6 +396,7 @@ mod windows {
             let child = self
                 .setting
                 .command(&self.exe)
+                .context("Use the game's launcher for this option.")?
                 .spawn()
                 .context("Launch failed")?;
             Ok(child.id())
@@ -286,6 +404,11 @@ mod windows {
     }
 
     impl Launch {
+        pub(super) fn clear_review_and_result(&mut self) {
+            self.review = None;
+            self.result = None;
+        }
+
         pub(super) fn draw(&mut self, ui: &mut Ui, setting: Setting, busy: bool) {
             if busy || self.review.as_ref().is_some_and(|r| r.setting != setting) {
                 self.review = None;
@@ -310,7 +433,7 @@ mod windows {
             } else {
                 small(
                     ui,
-                    "For direct launch, paste a trusted game executable. If a launcher is required, use its options instead.",
+                    "For direct launch, run RustCap as a normal user and paste a trusted game executable that supports standalone play.",
                 );
                 ui.horizontal_wrapped(|ui| {
                     if ui
@@ -346,6 +469,24 @@ mod windows {
             }
         }
     }
+
+    #[cfg(test)]
+    #[test]
+    fn switching_to_a_launcher_only_game_discards_pending_confirmation() {
+        let mut cap = GameCap::default();
+        cap.launch.review = Some(Review {
+            exe: PathBuf::from(r"F:\Games\Game.exe"),
+            modified: 1,
+            size: 42,
+            setting: Recipe::Source.setting(120.).unwrap(),
+        });
+        cap.launch.result = Some(Ok(123));
+        // Both presets display +fps_max 120. A review must never survive the round trip.
+        cap.select(Recipe::Apex);
+        cap.select(Recipe::Source);
+        assert!(cap.launch.review.is_none());
+        assert!(cap.launch.result.is_none());
+    }
 }
 
 #[cfg(test)]
@@ -363,19 +504,38 @@ mod tests {
     }
 
     #[test]
-    fn native_options_use_two_arguments_and_no_environment_changes() {
-        for (recipe, key) in [(Recipe::Source, "+fps_max"), (Recipe::Godot, "--max-fps")] {
+    fn engine_options_preserve_argument_boundaries_and_leave_environment_alone() {
+        let options: &[(Recipe, &[&str])] = &[
+            (Recipe::Source, &["+fps_max", "120"]),
+            (Recipe::Unreal, &["-DPCVars=t.MaxFPS=120"]),
+            (Recipe::CryEngine, &["+sys_MaxFPS", "120"]),
+            (Recipe::IoQuake3, &["+set", "com_maxfps", "120"]),
+            (Recipe::Godot, &["--max-fps", "120"]),
+        ];
+        for &(recipe, expected) in options {
             let setting = recipe.setting(119.88).unwrap();
-            assert_eq!(setting.text(), format!("{key} 120"));
-            let cmd = setting.command(game());
+            assert_eq!(setting.text(), expected.join(" "));
+            let cmd = setting.command(game()).unwrap();
             assert_eq!(cmd.get_program(), game().as_os_str());
             assert_eq!(cmd.get_current_dir(), game().parent());
-            assert_eq!(
-                cmd.get_args().collect::<Vec<_>>(),
-                [OsStr::new(key), OsStr::new("120")]
-            );
+            assert!(cmd.get_args().eq(expected.iter().map(OsStr::new)));
             assert_eq!(cmd.get_envs().count(), 0);
         }
+    }
+
+    #[test]
+    fn launcher_only_options_can_never_produce_a_direct_command() {
+        for (recipe, expected) in [
+            (Recipe::Apex, "+fps_max 144"),
+            (Recipe::Reforger, "-maxFPS 144"),
+            (Recipe::VrChat, "--fps=144"),
+        ] {
+            let setting = recipe.setting(143.5).unwrap();
+            assert_eq!(setting.text(), expected);
+            assert!(setting.command(game()).is_none(), "{recipe:?}");
+        }
+        // Even if the text is identical, switching to Apex invalidates a Source review.
+        assert!(Recipe::Source.setting(144.) != Recipe::Apex.setting(144.));
     }
 
     #[test]
@@ -386,7 +546,7 @@ mod tests {
         ] {
             let setting = recipe.setting(144.).unwrap();
             assert_eq!(setting.text(), format!("{key}={value}"));
-            let cmd = setting.command(game());
+            let cmd = setting.command(game()).unwrap();
             assert_eq!(cmd.get_program(), game().as_os_str());
             assert_eq!(cmd.get_current_dir(), game().parent());
             assert_eq!(cmd.get_args().count(), 0);
@@ -398,23 +558,32 @@ mod tests {
     }
 
     #[test]
-    fn invalid_limits_never_turn_into_an_uncap_request() {
-        for fps in [
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            -1.,
-            0.,
-            0.9,
-            1000.1,
-        ] {
-            assert!(Recipe::Source.setting(fps).is_none());
+    fn every_option_validates_before_rounding_and_emits_only_whole_fps() {
+        for &(_, recipes) in GROUPS {
+            for &(recipe, _) in recipes {
+                for fps in [
+                    f64::NAN,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    -1.,
+                    0.,
+                    0.9999,
+                    1000.0001,
+                ] {
+                    assert!(recipe.setting(fps).is_none(), "{recipe:?} {fps}");
+                }
+                for (fps, expected) in [
+                    (1., "1"),
+                    (59.49, "59"),
+                    (59.5, "60"),
+                    (999.999, "1000"),
+                    (1000., "1000"),
+                ] {
+                    let text = recipe.setting(fps).unwrap().text();
+                    assert_eq!(text.rsplit([' ', '=']).next(), Some(expected), "{text}");
+                }
+            }
         }
-        assert_eq!(Recipe::Godot.setting(1.).unwrap().text(), "--max-fps 1");
-        assert_eq!(
-            Recipe::Source.setting(1000.).unwrap().text(),
-            "+fps_max 1000"
-        );
     }
 
     #[test]
@@ -453,6 +622,12 @@ mod tests {
             r"F:\PresentMon-2.4.exe",
             r"F:\rustcap.exe",
             r"F:\Steam.exe",
+            r"F:\Games\r5Apex.exe",
+            r"F:\Games\r5apex_dx12.exe",
+            r"F:\Games\ArmaReforger.exe",
+            r"F:\Games\ArmaReforgerSteam.exe",
+            r"F:\Games\VRChat.exe",
+            r"F:\Games\start_protected_game.exe",
         ] {
             assert!(game_path(input).is_err(), "{input:?}");
         }

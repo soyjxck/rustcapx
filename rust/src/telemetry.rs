@@ -1,6 +1,6 @@
 //! Hardware readings for a recording: the load of the CPU and the memory in use from Windows, and
 //! the load, temperature, power, memory, clocks and fan target of NVIDIA cards from NVML. On a PC
-//! where no card answers NVML, Windows tells the 3D load and the dedicated memory of the GPUs of
+//! where no card answers NVML, Windows tells the engine loads and dedicated memory of the GPUs of
 //! any make.
 //!
 //! | Name | Kind | Unit | Key |
@@ -18,6 +18,11 @@
 //! | GPU Memory Total | Data | GB | `/gpu-nvidia/<PCI address>/data/1` |
 //! | GPU Fan Target | Control | % | `/gpu-nvidia/<PCI address>/control/0` |
 //! | GPU 3D Engine | Load | % | `/gpu-windows/<LUID>/load/0` |
+//! | GPU Compute Engine | Load | % | `/gpu-windows/<LUID>/load/1` |
+//! | GPU Copy Engine | Load | % | `/gpu-windows/<LUID>/load/2` |
+//! | GPU Video Decode Engine | Load | % | `/gpu-windows/<LUID>/load/3` |
+//! | GPU Video Encode Engine | Load | % | `/gpu-windows/<LUID>/load/4` |
+//! | GPU Video Processing Engine | Load | % | `/gpu-windows/<LUID>/load/5` |
 //! | GPU Dedicated Memory Used | Data | GB | `/gpu-windows/<LUID>/data/0` |
 //!
 //! Nothing is loaded, opened or read before [`Recorder::start`], and then everything is only read.
@@ -45,8 +50,8 @@
 //! - **A card answers** if it tells anything that is measured. The size of its memory and its fan
 //!   target alone are gaps, because a driver could know them after it has lost the card.
 //! - **Time** counts in seconds from the start, and a sample has the time that its value is about.
-//!   The load of the CPU and that of the 3D engines are averages since the read before, so theirs
-//!   is the middle of that time, however long it was. All other values are about the moment of
+//!   Windows averages CPU and GPU engine loads between reads. Each average gets the midpoint
+//!   of that interval, however long it was. All other values are about the moment of
 //!   their read, and sensors that are read together share their times, as records expect it. Nobody
 //!   knows when the values of a slow read were true, so one that takes more than half a second is a
 //!   gap, and no average begins with it.

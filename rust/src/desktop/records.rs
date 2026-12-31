@@ -154,6 +154,14 @@ pub(super) enum Completed {
 }
 
 impl Job {
+    fn recording_id(&self) -> Option<Id> {
+        match self {
+            Self::Save(id, ..) | Self::SaveWithCue(id, ..) => Some(*id),
+            Self::Measure(request) => Some(request.selection.record),
+            _ => None,
+        }
+    }
+
     fn creates_unsaved_copy(&self) -> bool {
         matches!(
             self,
@@ -369,6 +377,12 @@ impl Jobs {
     pub fn writing(&self) -> bool {
         self.writes.busy()
     }
+    pub fn saving(&self, id: Id) -> bool {
+        self.writes.has_recording(id)
+    }
+    pub fn measuring(&self, id: Id) -> bool {
+        self.work.has_recording(id)
+    }
     pub fn editing(&self) -> bool {
         (self.work.running.is_some() && self.work.running_edit)
             || self.work.pending.iter().any(Job::creates_unsaved_copy)
@@ -388,11 +402,19 @@ impl Jobs {
 struct Queue {
     pending: VecDeque<Job>,
     running_edit: bool,
+    running_recording: Option<Id>,
     running: Option<(&'static str, mpsc::Receiver<Result<Completed>>)>,
     failed: Option<anyhow::Error>,
 }
 
 impl Queue {
+    fn has_recording(&self, id: Id) -> bool {
+        self.running_recording == Some(id)
+            || self
+                .pending
+                .iter()
+                .any(|job| job.recording_id() == Some(id))
+    }
     fn busy(&self) -> bool {
         self.running.is_some() || !self.pending.is_empty() || self.failed.is_some()
     }
@@ -402,6 +424,7 @@ impl Queue {
     fn poll(&mut self) -> Option<Result<Completed>> {
         self.start_next();
         if let Some(error) = self.failed.take() {
+            self.running_recording = None;
             return Some(Err(error));
         }
         if let Some((_, rx)) = &self.running {
@@ -413,6 +436,7 @@ impl Queue {
                 }
             };
             self.running = None;
+            self.running_recording = None;
             self.start_next();
             return Some(result);
         }
@@ -425,6 +449,7 @@ impl Queue {
         if let Some(job) = self.pending.pop_front() {
             let description = job.description();
             self.running_edit = job.creates_unsaved_copy();
+            self.running_recording = job.recording_id();
             let (tx, rx) = mpsc::sync_channel(1);
             match std::thread::Builder::new()
                 .name("record I/O".into())
@@ -735,6 +760,17 @@ pub(super) fn example() -> Session {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    impl Jobs {
+        /// Control completion order without a real write or a timing dependency.
+        pub(in crate::desktop) fn hold_save(&mut self, id: Id) -> mpsc::Sender<Result<Completed>> {
+            assert!(!self.writing());
+            let (tx, rx) = mpsc::channel();
+            self.writes.running = Some(("Saving record", rx));
+            self.writes.running_recording = Some(id);
+            tx
+        }
+    }
 
     #[test]
     fn demo_intervals_and_sensor_tiles_describe_the_same_instant() {

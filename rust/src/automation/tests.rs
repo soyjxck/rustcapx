@@ -181,13 +181,7 @@ fn a_current_client_needs_no_handshake() {
         .iter()
         .map(|tool| &tool["name"])
         .collect();
-    let expected = [
-        "rustcap_list_sessions",
-        "rustcap_analyze_run",
-        "rustcap_frame_samples",
-        "rustcap_compare_runs",
-        "rustcap_sensor_summary",
-    ];
+    let expected: Vec<_> = tools::TOOLS.iter().map(|tool| tool.name).collect();
     assert_eq!(tools, expected);
     for reply in &replies[..3] {
         let result = &reply["result"];
@@ -542,6 +536,269 @@ fn the_longest_tables_fit_into_a_reply() {
 }
 
 #[test]
+fn event_pages_keep_whole_selection_totals_and_show_the_limit() {
+    let mut sessions = [steady(10.)];
+    let frames = &mut sessions[0].runs[0].frames;
+    frames[100].present_ms = Some(100.);
+    frames[500].present_ms = Some(120.);
+    frames[600].present_ms = Some(50.);
+    let args = json!({"session": 1, "max_rows": 1});
+    let spikes = call(&sessions, "rustcap_stutters", args.clone()).unwrap();
+    let metrics = call(&sessions, "rustcap_analyze_run", json!({"session": 1})).unwrap();
+    assert_eq!(spikes["matches"], metrics["statistics"]["stutter_count"]);
+    assert_eq!(spikes["time_pct"], metrics["statistics"]["stutter_pct"]);
+    assert_eq!(spikes["duration_ms"], 270.);
+    assert_eq!(spikes["rows"], json!([[1., 100., 25.]]));
+    assert_eq!(spikes["next_offset"], 1);
+    let freezes = call(&sessions, "rustcap_freezes", args).unwrap();
+    assert_eq!(freezes["matches"], 2);
+    assert_eq!(freezes["duration_ms"], 220.);
+    assert_eq!(freezes["longest_ms"], 120.);
+    assert_eq!(freezes["rows"], json!([[1., 100.]]));
+    let next = json!({"session": 1, "offset": freezes["next_offset"]});
+    let page = call(&sessions, "rustcap_freezes", next).unwrap();
+    assert_eq!(page["rows"], json!([[5., 120.]]));
+    assert_eq!(page["next_offset"], Value::Null);
+    let part = json!({"session": 1, "threshold_ms": 50., "start_s": 6.});
+    let page = call(&sessions, "rustcap_freezes", part).unwrap();
+    assert_eq!(page["rows"], json!([[6., 50.]]));
+    let large = json!({"session": 1, "threshold_ms": 1., "max_rows": 500});
+    let page = call(&sessions, "rustcap_freezes", large).unwrap();
+    assert_eq!(page["rows"].as_array().unwrap().len(), 500);
+    assert_eq!(page["next_offset"], 500);
+}
+
+#[test]
+fn event_tools_distinguish_an_empty_page_from_an_unmeasured_channel() {
+    let sessions = [steady(10.)];
+    for tool in [
+        "rustcap_stutters",
+        "rustcap_freezes",
+        "rustcap_low_fps_windows",
+    ] {
+        let args = json!({"session": 1, "offset": usize::MAX});
+        let answer = call(&sessions, tool, args).unwrap();
+        assert_eq!(answer["valid"], 1000);
+        assert_eq!(answer["matches"], 0);
+        assert_eq!(answer["time_pct"], 0.);
+        assert_eq!(answer["rows"], json!([]));
+        assert_eq!(answer["next_offset"], Value::Null);
+        let absent = json!({"session": 1, "timing": "display"});
+        assert!(
+            call(&sessions, tool, absent)
+                .unwrap_err()
+                .contains("display")
+        );
+    }
+}
+
+#[test]
+fn slow_windows_respect_gaps_and_the_same_tolerance_as_consistency() {
+    let mut sessions = [steady(10.)];
+    let frames = &mut sessions[0].runs[0].frames;
+    frames.truncate(7);
+    for (frame, ms) in frames.iter_mut().zip([10., 20., 30., 0., 20., 16.667, 40.]) {
+        frame.present_ms = Some(ms);
+        frame.display_ms = Some(ms);
+    }
+    let args = json!({"session": 1, "timing": "application"});
+    let windows = call(&sessions, "rustcap_low_fps_windows", args.clone()).unwrap();
+    assert_eq!(windows["timing"], "present");
+    assert_eq!(windows["matches"], 3);
+    assert_eq!(windows["duration_ms"], 110.);
+    assert_eq!(windows["rows"][0], json!([0.01, 0.02, 2, 50., 40., 30.]));
+    assert_eq!(windows["rows"][2], json!([0.06, 0.06, 1, 40., 25., 40.]));
+    let consistency = call(&sessions, "rustcap_run_consistency", args).unwrap();
+    let report = &consistency["consistency"];
+    assert_eq!(report["over"]["ms"], windows["duration_ms"]);
+    assert_eq!(report["longest_over_ms"], windows["longest_ms"]);
+    assert_eq!(report["longest_over_frames"], 2);
+    let display = json!({"session": 1, "timing": "display", "min_duration_ms": 70.});
+    let visible = call(&sessions, "rustcap_low_fps_windows", display).unwrap();
+    assert_eq!(visible["matches"], 1);
+    assert_eq!(visible["rows"][0], json!([0.01, 0.04, 3, 70., 42.857, 30.]));
+}
+
+#[test]
+fn regression_checks_use_the_direction_of_each_metric_and_comparable_runs() {
+    let mut sessions = [
+        steady(10.),
+        steady(20.),
+        steady(5.),
+        steady(20.),
+        steady(20.),
+    ];
+    for session in &mut sessions {
+        session.runs[0].id.application = "same".into();
+    }
+    sessions[3].runs[0].id.application = "other".into();
+    sessions[4].runs[0].runtime = "Synthetic".into();
+    let runs: Vec<_> = (1..=sessions.len())
+        .map(|session| json!({"session": session}))
+        .collect();
+    let args = json!({"runs": runs, "threshold_pct": 50.});
+    let answer = call(&sessions, "rustcap_regressions", args).unwrap();
+    let compared = &answer["runs"];
+    assert_eq!(
+        compared[1]["regressions"],
+        json!(["avg_fps", "p1_fps", "low1_fps", "p99_ms", "p999_ms"])
+    );
+    assert_eq!(compared[1]["change_pct"]["avg_fps"], -50.);
+    assert_eq!(compared[2]["regressions"], json!([]));
+    for index in [3usize, 4] {
+        assert_eq!(compared[index].get("regressions"), Some(&Value::Null));
+        assert_eq!(compared[index]["change_pct"], Value::Null);
+    }
+    label_generated(&mut sessions[1]);
+    let mixed = json!({"runs": runs, "timing": "application", "end_s": 1.});
+    let mixed = call(&sessions, "rustcap_regressions", mixed).unwrap();
+    assert_eq!(mixed["same_timing"], false);
+    assert_eq!(mixed["runs"][1]["regressions"], Value::Null);
+    assert!(mixed["runs"][1]["sample_warning"].is_string());
+}
+
+#[test]
+fn sensor_pages_are_time_ordered_and_keep_missing_samples() {
+    let mut sessions = [steady(10.)];
+    sessions[0].runs[0].sensors[0].samples.reverse();
+    let timeline = |args| call(&sessions, "rustcap_sensor_timeline", args).unwrap();
+    let page = timeline(json!({"session": 1, "sensor": 1, "offset": 3, "max_rows": 2}));
+    assert_eq!(page["name"], "GPU Power");
+    assert_eq!(page["samples"], 10);
+    assert_eq!(page["rows"], json!([[3., 95.], [4., null]]));
+    assert_eq!(page["next_offset"], 5);
+    let tail = timeline(json!({"session": 1, "sensor": 2, "start_s": 10., "end_s": 10.}));
+    assert_eq!(tail["rows"], json!([[10., 41.5]]));
+    assert_eq!(tail["name"], Value::Null);
+    assert_eq!(tail["next_offset"], Value::Null);
+}
+
+#[test]
+fn delivery_and_pc_latency_keep_unknowns_and_independent_channels() {
+    let mut sessions = [steady(10.)];
+    label_generated(&mut sessions[0]);
+    let frames = &mut sessions[0].runs[0].frames;
+    frames.truncate(6);
+    frames[0].latency_ms = Some(20.);
+    frames[1].latency_ms = Some(30.);
+    frames[2].latency_ms = Some(0.);
+    frames[3].latency_ms = Some(f64::NAN);
+    frames[4].latency_ms = Some(-10.);
+    frames[0].dropped = Some(true);
+    frames[1].dropped = Some(false);
+    frames[1].display_ms = Some(20.);
+    frames[2].until_displayed_ms = Some(12.);
+    frames[3].render_complete_ms = Some(5.);
+    let args = json!({"session": 1});
+    let report = call(&sessions, "rustcap_frame_delivery", args.clone()).unwrap();
+    assert_eq!(report["origins"]["generated"], 3);
+    assert_eq!(
+        report["drops"],
+        json!({"dropped": 1, "not_dropped": 1, "unknown": 4})
+    );
+    assert_eq!(report["present"]["avg_fps"], 100.);
+    assert_eq!(report["display"]["avg_fps"], 50.);
+    assert_eq!(report["coverage"]["display"], 1);
+    let all = call(&sessions, "rustcap_latency_coverage", args).unwrap();
+    assert_eq!(all["valid"], 2);
+    assert_eq!(all["valid"], report["coverage"]["latency"]);
+    assert_eq!(all["until_displayed_samples"], 1);
+    assert_eq!(all["render_complete_samples"], 1);
+    assert_eq!(all["sufficient"], false);
+    assert_eq!(all["mean_ms"], Value::Null);
+    let part = json!({"session": 1, "end_s": 0.04});
+    let part = call(&sessions, "rustcap_latency_coverage", part).unwrap();
+    assert_eq!(part["coverage_pct"], 40.);
+    assert_eq!(part["mean_ms"], 25.);
+    let empty = json!({"session": 1, "start_s": 1., "end_s": 2.});
+    let empty = call(&sessions, "rustcap_latency_coverage", empty).unwrap();
+    assert_eq!(empty["rows"], 0);
+    assert_eq!(empty["coverage_pct"], Value::Null);
+    assert_eq!(empty["sufficient"], false);
+}
+
+#[test]
+fn diagnostics_bound_the_slowest_rows_and_insights_follow_the_shared_report() {
+    let mut sessions = [steady(10.)];
+    sessions[0].warnings.push("untrusted import text".into());
+    let run = &mut sessions[0].runs[0];
+    run.runtime = "Synthetic".into();
+    run.frames[57].present_ms = Some(85.);
+    run.frames[58].time_s = 0.;
+    let args = json!({"session": 1});
+    let result = call(&sessions, "rustcap_diagnostics", args.clone()).unwrap();
+    assert_eq!(result["import_warnings"], 1);
+    assert_eq!(result["diagnostics"]["reversed_timestamps"], 1);
+    assert_eq!(result["diagnostics"]["over_budget"], 1);
+    let slowest = result["diagnostics"]["slowest"].as_array().unwrap();
+    assert_eq!(slowest.len(), 10);
+    assert_eq!(slowest[0]["index"], 57);
+    assert!(!result.to_string().contains("untrusted"));
+    let answer = call(&sessions, "rustcap_insights", args).unwrap();
+    assert_eq!(answer["synthetic"], true);
+    assert_eq!(
+        answer["insights"],
+        crate::insights::analyze(&sessions[0].runs[0])
+    );
+}
+
+#[test]
+fn recorded_analyses_reject_unknown_inputs_and_out_of_bounds_parameters() {
+    let sessions = [steady(10.)];
+    for (tool, args, expected) in [
+        (
+            "rustcap_insights",
+            json!({"session": 1, "path": "file"}),
+            "path",
+        ),
+        (
+            "rustcap_sensor_timeline",
+            json!({"session": 1, "sensor": 0}),
+            "sensor",
+        ),
+        ("rustcap_sensor_timeline", json!({"session": 1}), "sensor"),
+        (
+            "rustcap_stutters",
+            json!({"session": 1, "factor": 0.}),
+            "factor",
+        ),
+        (
+            "rustcap_freezes",
+            json!({"session": 1, "threshold_ms": -1.}),
+            "threshold_ms",
+        ),
+        (
+            "rustcap_freezes",
+            json!({"session": 1, "max_rows": 501}),
+            "max_rows",
+        ),
+        (
+            "rustcap_low_fps_windows",
+            json!({"session": 1, "target_fps": 0.}),
+            "target_fps",
+        ),
+        (
+            "rustcap_run_consistency",
+            json!({"session": 1, "timing": "display"}),
+            "display",
+        ),
+        (
+            "rustcap_diagnostics",
+            json!({"session": 1, "target_fps": 1001.}),
+            "target_fps",
+        ),
+        (
+            "rustcap_regressions",
+            json!({"runs": [], "threshold_pct": -5.}),
+            "threshold_pct",
+        ),
+    ] {
+        let error = call(&sessions, tool, args).unwrap_err();
+        assert!(error.contains(expected), "{tool}: {error}");
+    }
+}
+
+#[test]
 fn runs_are_compared_with_the_first() {
     let mut sessions = [steady(10.0), steady(5.0)];
     // Windows ignores the case of file names.
@@ -836,6 +1093,13 @@ fn a_synthetic_run_says_so_in_every_answer() {
         "rustcap_analyze_run",
         "rustcap_frame_samples",
         "rustcap_sensor_summary",
+        "rustcap_stutters",
+        "rustcap_freezes",
+        "rustcap_low_fps_windows",
+        "rustcap_run_consistency",
+        "rustcap_frame_delivery",
+        "rustcap_latency_coverage",
+        "rustcap_diagnostics",
     ] {
         let mut answers = Vec::new();
         for (index, (runtime, synthetic)) in runtimes.into_iter().enumerate() {
@@ -918,8 +1182,8 @@ fn known_arguments_and_fields_stay() {
             "columns next_offset range rows run sensors session",
         ),
     ];
-    assert_eq!(expected.len(), tools::TOOLS.len());
-    for ((name, arguments, known, fields), tool) in expected.into_iter().zip(tools::TOOLS) {
+    for (name, arguments, known, fields) in expected {
+        let tool = tools::named(name).unwrap();
         assert_eq!(tool.name, name);
         let definition = tool.definition();
         let properties = definition["inputSchema"]["properties"].as_object().unwrap();
@@ -1244,7 +1508,12 @@ fn tools_take_no_free_text_and_change_nothing() {
             assert_no_free_text(nested);
         }
     }
+    let mut names = std::collections::BTreeSet::new();
     for tool in tools::TOOLS {
+        assert!(names.insert(tool.name), "duplicate tool {}", tool.name);
+        let legacy = tool.name.replacen("rustcap_", "cfx_", 1);
+        let was_known = FORMER_NAMES.iter().any(|(_, name)| *name == tool.name);
+        assert_eq!(tools::named(&legacy).is_some(), was_known, "{legacy}");
         let definition = tool.definition();
         assert_no_free_text(&definition["inputSchema"]);
         assert_eq!(definition["inputSchema"]["additionalProperties"], false);
@@ -1296,18 +1565,16 @@ fn no_reply_repeats_what_a_capture_says_about_its_owner() {
         warnings: vec![secret()],
     };
     let sessions = [session.clone(), session];
-    let calls = [
-        ("rustcap_list_sessions", json!({})),
-        ("rustcap_analyze_run", json!({ "session": 1 })),
-        ("rustcap_frame_samples", json!({ "session": 1 })),
-        (
-            "rustcap_compare_runs",
-            json!({ "runs": [{ "session": 1 }, { "session": 2 }] }),
-        ),
-        ("rustcap_sensor_summary", json!({ "session": 1 })),
-    ];
-    assert_eq!(calls.len(), tools::TOOLS.len());
-    for (tool, arguments) in calls {
+    for registered in tools::TOOLS {
+        let tool = registered.name;
+        let arguments = match tool {
+            "rustcap_list_sessions" => json!({}),
+            "rustcap_compare_runs" | "rustcap_regressions" => {
+                json!({ "runs": [{ "session": 1 }, { "session": 2 }] })
+            }
+            "rustcap_sensor_timeline" => json!({ "session": 1, "sensor": 1 }),
+            _ => json!({ "session": 1 }),
+        };
         let answer = call(&sessions, tool, arguments).unwrap().to_string();
         assert!(!answer.contains(SECRET), "{tool}: {answer}");
         assert!(!answer.contains("987654321"), "{tool}: {answer}");

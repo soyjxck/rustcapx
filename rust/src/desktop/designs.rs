@@ -9,6 +9,7 @@ use egui::{Align, Context, Layout, Margin, RichText, Ui};
 use std::sync::Arc;
 
 pub(super) struct Designs {
+    pub(super) companion: Option<super::dashboard::Companion>,
     imported: Option<Arc<Template>>,
     dashboard: Option<Dashboard>,
     preview: bool,
@@ -22,6 +23,7 @@ pub(super) struct Designs {
 impl Default for Designs {
     fn default() -> Self {
         Self {
+            companion: None,
             imported: None,
             dashboard: None,
             preview: false,
@@ -35,6 +37,14 @@ impl Default for Designs {
 }
 
 impl Designs {
+    // Changing the external HUD design must not dismiss a separate dashboard.
+    fn clear_design(&mut self) {
+        *self = Self {
+            companion: self.companion.take(),
+            ..Self::default()
+        };
+    }
+
     pub(super) fn hide(&mut self) {
         #[cfg(windows)]
         {
@@ -110,11 +120,9 @@ impl Desktop {
 
     /// Read-only preview. Replacing a design always revokes activation of the previous one.
     pub fn preview_template(&mut self, design: Template) {
-        self.designs = Designs {
-            imported: Some(Arc::new(design)),
-            preview: true,
-            ..Default::default()
-        };
+        self.designs.clear_design();
+        self.designs.imported = Some(Arc::new(design));
+        self.designs.preview = true;
         self.select_page(Page::Overlay);
     }
 
@@ -144,7 +152,7 @@ impl Desktop {
             });
             if apply {
                 self.prefs.layout = pending.layout.clone();
-                self.designs = Designs::default();
+                self.designs.clear_design();
                 self.inform("Layout applied to this session.");
             } else if cancel {
                 self.designs.pending = None;
@@ -242,7 +250,7 @@ impl Desktop {
                 }
             }
             if ui.button("Remove design").clicked() {
-                self.designs = Designs::default();
+                self.designs.clear_design();
             }
         });
     }

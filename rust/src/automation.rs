@@ -1,75 +1,6 @@
-//! Read-only access to captures for AI clients: an MCP server on standard input and output.
-//!
-//! `rustcap-mcp <capture file>...` loads the captures named on its command line and answers
-//! questions about them until its input ends. MCP clients start it themselves, for example with
-//!
-//! ```json
-//! {
-//!   "mcpServers": {
-//!     "rustcap": {
-//!       "command": "rustcap-mcp",
-//!       "args": ["D:\\Captures\\before.json", "D:\\Captures\\after.json"]
-//!     }
-//!   }
-//! }
-//! ```
-//!
-//! # What a client can do
-//!
-//! CapFrameX, the original .NET application, offers MCP over HTTP. It listens on every network
-//! interface with the administrator rights of the application, answers any web page, takes file
-//! paths as record ids and can change settings and start captures. Here the command line grants
-//! everything there is:
-//!
-//! - **The named captures and no other file.** They are loaded before the first request is read, and
-//!   their paths are not kept. Requests refer to them by number, and no argument is free text.
-//! - **Reading and nothing else.** An answer is computed from the loaded captures. This module opens
-//!   no socket, starts no program and writes nothing but its replies.
-//! - **No names.** Captures hold the name of the PC, comments, process names, hardware and dates.
-//!   None of it is in a reply, which consists of numbers and of words from this source code. The one
-//!   exception are sensor names made of common hardware terms. This also keeps text that somebody
-//!   put into a capture away from the model that reads the replies.
-//!
-//! An error at the start goes to standard error and may name a file, for the person who typed it.
-//!
-//! # Tools
-//!
-//! - `rustcap_list_sessions`: the sessions and their runs, with frame counts and time ranges
-//! - `rustcap_analyze_run`: frame rate and frame time statistics
-//! - `rustcap_frame_samples`: the frame times, summed up where there are more than fit
-//! - `rustcap_compare_runs`: the statistics of several runs and how far they are apart
-//! - `rustcap_sensor_summary`: what the sensors read
-//!
-//! Version 0.1 called them `cfx_list_sessions` and so on. Its clients may still send those five
-//! names, which reach the same tools under the same rules, but no reply offers them. Every other
-//! name is unknown, also those of the tools of CapFrameX, which begin with `cfx_` as well.
-//!
-//! Sessions, runs and sensors are counted from 1. All but the first tool take a run and a range in
-//! seconds, and those about frames a timing. A wrong argument is a tool result with `isError` that
-//! says what to change, because clients need not show protocol errors to their model.
-//!
-//! The numbers are those of the desktop and the command line, with the same reservations:
-//!
-//! - An answer names the timing that was measured. Runs of different timings are listed beside each
-//!   other, but no percentage compares them.
-//! - An example or a simulation is marked as `synthetic`, so that nobody takes it for a game.
-//! - Without a range, sensors count from the first to the last frame of the run.
-//!
-//! # Protocol
-//!
-//! Every line is one JSON-RPC 2.0 message. Clients of both generations of MCP are served, also on
-//! the same connection:
-//!
-//! - `2026-07-28` has no handshake. Each request names its version and the capabilities of the client
-//!   in `_meta`, and `server/discover` lists the versions this server supports.
-//! - `2025-11-25`, `2025-06-18` and `2024-11-05` begin with `initialize`. A client that asks for
-//!   another version is offered the newest of these that is not newer.
-//!
-//! # Limits
-//!
-//! A request may be 1 MiB long, a longer one is skipped and reported. Replies stay below 1 MiB, and
-//! their tables below a number of rows the client can lower. Requests are answered one after another
-//! in their order, so a client cannot start work faster than it is done.
+//! Local MCP server over standard input/output. File arguments grant access to
+//! selected recordings. Additional capabilities require explicit startup options.
+//! See rust/README.md for supported tools and the access boundaries.
 
 use crate::model::Session;
 use anyhow::{Context, Result, bail, ensure};
@@ -78,6 +9,10 @@ use std::io::{self, BufRead, ErrorKind, IsTerminal, Write};
 use std::path::PathBuf;
 
 mod labels;
+mod library;
+mod live;
+#[cfg(feature = "desktop")]
+mod preferences;
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -93,12 +28,49 @@ const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 ///
 /// Fails before it reads a request if there is no path or a capture cannot be opened.
 pub fn run(paths: &[PathBuf]) -> Result<()> {
-    let sessions = load(paths)?;
+    listen(Server::new(load(paths)?))
+}
+
+/// The client supplies grants at process creation. No RPC can grant new access.
+#[derive(clap::Parser, Default)]
+#[command(
+    name = "rustcap-mcp",
+    version,
+    about = "Analyze selected frame recordings via local MCP over stdio"
+)]
+struct Options {
+    /// Explicit files to serve, in session order.
+    files: Vec<PathBuf>,
+    /// Discover recent local JSON and CSV recordings in this one folder.
+    #[arg(long, conflicts_with = "files")]
+    library: Option<PathBuf>,
+    /// Permit bounded native captures of this process only, in memory.
+    #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
+    allow_capture_pid: Option<u32>,
+    /// Permit a tool to sample live system sensors.
+    #[arg(long)]
+    allow_sensors: bool,
+    /// Grant read access to visual settings in this preferences.json.
+    #[cfg(feature = "desktop")]
+    #[arg(long)]
+    profile: Option<PathBuf>,
+    /// Also allow edits to the visual settings of the selected profile.
+    #[cfg(feature = "desktop")]
+    #[arg(long, requires = "profile")]
+    allow_visual_edits: bool,
+}
+
+pub fn run_cli() -> Result<()> {
+    use clap::Parser;
+    listen(Server::configured(Options::parse())?)
+}
+
+fn listen(server: Server) -> Result<()> {
     let input = io::stdin().lock();
     if input.is_terminal() {
         eprintln!("This server is meant to be started by an MCP client. Press Ctrl+C to end it.");
     }
-    serve(&sessions, input, io::stdout().lock())
+    serve_server(server, input, io::stdout().lock())
 }
 
 fn load(paths: &[PathBuf]) -> Result<Vec<Session>> {
@@ -141,8 +113,12 @@ fn check_input_bytes(paths: &[PathBuf], limit: u64) -> Result<()> {
 }
 
 /// Answers the lines of `input` until it ends or nobody reads `output` any more.
-fn serve(sessions: &[Session], mut input: impl BufRead, mut output: impl Write) -> Result<()> {
-    let mut server = Server::new(sessions);
+#[cfg(test)]
+fn serve(sessions: &[Session], input: impl BufRead, output: impl Write) -> Result<()> {
+    serve_server(Server::new(sessions.to_vec()), input, output)
+}
+
+fn serve_server(mut server: Server, mut input: impl BufRead, mut output: impl Write) -> Result<()> {
     let mut line = Vec::new();
     loop {
         let next = next_line(&mut input, &mut line, MAX_REQUEST_BYTES);

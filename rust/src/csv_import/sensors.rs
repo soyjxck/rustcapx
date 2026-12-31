@@ -17,7 +17,7 @@ const REPEAT_S: f64 = 0.1;
 pub(super) struct SensorColumn {
     pub column: usize,
     /// The header in lower case and without spaces, which differ between versions of FrameView.
-    key: String,
+    pub(super) key: String,
     /// Without the graphics card for a column of `gpu`.
     name: String,
     kind: &'static str,

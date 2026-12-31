@@ -12,7 +12,8 @@
 //!   group, so a clock in GHz is left out.
 //! - **One source** fills a group. Two CPUs both have a core 1, and two programs can number the
 //!   same CPU differently. A group with readings from more than one stays empty, as it does in the
-//!   original. Other groups keep theirs.
+//!   original. When both built-in collectors supply CPU load, the explicitly enabled Windows
+//!   logical-processor tracks take precedence over HWiNFO for the entire group.
 //! - **The latest sample** counts alone. If it has no value, there is none, whatever was read
 //!   before. Two tracks for one reading have to agree.
 //!
@@ -217,10 +218,13 @@ impl Values {
         let readings: Vec<Reading<'_>> = tracks.iter().filter_map(Reading::new).collect();
         let mut values = Self::default();
         for family in Family::ALL {
-            let group: Vec<&Reading<'_>> = readings
+            let mut group: Vec<&Reading<'_>> = readings
                 .iter()
                 .filter(|reading| reading.family == family)
                 .collect();
+            if family == Family::Loads && group.iter().any(|r| r.source.0 == "cpu-logical") {
+                group.retain(|r| !r.source.0.starts_with("cpu-hwinfo/"));
+            }
             // With two sources nobody can tell whose core 1 a design means.
             if group
                 .windows(2)
@@ -325,7 +329,24 @@ struct Reading<'a> {
 impl<'a> Reading<'a> {
     fn new(track: &'a SensorTrack) -> Option<Self> {
         let cpu = cpu(&track.key)?;
-        let label = Label::parse(&track.name)?;
+        let label = if cpu.starts_with("cpu-hwinfo/") {
+            // The live catalog writes one-based core numbers and HWiNFO quantity
+            // names. recording::add_shared can add the provider to the name.
+            let name = track.name.strip_suffix(" (HWiNFO)").unwrap_or(&track.name);
+            let (device, core) = name.split_once(' ')?;
+            if !device
+                .strip_prefix("CPU")?
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            let mut label = Label::parse(core).filter(|label| label.naming == Naming::CapFrameX)?;
+            label.naming = Naming::Hwinfo;
+            label
+        } else {
+            Label::parse(&track.name)?
+        };
         Some(Self {
             family: Family::of(&label, track.kind.trim(), track.unit.trim())?,
             source: (cpu, label.naming),

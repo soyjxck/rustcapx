@@ -1,6 +1,11 @@
 //! JSON-RPC messages, the protocol revisions and the methods they offer.
 
-use super::tools::{self, TOOLS};
+#[cfg(feature = "desktop")]
+use super::preferences;
+use super::{
+    Options, library, live,
+    tools::{self, TOOLS},
+};
 use crate::model::Session;
 use serde_json::{Map, Value, json};
 
@@ -32,25 +37,73 @@ const MAX_RESULT_BYTES: usize = 256 * 1024;
 const CACHE_MS: u32 = 3_600_000;
 
 /// What clients may tell their model about this server.
-const INSTRUCTIONS: &str = "Frame time captures of games, chosen by the user when this server was \
-    started. Begin with rustcap_list_sessions. Sessions are numbered from 1 in the order of the \
-    server's command line, runs from 1 within their session. A synthetic run is an example or a \
+const INSTRUCTIONS: &str = "User-selected frame recordings and any optional permissions explicitly granted at startup. \
+    Begin with rustcap_list_sessions. Sessions are numbered from 1 in import order, \
+    runs from 1 within their session. A synthetic run is an example or a \
     simulation, never the measurement of a game. The names of games, hardware, files and people \
     are withheld: ask the user which session is which if it matters.";
 
 /// The state of one connection.
-pub struct Server<'a> {
-    sessions: &'a [Session],
+pub struct Server {
+    sessions: Vec<Session>,
+    library: Option<library::Library>,
+    live: live::Live,
+    live_count: usize,
+    #[cfg(feature = "desktop")]
+    profile: Option<preferences::Preferences>,
     /// Whether `initialize` came, which older clients send before anything else.
     initialized: bool,
 }
 
-impl<'a> Server<'a> {
-    pub fn new(sessions: &'a [Session]) -> Self {
+impl Server {
+    pub fn new(sessions: Vec<Session>) -> Self {
         Self {
             sessions,
             initialized: false,
+            library: None,
+            live: live::Live::new(None, false),
+            live_count: 0,
+            #[cfg(feature = "desktop")]
+            profile: None,
         }
+    }
+
+    pub(super) fn configured(opts: Options) -> anyhow::Result<Self> {
+        let mut this = Self::new(if opts.files.is_empty() {
+            vec![]
+        } else {
+            super::load(&opts.files)?
+        });
+        if let Some(root) = opts.library {
+            let mut folder = library::Library::new(root)?;
+            folder.refresh(&mut this.sessions)?;
+            this.library = Some(folder);
+        }
+        this.live = live::Live::new(opts.allow_capture_pid, opts.allow_sensors);
+        #[cfg(feature = "desktop")]
+        if let Some(path) = opts.profile {
+            this.profile = Some(preferences::Preferences::new(
+                path,
+                opts.allow_visual_edits,
+            )?);
+        }
+        anyhow::ensure!(
+            !this.sessions.is_empty() || !this.extra_tools().is_empty(),
+            "Select a recording or an explicit grant. See rustcap-mcp --help."
+        );
+        Ok(this)
+    }
+
+    fn extra_tools(&self) -> Vec<Value> {
+        let mut list = self.live.list();
+        if self.library.is_some() {
+            list.push(library::descriptor());
+        }
+        #[cfg(feature = "desktop")]
+        if let Some(profile) = &self.profile {
+            list.extend(profile.list());
+        }
+        list
     }
 
     /// The reply to one line of input, or nothing if it asks for none.
@@ -109,7 +162,7 @@ impl<'a> Server<'a> {
         }
         let stateless = self.is_stateless(method, &params)?;
         let mut result = match method {
-            "tools/list" => list_tools(&params)?,
+            "tools/list" => list_tools(&params, self.extra_tools())?,
             "tools/call" => self.call_tool(&params)?,
             "server/discover" if stateless => json!({
                 "supportedVersions": supported_versions(),
@@ -125,7 +178,7 @@ impl<'a> Server<'a> {
         if stateless {
             result["resultType"] = json!("complete");
             result["_meta"] = json!({ META_SERVER: server_info() });
-            if method != "tools/call" {
+            if method != "tools/call" && self.extra_tools().is_empty() {
                 result["ttlMs"] = json!(CACHE_MS);
                 result["cacheScope"] = json!("public");
             }
@@ -190,20 +243,60 @@ impl<'a> Server<'a> {
         }
     }
 
-    fn call_tool(&self, params: &Map<String, Value>) -> Result<Value, Failure> {
+    fn call_tool(&mut self, params: &Map<String, Value>) -> Result<Value, Failure> {
         let name = params.get("name").and_then(Value::as_str);
         let name = name.unwrap_or_default();
-        let Some(tool) = tools::named(name) else {
-            let text = format!("Unknown tool: {}", excerpt(name));
-            return Err(Failure::new(INVALID_PARAMS, text));
-        };
+
         let none = Map::new();
         let arguments = match params.get("arguments") {
             None | Some(Value::Null) => &none,
             Some(Value::Object(arguments)) => arguments,
             Some(_) => return Err(Failure::new(INVALID_PARAMS, "arguments must be an object")),
         };
-        Ok(tool_result(tool.call(self.sessions, arguments)))
+        if let Some(tool) = tools::named(name) {
+            return Ok(tool_result(tool.call(&self.sessions, arguments)));
+        }
+        if name == library::NAME
+            && let Some(folder) = &mut self.library
+        {
+            if !arguments.is_empty() {
+                return Ok(tool_result(
+                    Err("Library refresh takes no arguments".into()),
+                ));
+            }
+            return Ok(tool_result(
+                folder
+                    .refresh(&mut self.sessions)
+                    .map_err(|_| "The granted library is unavailable.".into()),
+            ));
+        }
+        #[cfg(feature = "desktop")]
+        if let Some(profile) = &mut self.profile
+            && profile.list().iter().any(|d| d["name"] == name)
+        {
+            return Ok(tool_result(profile.call(name, arguments)));
+        }
+        if !self.live.list().iter().any(|d| d["name"] == name) {
+            return Err(Failure::new(
+                INVALID_PARAMS,
+                format!("Unknown tool: {}", excerpt(name)),
+            ));
+        }
+        // Keep all completed session IDs stable, with a separate limit for live runs.
+        if name == "rustcap_start_capture" && self.live_count >= 8 {
+            return Ok(tool_result(Err(
+                "Eight captures retained. Restart MCP for another series.".into(),
+            )));
+        }
+        let mut answer = self.live.call(name, arguments);
+        if let Some(session) = self.live.take_session(self.sessions.len() + 1) {
+            self.sessions.push(session);
+            self.live_count += 1;
+            if let Ok(value) = &mut answer {
+                value["session"] = json!(self.sessions.len());
+            }
+        }
+        Ok(tool_result(answer))
     }
 }
 
@@ -264,12 +357,16 @@ fn server_info() -> Value {
     json!({ "name": "rustcap-mcp", "version": env!("CARGO_PKG_VERSION") })
 }
 
-fn list_tools(params: &Map<String, Value>) -> Result<Value, Failure> {
+fn list_tools(params: &Map<String, Value>, extra: Vec<Value>) -> Result<Value, Failure> {
     if params.get("cursor").is_some_and(|cursor| !cursor.is_null()) {
         let text = "Unknown cursor, the tool list has one page";
         return Err(Failure::new(INVALID_PARAMS, text));
     }
-    let tools: Vec<Value> = TOOLS.iter().map(|tool| tool.definition()).collect();
+    let tools: Vec<Value> = TOOLS
+        .iter()
+        .map(|tool| tool.definition())
+        .chain(extra)
+        .collect();
     Ok(json!({ "tools": tools }))
 }
 
@@ -306,6 +403,110 @@ fn excerpt(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn invoke(server: &mut Server, name: &str, args: Value) -> Result<Value, String> {
+        server
+            .answer("tools/call", Some(json!({"name":name,"arguments":args})))
+            .map_err(|error| error.message)
+    }
+
+    #[test]
+    fn cli_grants_are_required_even_for_direct_calls() {
+        use clap::Parser;
+        assert!(Server::configured(Options::default()).is_err());
+        assert!(
+            Options::try_parse_from(["rustcap-mcp", "--library", "directory", "file.json"])
+                .is_err()
+        );
+        assert!(Options::try_parse_from(["rustcap-mcp", "--allow-capture-pid", "0"]).is_err());
+        assert!(Options::try_parse_from(["rustcap-mcp", "--allow-visual-edits"]).is_err());
+        let mut server = Server::new(vec![]);
+        server.initialized = true;
+        for name in [
+            "rustcap_refresh_library",
+            "rustcap_get_capture_status",
+            "rustcap_start_capture",
+            "rustcap_stop_capture",
+            "rustcap_get_live_sensor_snapshot",
+            "rustcap_get_settings",
+            "rustcap_get_overlay",
+            "rustcap_set_settings",
+            "rustcap_edit_overlay",
+        ] {
+            assert!(invoke(&mut server, name, json!({})).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn scoped_server_refreshes_in_place_and_never_takes_a_path_or_pid_from_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options {
+            library: Some(dir.path().into()),
+            allow_capture_pid: Some(123),
+            allow_sensors: true,
+            ..Default::default()
+        };
+        let mut server = Server::configured(options).unwrap();
+        server.initialized = true;
+        assert_eq!(server.extra_tools().len(), 5);
+        assert_eq!(
+            invoke(&mut server, "rustcap_get_capture_status", json!({})).unwrap()["structuredContent"]
+                ["state"],
+            "idle"
+        );
+        for (name, args) in [
+            ("rustcap_refresh_library", json!({"path":"other"})),
+            ("rustcap_start_capture", json!({"pid":87,"duration_s":1})),
+        ] {
+            assert_eq!(invoke(&mut server, name, args).unwrap()["isError"], true);
+        }
+        std::fs::write(
+            dir.path().join("unpublished.csv"),
+            include_bytes!("../../../fixtures/synthetic/recordings/SyntheticPresentMon.csv"),
+        )
+        .unwrap();
+        for count in [1, 0] {
+            let result = invoke(&mut server, "rustcap_refresh_library", json!({})).unwrap();
+            assert_eq!(result["structuredContent"]["added"], count);
+            assert!(!result.to_string().contains("unpublished"));
+        }
+        assert_eq!(server.sessions.len(), 1);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn profile_grant_separates_read_access_from_editing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        std::fs::write(&path, b"{}").unwrap();
+        for write in [false, true] {
+            let mut server = Server::configured(Options {
+                profile: Some(path.clone()),
+                allow_visual_edits: write,
+                ..Default::default()
+            })
+            .unwrap();
+            server.initialized = true;
+            assert_eq!(server.extra_tools().len(), if write { 4 } else { 2 });
+            assert!(
+                invoke(&mut server, "rustcap_get_settings", json!({}))
+                    .unwrap()
+                    .get("structuredContent")
+                    .is_some()
+            );
+            let reply = invoke(
+                &mut server,
+                "rustcap_set_settings",
+                json!({"target_fps":75}),
+            );
+            if write {
+                assert!(reply.unwrap().get("structuredContent").is_some());
+            } else {
+                assert!(reply.is_err());
+                assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+            }
+        }
+    }
 
     #[test]
     fn an_oversized_result_becomes_an_error() {

@@ -12,10 +12,14 @@
 
 use super::{
     Diagnostics, Selection,
+    cores::Core,
     layout::{Header, Reading},
 };
 use crate::model::{Sample, SensorTrack};
-use std::collections::BTreeMap;
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 /// A device with readings of its own. The order is that of the tracks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -79,15 +83,19 @@ enum Kind {
     Load,
     Data,
     Fan,
+    Voltage,
+    Current,
 }
 
 impl Kind {
-    /// The kinds that HWiNFO lists under one of its types: 1 is temperature, 3 fan, 5 power, 6
-    /// clock, 7 usage and 8 anything else. Shares and sizes are found under both of the last two.
+    /// HWiNFO types 1–6 cover temperature, voltage, fan, current, power and clock.
+    /// Shares and sizes can appear as either usage (7) or other (8).
     fn of(number: u32) -> &'static [Self] {
         match number {
             1 => &[Self::Temperature],
+            2 => &[Self::Voltage],
             3 => &[Self::Fan],
+            4 => &[Self::Current],
             5 => &[Self::Power],
             6 => &[Self::Clock],
             7 | 8 => &[Self::Load, Self::Data],
@@ -104,6 +112,8 @@ impl Kind {
             Self::Load => ("Load", "%"),
             Self::Data => ("Data", "GB"),
             Self::Fan => ("Fan", "RPM"),
+            Self::Voltage => ("Voltage", "V"),
+            Self::Current => ("Current", "A"),
         }
     }
 
@@ -120,7 +130,10 @@ impl Kind {
                 _ => None,
             },
             // A GB has 2^30 bytes in CapFrameX.
-            Self::Data if unit == "MB" => Some((0.0, 1024.0)),
+            Self::Data if matches!(unit, "MB" | "MiB") => Some((0.0, 1024.0)),
+            Self::Data if unit == "GiB" => Some((0.0, 1.0)),
+            Self::Voltage if unit == "mV" => Some((0.0, 1000.0)),
+            Self::Current if unit == "mA" => Some((0.0, 1000.0)),
             _ => (unit == self.names().1).then_some((0.0, 1.0)),
         }
     }
@@ -130,7 +143,9 @@ impl Kind {
     fn is_possible(self, value: f64) -> bool {
         match self {
             Self::Temperature => (-273.15..=1e3).contains(&value),
-            Self::Load => (0.0..=1e3).contains(&value),
+            Self::Load => (0.0..=100.0).contains(&value),
+            Self::Voltage => (0.0..=10.0).contains(&value),
+            Self::Current => (0.0..=1e4).contains(&value),
             _ => (0.0..=1e6).contains(&value),
         }
     }
@@ -140,9 +155,9 @@ impl Kind {
 /// the device. The best reading comes first, because a display with room for one shows that. Of two
 /// labels with one name the first is taken, if there are both.
 ///
-/// Most labels are from published logs of Ryzen, Core and GeForce systems. There was none of a
-/// Radeon: `Total Board Power`, `GPU ASIC Power` and `GPU Utilization` are what other programs look
-/// for, and a card that calls them something else lacks the track.
+/// Match exact English labels across vendors. Keep voltage requests (VID) separate from
+/// measured supply rails, memory occupancy separate from controller load, and shared
+/// system memory separate from local VRAM. No absent quantity is inferred from another.
 fn known(part: Part, kind: Kind) -> &'static [(&'static str, &'static str)] {
     match (part, kind) {
         (Part::Cpu, Kind::Temperature) => &[
@@ -155,6 +170,8 @@ fn known(part: Part, kind: Kind) -> &'static [(&'static str, &'static str)] {
             ("CPU CCD1 (Tdie)", "CCD1 (Tdie)"),
             ("CPU CCD2 (Tdie)", "CCD2 (Tdie)"),
             ("Core Max", "Core Max"),
+            ("CPU IOD Hotspot", "IOD Hot Spot"),
+            ("CPU IOD Average", "IOD Average"),
         ],
         (Part::Cpu, Kind::Power) => &[
             ("CPU Package Power", "Package"),
@@ -165,6 +182,25 @@ fn known(part: Part, kind: Kind) -> &'static [(&'static str, &'static str)] {
             ("CPU SoC Power (SVI3 TFN)", "SoC (SVI3 TFN)"),
             ("CPU SoC Power (SVI2 TFN)", "SoC (SVI2 TFN)"),
             ("GT Cores Power", "Graphics"),
+            ("CPU VDDCR_VDD Power (SVI3 TFN)", "VDDCR_VDD (SVI3 TFN)"),
+            ("CPU VDDCR_SOC Power (SVI3 TFN)", "VDDCR_SOC (SVI3 TFN)"),
+        ],
+        (Part::Cpu, Kind::Voltage) => &[
+            ("CPU Core Voltage (SVI2 TFN)", "Core (SVI2 TFN)"),
+            ("CPU SoC Voltage (SVI2 TFN)", "SoC (SVI2 TFN)"),
+            ("CPU Core Voltage (SVI3 TFN)", "Core (SVI3 TFN)"),
+            ("CPU SoC Voltage (SVI3 TFN)", "SoC (SVI3 TFN)"),
+            ("CPU VDDCR_VDD Voltage (SVI3 TFN)", "VDDCR_VDD (SVI3 TFN)"),
+            ("CPU VDDCR_SOC Voltage (SVI3 TFN)", "VDDCR_SOC (SVI3 TFN)"),
+            ("Core VIDs (avg)", "Average Core VID"),
+        ],
+        (Part::Cpu, Kind::Current) => &[
+            ("CPU Core Current (SVI2 TFN)", "Core (SVI2 TFN)"),
+            ("CPU SoC Current (SVI2 TFN)", "SoC (SVI2 TFN)"),
+            ("CPU Core Current (SVI3 TFN)", "Core (SVI3 TFN)"),
+            ("CPU SoC Current (SVI3 TFN)", "SoC (SVI3 TFN)"),
+            ("CPU VDDCR_VDD Current (SVI3 TFN)", "VDDCR_VDD (SVI3 TFN)"),
+            ("CPU VDDCR_SOC Current (SVI3 TFN)", "VDDCR_SOC (SVI3 TFN)"),
         ],
         (Part::Cpu, Kind::Clock) => &[("Core Clocks (avg)", "Clock"), ("Core Clocks", "Clock")],
         (Part::Cpu, Kind::Load) => &[
@@ -173,38 +209,103 @@ fn known(part: Part, kind: Kind) -> &'static [(&'static str, &'static str)] {
         ],
         (Part::Gpu, Kind::Temperature) => &[
             ("GPU Temperature", "Core"),
+            ("GPU Core Temperature", "Core"),
             ("GPU Hot Spot Temperature", "Hot Spot"),
+            ("GPU Hotspot Temperature", "Hot Spot"),
+            ("GPU Junction Temperature", "Hot Spot"),
             ("GPU Memory Junction Temperature", "Memory Junction"),
+            ("GPU Memory Temperature", "Memory"),
+        ],
+        (Part::Gpu, Kind::Voltage) => &[
+            ("GPU Core Voltage", "Core"),
+            ("GPU Memory Voltage", "Memory"),
+            ("GPU SoC Voltage", "SoC"),
         ],
         (Part::Gpu, Kind::Power) => &[
             // The whole card. A GeForce has that as its GPU power.
             ("Total Board Power (TBP)", "TBP"),
             ("Total Board Power", "TBP"),
+            ("GPU Total Board Power", "TBP"),
+            ("GPU Board Power", "TBP"),
             ("GPU Power", "Power"),
             ("GPU ASIC Power", "Power"),
+            ("GPU Chip Power", "Chip"),
+            ("GPU Memory Power", "Memory"),
+            ("GPU SoC Power", "SoC"),
         ],
         (Part::Gpu, Kind::Clock) => &[
             ("GPU Clock", "Core"),
+            ("GPU Core Clock", "Core"),
             ("GPU Memory Clock", "Memory"),
             ("GPU Effective Clock", "Effective"),
+            ("GPU SoC Clock", "SoC"),
+            ("GPU Video Clock", "Video"),
+            ("GPU Shader Clock", "Shader"),
         ],
         (Part::Gpu, Kind::Load) => &[
             ("GPU Core Load", "Core"),
             ("GPU Utilization", "Core"),
             ("GPU D3D Usage", "3D Engine"),
+            ("GPU Memory Usage", "Memory"),
+            ("GPU Memory Controller Load", "Memory Controller"),
+            ("GPU Memory Controller Utilization", "Memory Controller"),
+            ("GPU Video Engine Load", "Video Engine"),
+            ("GPU Video Decode Usage", "Video Decode Engine"),
+            ("GPU Video Encode Usage", "Video Encode Engine"),
+            ("GPU Bus Load", "Bus"),
         ],
         (Part::Gpu, Kind::Data) => &[
             ("GPU Memory Allocated", "Memory Used"),
             ("GPU D3D Memory Dedicated", "Dedicated Memory Used"),
+            ("GPU D3D Memory Dynamic", "Dynamic Memory"),
+            ("GPU D3D Memory Shared", "Shared Memory"),
+            ("GPU Memory Total", "Memory Total"),
         ],
         (Part::Gpu, Kind::Fan) => &[
             ("GPU Fan1", "Fan 1"),
             ("GPU Fan2", "Fan 2"),
             ("GPU Fan", "Fan"),
+            ("GPU Fan 1", "Fan 1"),
+            ("GPU Fan 2", "Fan 2"),
         ],
         (Part::Memory, Kind::Load) => &[("Physical Memory Load", "Usage")],
         (Part::Memory, Kind::Data) => &[("Physical Memory Used", "Used")],
         _ => &[],
+    }
+}
+
+/// Aggregate readings precede those of individual cores. The latter keep their
+/// type, thread and quantity even if a different subset appears on the next poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Label {
+    Listed(usize),
+    PerCore(Core, &'static str),
+}
+
+impl Label {
+    fn find(part: Part, kind: Kind, label: &str) -> Option<Self> {
+        if let Some(place) = known(part, kind)
+            .iter()
+            .position(|(listed, _)| listed.eq_ignore_ascii_case(label))
+        {
+            return Some(Self::Listed(place));
+        }
+        if part != Part::Cpu {
+            return None;
+        }
+        let (core, suffix) = Core::parse(label)?;
+        // Match the kind as well as the complete suffix. In particular, ignore
+        // utility, thermal limits and distance to TjMax.
+        let quantity = match (kind, suffix) {
+            (Kind::Temperature, "") => "",
+            (Kind::Clock, "Clock") => "Clock",
+            (Kind::Clock, "Effective Clock") => "Effective Clock",
+            (Kind::Power, "Power") => "Power",
+            (Kind::Load, "Usage") => "Usage",
+            (Kind::Voltage, "VID") => "VID",
+            _ => return None,
+        };
+        Some(Self::PerCore(core, quantity))
     }
 }
 
@@ -213,15 +314,17 @@ fn known(part: Part, kind: Kind) -> &'static [(&'static str, &'static str)] {
 pub(super) struct Taken {
     device: Device,
     kind: Kind,
-    /// Its place in [`known`].
-    place: usize,
+    label: Label,
     /// None if the value is impossible.
     value: Option<f64>,
 }
 
 impl Taken {
-    fn name(&self) -> &'static str {
-        known(self.device.part(), self.kind)[self.place].1
+    fn name(&self) -> Cow<'static, str> {
+        match self.label {
+            Label::Listed(place) => Cow::Borrowed(known(self.device.part(), self.kind)[place].1),
+            Label::PerCore(core, suffix) => Cow::Owned(core.name(suffix)),
+        }
     }
 }
 
@@ -250,14 +353,14 @@ impl Catalog {
         counts.orphans = 0;
         counts.unknown_units = 0;
 
-        let mut found: BTreeMap<(Device, Kind, usize), Option<f64>> = BTreeMap::new();
+        let mut found: BTreeMap<(Device, Kind, Label), Option<f64>> = BTreeMap::new();
         for reading in header.readings(copy) {
             counts.readings += 1;
             let Some(&device) = devices.get(reading.sensor) else {
                 counts.orphans += 1;
                 continue;
             };
-            let Some((kind, place)) = self.find(device.part(), &reading) else {
+            let Some((kind, label)) = self.find(device.part(), &reading) else {
                 continue;
             };
             let Some((zero, divisor)) = kind.scale(&reading.unit) else {
@@ -267,24 +370,24 @@ impl Catalog {
             let value = (reading.value - zero) / divisor;
             let value = kind.is_possible(value).then_some(value);
             // HWiNFO lists the package of a Core processor below two of its sensors.
-            let first = found.entry((device, kind, place)).or_default();
+            let first = found.entry((device, kind, label)).or_default();
             *first = first.or(value);
         }
 
         let mut taken: Vec<Taken> = Vec::with_capacity(found.len());
-        for ((device, kind, place), value) in found {
-            let new = Taken {
+        let mut listed = BTreeSet::new();
+        for ((device, kind, label), value) in found {
+            if let Label::Listed(place) = label
+                && !listed.insert((device, kind, known(device.part(), kind)[place].1))
+            {
+                continue;
+            }
+            taken.push(Taken {
                 device,
                 kind,
-                place,
+                label,
                 value,
-            };
-            let has_better = taken.iter().any(|better| {
-                better.device == device && better.kind == kind && better.name() == new.name()
             });
-            if !has_better {
-                taken.push(new);
-            }
         }
         counts.taken = taken.len();
         taken
@@ -302,15 +405,14 @@ impl Catalog {
         self.gpus.extend(new);
     }
 
-    /// The kind of a reading and its place in [`known`]. None if it is not taken.
-    fn find(&self, part: Part, reading: &Reading<'_>) -> Option<(Kind, usize)> {
+    /// The kind and normalized label of a reading. None if it is not taken.
+    fn find(&self, part: Part, reading: &Reading<'_>) -> Option<(Kind, Label)> {
         let label = reading.label.trim();
-        let mut kinds = Kind::of(reading.kind).iter().copied();
-        kinds.find_map(|kind| {
-            let mut labels = known(part, kind).iter();
-            let place = labels.position(|(listed, _)| listed.eq_ignore_ascii_case(label))?;
-            self.wants(part, kind).then_some((kind, place))
-        })
+        Kind::of(reading.kind)
+            .iter()
+            .copied()
+            .filter(|kind| self.wants(part, *kind))
+            .find_map(|kind| Some((kind, Label::find(part, kind, label)?)))
     }
 
     fn wants(&self, part: Part, kind: Kind) -> bool {
@@ -327,7 +429,7 @@ impl Catalog {
             let (kind, unit) = taken.kind.names();
             let (kind_key, name) = (kind.to_ascii_lowercase(), taken.name());
             SensorTrack {
-                key: format!("{device_key}/{kind_key}/{}", slug(name)),
+                key: format!("{device_key}/{kind_key}/{}", slug(&name)),
                 name: format!("{device_name} {name}"),
                 kind: kind.to_owned(),
                 unit: unit.to_owned(),
@@ -377,13 +479,15 @@ mod tests {
     use std::collections::BTreeSet;
 
     const PARTS: [Part; 3] = [Part::Cpu, Part::Gpu, Part::Memory];
-    const KINDS: [Kind; 6] = [
+    const KINDS: [Kind; 8] = [
         Kind::Temperature,
         Kind::Power,
         Kind::Clock,
         Kind::Load,
         Kind::Data,
         Kind::Fan,
+        Kind::Voltage,
+        Kind::Current,
     ];
 
     #[test]

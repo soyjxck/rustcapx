@@ -62,7 +62,7 @@ impl Presents {
             // A generated frame has zeros. The driver makes one of AFMF from the present of the
             // application. Any other had a present call of its own, at a time that is not told.
             let label = frame.frame_type.as_deref().unwrap_or_default();
-            if !label.to_ascii_uppercase().contains("AFMF") {
+            if !label.eq_ignore_ascii_case("AMD AFMF") && !label.eq_ignore_ascii_case("AMD_AFMF") {
                 self.last = None;
             }
             return None;

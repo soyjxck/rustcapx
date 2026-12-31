@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use super::args::CaptureArgs;
 use super::{ensure_new_capture, note, saved, warn};
 use crate::model::Session;
+use crate::native_capture::NoNativeEvents;
 use crate::recording::{ActiveCapture, Readings, Sampling};
 use crate::storage;
 
@@ -18,6 +19,8 @@ use crate::storage;
 const POLL: Duration = Duration::from_millis(100);
 /// How often the recorded time is shown. PresentMon delivers its rows no faster.
 const PROGRESS: Duration = Duration::from_secs(1);
+/// Allow several automatic ETW flushes before asking for the final buffers.
+const NATIVE_WAIT: Duration = Duration::from_secs(4);
 
 pub(super) fn record(args: &CaptureArgs) -> Result<()> {
     ensure_savable(&args.output)?;
@@ -35,7 +38,75 @@ pub(super) fn record(args: &CaptureArgs) -> Result<()> {
     );
 
     let _watch = interrupt::watch()?;
+    let session = if args.try_native_first {
+        anyhow::ensure!(
+            executable.is_some() && !args.pc_latency,
+            "--try-native-first requires --presentmon and cannot record PC latency"
+        );
+        #[cfg(windows)]
+        let alive = crate::native_capture::pin_target(args.pid)?;
+        note(format_args!(
+            "Trying native DXGI and D3D9 tracing first. A PresentMon retry starts a fresh recording."
+        ));
+        let native = attempt(args, None, true);
+        retry_if_silent(
+            native,
+            interrupt::closing() || interrupt::presses() != 0,
+            || {
+                #[cfg(windows)]
+                anyhow::ensure!(alive(), "Process {} exited before the retry", args.pid);
+                attempt(args, executable, false)
+            },
+        )?
+    } else {
+        attempt(args, executable, false)?
+    };
+    for text in &session.warnings {
+        warn(text);
+    }
+    keep(&args.output, &session)
+}
+
+/// Only called with an explicit console path and an opt-in to retry. The
+/// native trace and its sensor workers have already been released.
+fn retry_if_silent(
+    native: Result<Session>,
+    interrupted: bool,
+    retry: impl FnOnce() -> Result<Session>,
+) -> Result<Session> {
+    let Err(error) = native else {
+        return native;
+    };
+    let Some(silent) = error
+        .downcast_ref::<NoNativeEvents>()
+        .filter(|_| !interrupted)
+    else {
+        return Err(error);
+    };
+    let seconds = silent.covered_s;
+    let reason = format!("No native DXGI or D3D9 Present events arrived in {seconds:.2} s.");
+    note(format_args!(
+        "{reason} Switching to PresentMon. The initial wait and switch are excluded."
+    ));
+    let mut session = retry().with_context(|| format!("{reason} PresentMon retry failed"))?;
+    if let Some(capture) = session.metadata.get_mut("capture") {
+        capture["fallback"] = serde_json::json!({
+            "reason": "no native Present events",
+            "native_covered_s": seconds,
+            "fresh_recording": true,
+        });
+    }
+    session.warnings.push(format!(
+        "{reason} This recording starts at the first PresentMon frame. The native wait and \
+         time switching sources are missing. The absence of native events does not identify the renderer."
+    ));
+    Ok(session)
+}
+
+fn attempt(args: &CaptureArgs, executable: Option<PathBuf>, probe: bool) -> Result<Session> {
     let handle = ActiveCapture::start(args.pid, args.duration, executable, args.pc_latency, false)?;
+    // Native tracing already runs while the optional sensor sources start.
+    let probe_started = (probe && args.duration > NATIVE_WAIT).then(Instant::now);
     let recorder = Sampling::selected(
         args.sensor_ms.unwrap_or(500),
         args.sensors,
@@ -53,14 +124,11 @@ pub(super) fn record(args: &CaptureArgs) -> Result<()> {
             "Waiting for PresentMon. The timer starts with the first recorded frame."
         ));
     }
-    let mut session = wait(handle, seconds)?;
+    let mut session = wait(handle, seconds, probe_started)?;
     if let Some(recorder) = recorder {
         recorder.finish(&mut session);
     }
-    for text in &session.warnings {
-        warn(text);
-    }
-    keep(&args.output, &session)
+    Ok(session)
 }
 
 /// Finds out before the recording what would keep it from being saved after it. The same name with
@@ -78,11 +146,16 @@ fn ensure_savable(output: &Path) -> Result<()> {
 
 /// Waits for the end of the recording. The first Ctrl+C ends it early with the frames it has. The
 /// second one discards it: dropping the handle also ends PresentMon and its trace session.
-fn wait(mut handle: ActiveCapture, seconds: f64) -> Result<Session> {
+fn wait(
+    mut handle: ActiveCapture,
+    seconds: f64,
+    mut probe_started: Option<Instant>,
+) -> Result<Session> {
     let mut line = StatusLine::new();
     let mut stopping = false;
     let mut announced = false;
     let mut shown = Instant::now();
+    let mut draining = false;
     line.show("waiting for the first frame");
     loop {
         if interrupt::closing() {
@@ -90,8 +163,18 @@ fn wait(mut handle: ActiveCapture, seconds: f64) -> Result<Session> {
             // capture handle now, before releasing the handler thread.
             bail!("The console closed during recording");
         }
-        if let Some(result) = handle.try_finish() {
+        if let Some(mut result) = handle.try_finish() {
             line.show("");
+            if draining
+                && let Ok(session) = &mut result
+                && session.metadata["capture"]["end"] == "stopped"
+            {
+                session.warnings.push(
+                    "Native frames arrived while ending the empty trace. The native recording \
+                     ended early. Use --native for a full recording without the initial timeout."
+                        .into(),
+                );
+            }
             return result;
         }
         match interrupt::presses() {
@@ -105,6 +188,17 @@ fn wait(mut handle: ActiveCapture, seconds: f64) -> Result<Session> {
             _ => {
                 line.show("");
                 bail!("The recording was discarded");
+            }
+        }
+        if !stopping && probe_started.is_some_and(|start| start.elapsed() >= NATIVE_WAIT) {
+            probe_started = None;
+            if let ActiveCapture::Native(native, _) = &handle
+                && !native.has_events()
+            {
+                draining = true;
+                stopping = true;
+                handle.stop();
+                line.show("checking the last native events");
             }
         }
         if !stopping
@@ -285,6 +379,58 @@ mod interrupt {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    fn silent() -> Result<Session> {
+        Err(NoNativeEvents {
+            covered_s: 3.75,
+            reason: "No events".into(),
+        }
+        .into())
+    }
+
+    #[test]
+    fn only_a_silent_uninterrupted_trace_retries() {
+        let never = || -> Result<Session> { panic!("unexpected console launch") };
+        let native = Session::default();
+        assert_eq!(
+            retry_if_silent(Ok(native.clone()), false, never).unwrap(),
+            native
+        );
+        assert!(
+            retry_if_silent(silent(), true, never)
+                .unwrap_err()
+                .is::<NoNativeEvents>()
+        );
+        // Even identical text is insufficient without the native worker's classification.
+        let other = Err(anyhow::anyhow!("No events"));
+        assert_eq!(
+            retry_if_silent(other, false, never)
+                .unwrap_err()
+                .to_string(),
+            "No events"
+        );
+    }
+
+    #[test]
+    fn a_retry_keeps_only_the_new_clock_and_discloses_the_gap() {
+        let mut console = Session::default();
+        console.metadata.insert(
+            "capture".into(),
+            serde_json::json!({
+                "source": "PresentMon", "covered_s": 2.25
+            }),
+        );
+        let result = retry_if_silent(silent(), false, || Ok(console)).unwrap();
+        let capture = &result.metadata["capture"];
+        assert_eq!(capture["source"], "PresentMon");
+        assert_eq!(capture["covered_s"], 2.25);
+        assert_eq!(capture["fallback"]["native_covered_s"], 3.75);
+        assert_eq!(capture["fallback"]["fresh_recording"], true);
+        assert!(result.warnings[0].contains("first PresentMon frame"));
+        let failed = retry_if_silent(silent(), false, || bail!("bad console")).unwrap_err();
+        let message = format!("{failed:#}");
+        assert!(message.contains("3.75 s") && message.contains("bad console"));
+    }
 
     #[test]
     fn an_output_is_checked_before_the_recording_and_leaves_no_trace() {

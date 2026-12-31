@@ -16,6 +16,7 @@ use super::{Client, Diagnostics, Now, Reader, Selection, Unavailable, Update, la
 use crate::model::{Sample, SensorTrack};
 use anyhow::{Context, Result};
 use std::{
+    collections::HashMap,
     mem,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
@@ -272,6 +273,9 @@ impl State {
 pub(super) struct Log {
     monitor_only: bool,
     tracks: Vec<Track>,
+    /// A many-core CPU can publish hundreds of readings. Match them in one
+    /// pass even when HWiNFO changes the order or drops some between polls.
+    by_key: HashMap<String, usize>,
     /// When HWiNFO was looked at last.
     looked_s: f64,
     /// Why the readings ended for the first time after they had begun.
@@ -331,12 +335,32 @@ impl Log {
         let is_recorded = self.goes_on_at(time_s);
         self.is_unlocked |= is_recorded && !new.is_empty() && !was_locked;
 
+        let existing = self.tracks.len();
         for known in &mut self.tracks {
-            let track = new.iter().find(|track| track.key == known.record.key);
             known.last = Sample {
                 time_s,
-                value: track.and_then(value),
+                value: None,
             };
+        }
+        for mut track in new {
+            let Some(last) = track.samples.last().copied().filter(|s| s.value.is_some()) else {
+                continue;
+            };
+            if let Some(&index) = self.by_key.get(&track.key) {
+                self.tracks[index].last = last;
+                continue;
+            }
+            if !is_recorded {
+                track.samples.clear();
+            }
+            self.by_key.insert(track.key.clone(), self.tracks.len());
+            self.tracks.push(Track {
+                record: track,
+                last,
+            });
+        }
+        // A newly discovered track already carries this poll's sample.
+        for known in &mut self.tracks[..existing] {
             let samples = &mut known.record.samples;
             // It has its first sample when it has its first value.
             if !is_recorded || (samples.is_empty() && known.last.value.is_none()) {
@@ -349,20 +373,6 @@ impl Log {
                 self.kept_s = self.kept_s.max(samples[0].time_s);
             }
             samples.push(known.last);
-        }
-        for mut track in new {
-            let mut keys = self.tracks.iter().map(|known| &known.record.key);
-            let is_known = keys.any(|key| *key == track.key);
-            let first = track.samples.last().copied();
-            if let Some(last) = first.filter(|first| first.value.is_some() && !is_known) {
-                if !is_recorded {
-                    track.samples.clear();
-                }
-                self.tracks.push(Track {
-                    record: track,
-                    last,
-                });
-            }
         }
     }
 
@@ -443,11 +453,6 @@ impl Log {
         }
         Finished { tracks, warnings }
     }
-}
-
-/// The value of the last sample.
-fn value(track: &SensorTrack) -> Option<f64> {
-    track.samples.last()?.value
 }
 
 #[cfg(test)]

@@ -210,6 +210,7 @@ impl Desktop {
 
     /// Return true only while the native host must suspend normal input.
     pub(super) fn drive_updates(&mut self, ctx: &Context) -> bool {
+        let lang = self.prefs.language;
         let closing = ctx.input(|i| i.viewport().close_requested());
         let mode = self.prefs.updates;
         if let Some(action) = self.updates.poll() {
@@ -261,8 +262,8 @@ impl Desktop {
                     ui.vertical_centered(|ui| {
                         ui.add_space(ui.available_height() * 0.4);
                         ui.spinner();
-                        ui.heading("Installing RustCap");
-                        ui.label("Keeping a backup of the previous version.");
+                        ui.heading(lang.text("Installing RustCap"));
+                        ui.label(lang.text("Keeping a backup of the previous version."));
                     });
                 });
                 return true;
@@ -277,6 +278,7 @@ impl Desktop {
     }
 
     pub(super) fn update_settings(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         let idle = self.update_idle();
         let clean = idle && !self.records.iter().any(|r| r.unsaved);
         let packaged = self.updates.executable.is_some();
@@ -286,20 +288,20 @@ impl Desktop {
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                section(ui, "Updates");
+                section(ui, lang.text("Updates"));
                 small(ui, concat!("RustCap ", env!("CARGO_PKG_VERSION")));
                 let check = idle && self.updates.task.is_none()
                     && !matches!(self.updates.state, State::Ready(..) | State::Installed);
-                if ui.add_enabled(check, secondary("Check for updates")).clicked() {
+                if ui.add_enabled(check, secondary(lang.text("Check for updates"))).clicked() {
                     requested = Some(Action::Check);
                 }
-                ui.hyperlink_to("GitHub releases", RELEASES);
+                ui.hyperlink_to(lang.text("GitHub releases"), RELEASES);
             });
             ui.horizontal_wrapped(|ui| {
                 for (value, title) in [
-                    (Mode::Off, "Manual"),
-                    (Mode::Notify, "Notify me"),
-                    (Mode::OnExit, "Install on exit"),
+                    (Mode::Off, lang.text("Manual")),
+                    (Mode::Notify, lang.text("Notify me")),
+                    (Mode::OnExit, lang.text("Install on exit")),
                 ] {
                     let enabled = value != Mode::OnExit || packaged;
                     let choice = ui.add_enabled_ui(enabled, |ui| option(ui, title, mode == value));
@@ -308,26 +310,26 @@ impl Desktop {
                     }
                 }
                 small(ui, match mode {
-                    Mode::Off => "Only check GitHub when you ask.",
-                    Mode::Notify => "Check GitHub at startup and daily while idle.",
-                    Mode::OnExit => "Check daily, download automatically and install on a normal exit.",
+                    Mode::Off => lang.text("Only check GitHub when you ask."),
+                    Mode::Notify => lang.text("Check GitHub at startup and daily while idle."),
+                    Mode::OnExit => lang.text("Check daily, download automatically and install on a normal exit."),
                 });
             });
             if packaged {
-                small(ui, "RustCap verifies each update with the project's signing key before installing it.");
+                small(ui, lang.text("RustCap verifies each update with the project's signing key before installing it."));
             } else {
-                small(ui, "This copy can check for releases. Installation needs the full portable ZIP extracted to a local folder.");
+                small(ui, lang.text("This copy can check for releases. Installation needs the full portable ZIP extracted to a local folder."));
             }
             if let Some(task) = &self.updates.task {
                 ui.horizontal_wrapped(|ui| {
                     ui.spinner();
                     ui.label(match task.action {
-                        Action::Check => "Checking GitHub…",
-                        Action::Download => "Downloading and checking signatures…",
-                        Action::Install { .. } => "Installing…",
+                        Action::Check => lang.text("Checking GitHub…"),
+                        Action::Download => lang.text("Downloading and checking signatures…"),
+                        Action::Install { .. } => lang.text("Installing…"),
                     });
                     if !matches!(task.action, Action::Install { .. }) {
-                        cancel = ui.small_button("Cancel").clicked();
+                        cancel = ui.small_button(lang.text("Cancel")).clicked();
                     }
                 });
                 return;
@@ -337,8 +339,8 @@ impl Desktop {
                     ui.horizontal_wrapped(|ui| {
                         ui.strong(format!("RustCap {} available", release.version));
                         let url = format!("{RELEASES}/tag/{}", release.tag);
-                        ui.hyperlink_to("Release notes", url);
-                        if packaged && ui.add_enabled(idle, action(ui, "Download and verify")).clicked() {
+                        ui.hyperlink_to(lang.text("Release notes"), url);
+                        if packaged && ui.add_enabled(idle, action(ui, lang.text("Download and verify"))).clicked() {
                             requested = Some(Action::Download);
                         }
                     });
@@ -346,20 +348,20 @@ impl Desktop {
                 State::Ready(version, _) => {
                     ui.horizontal_wrapped(|ui| {
                         ui.strong(format!("RustCap {version} verified"));
-                        if ui.add_enabled(clean, action(ui, "Install and restart")).clicked() {
+                        if ui.add_enabled(clean, action(ui, lang.text("Install and restart"))).clicked() {
                             requested = Some(Action::Install { restart: true });
                         }
-                        cancel = ui.add(secondary("Discard update")).clicked();
+                        cancel = ui.add(secondary(lang.text("Discard update"))).clicked();
                     });
                     small(ui, if clean {
-                        "Save settings before restarting. A backup of the old package stays in the app folder."
+                        lang.text("Save settings before restarting. A backup of the old package stays in the app folder.")
                     } else {
-                        "Finish captures and save or close unsaved records first."
+                        lang.text("Finish captures and save or close unsaved records first.")
                     });
                 }
                 State::Failed(reason) => { ui.colored_label(colors(ui).red, reason); }
-                State::Checked => { small(ui, "No newer RustCap update found."); }
-                State::Installed => { small(ui, "Update installed. Reopen RustCap to use it."); }
+                State::Checked => { small(ui, lang.text("No newer RustCap update found.")); }
+                State::Installed => { small(ui, lang.text("Update installed. Reopen RustCap to use it.")); }
                 State::Idle => {}
             }
         });

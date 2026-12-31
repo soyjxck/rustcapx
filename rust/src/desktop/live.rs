@@ -1,5 +1,6 @@
 #[cfg(any(windows, test))]
 mod detection;
+mod repeat;
 mod transition;
 use super::cues::{self, Cue};
 use super::{
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Freeze the source, permissions and destination when the countdown starts.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Plan {
     source: Source,
     path: Option<PathBuf>,
@@ -192,6 +193,7 @@ impl Preview {
 
 struct Recording {
     plan: Plan,
+    automatic: bool,
     began: Instant,
     backend: Backend,
     recorder: Option<Readings>,
@@ -212,6 +214,7 @@ struct Recording {
 
 struct ResultSet {
     data: Session,
+    automatic: bool,
     sounds: bool,
     setup: super::series::Setup,
     directory: PathBuf,
@@ -249,6 +252,7 @@ pub(super) struct Live {
     watch: Option<detection::Watch>,
     filter: String,
     countdown: Option<(Instant, Plan)>,
+    repeat: Option<repeat::Repeat>,
     folder_check: Option<FolderCheck>,
     handoff: Option<(Plan, Duration)>,
     pub record_from_monitor: bool,
@@ -258,7 +262,7 @@ pub(super) struct Live {
 
 impl Live {
     pub fn busy(&self) -> bool {
-        self.recording() || self.countdown.is_some()
+        self.recording() || self.countdown.is_some() || self.repeat.is_some()
     }
     pub fn recording(&self) -> bool {
         self.active.is_some() || self.playback.is_some()
@@ -291,6 +295,7 @@ impl Live {
     }
     pub fn replaying(&self) -> bool {
         self.playback.is_some()
+            || self.repeat.as_ref().is_some_and(|r| r.replaying())
             || self
                 .active
                 .as_ref()
@@ -312,6 +317,8 @@ impl Live {
             "Switching to recording…".into()
         } else if let Some(playback) = &self.playback {
             playback.status()
+        } else if let Some(status) = self.repeat.as_ref().and_then(|r| r.status(self)) {
+            status
         } else if self.checking_folder() {
             "Checking folder…".into()
         } else if let Some((deadline, _)) = &self.countdown {
@@ -341,6 +348,7 @@ impl Live {
         #[cfg(windows)]
         self.disarm_detection();
         self.cancel_handoff();
+        self.repeat = None;
         self.record_from_monitor = false;
         self.countdown = None;
         if self.playback.take().is_some() {
@@ -368,7 +376,6 @@ impl Live {
         }
     }
     fn plan(&self, prefs: &Preferences) -> Result<Plan> {
-        let replay = prefs.source == Source::Replay;
         let pid = self.target_pid(prefs).map_err(anyhow::Error::msg)?;
         if prefs.source == Source::PresentMon {
             console_path(
@@ -378,7 +385,12 @@ impl Live {
                     .context("Select the PresentMon console executable first")?,
             )?;
         }
-        Ok(Plan {
+        Ok(self.options(prefs, pid))
+    }
+
+    fn options(&self, prefs: &Preferences, pid: u32) -> Plan {
+        let replay = prefs.source == Source::Replay;
+        Plan {
             source: prefs.source,
             path: prefs.presentmon.clone(),
             pid,
@@ -403,7 +415,7 @@ impl Live {
             allow_hud: prefs.show_hud_recording,
             attach_system: prefs.attach_system && !replay,
             details: None,
-        })
+        }
     }
     fn arm(&mut self, prefs: &Preferences) -> Result<()> {
         ensure!(!self.busy(), "A capture is already in progress");
@@ -504,6 +516,7 @@ impl Live {
             }
         };
         self.active = Some(Recording {
+            automatic: self.repeat.is_some(),
             hud_requested: Some(self.hud && plan.permits_hud()),
             plan,
             began,
@@ -536,7 +549,12 @@ impl Live {
         if let Some((deadline, _)) = &self.countdown
             && Instant::now() >= *deadline
         {
-            let (_, plan) = self.countdown.take().unwrap();
+            let (_, mut plan) = self.countdown.take().unwrap();
+            if let Some(repeat) = &self.repeat {
+                let details = plan.details.take();
+                repeat.check_start(&plan)?;
+                plan.details = details;
+            }
             self.begin(plan)?;
         }
         let Some(r) = &mut self.active else {
@@ -596,6 +614,7 @@ impl Live {
             }
             return Ok(Some(ResultSet {
                 data,
+                automatic: done.automatic,
                 sounds: done.plan.sounds,
                 setup: done.plan.setup(done.hud_requested),
                 directory: done.plan.directory,
@@ -741,27 +760,34 @@ fn seconds_control(
 
 impl Desktop {
     fn overlay_toggle(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         if self.opaque {
             small(
                 ui,
-                "The external overlay is unavailable in opaque mode. The editor still works.",
+                lang.text(
+                    "The external overlay is unavailable in opaque mode. The editor still works.",
+                ),
             );
         } else {
             choice(
                 ui,
-                "External overlay",
-                "A separate, click-through window for capture, monitoring or replay. Exclusive fullscreen may hide it.",
+                lang.text("External overlay"),
+                lang.text("A separate, click-through window for capture, monitoring or replay. Exclusive fullscreen may hide it."),
                 &mut self.live.hud,
             );
             #[cfg(windows)]
             if self.live.hud && !self.live.replaying() && self.prefs.source != Source::Replay {
-                ui.checkbox(&mut self.live.follow_display, "Follow a borderless game across displays")
+                ui.checkbox(&mut self.live.follow_display, lang.text("Follow a borderless game across displays"))
                     .on_hover_text("While the selected window has focus and fills a display, use that display. Otherwise use the monitor selected in the editor.");
             }
         }
     }
 
     pub(super) fn toggle_capture(&mut self) {
+        self.toggle_for_target(false);
+    }
+
+    fn toggle_for_target(&mut self, foreground: bool) {
         if self.live.handoff.is_some() {
             self.live.cancel_handoff();
             self.inform("Recording cancelled. Finishing monitoring without saving.");
@@ -781,7 +807,7 @@ impl Desktop {
             self.inform("Wait for the two-second timer check to finish before starting a capture.");
             return;
         }
-        if let Err(e) = self.live.arm(&self.prefs) {
+        if let Err(e) = self.arm_benchmark(foreground) {
             self.capture_failure(
                 e,
                 self.prefs.capture_sounds && self.prefs.source != Source::Replay,
@@ -790,6 +816,7 @@ impl Desktop {
     }
 
     pub(super) fn advance_capture(&mut self) {
+        self.advance_repetitions();
         let sounds = self.live.sound_enabled();
         match self.live.poll() {
             Ok(None) => {
@@ -833,22 +860,27 @@ impl Desktop {
                         .push(save(id, done.directory, self.selected().data.clone()));
                     self.inform("Recording finished. Saving a new file…");
                 }
-                self.queue_series(done.setup);
+                // A stopped automatic capture still belongs in the library, but
+                // must not bypass its cancelled review as a manual measurement.
+                if !done.automatic || self.live.repeat.is_some() {
+                    self.queue_series(done.setup);
+                }
             }
             Err(e) => self.capture_failure(e, sounds),
         }
     }
 
     fn target_selector(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         ui.horizontal_wrapped(|ui| {
-            ui.label("Process ID");
+            ui.label(lang.text("Process ID"));
             ui.add(
                 field(&mut self.live.pid)
                     .hint_text("PID")
                     .desired_width(95.)
                     .char_limit(10),
             );
-            if ui.button("Find windows").clicked() {
+            if ui.button(lang.text("Find windows")).clicked() {
                 match platform::targets() {
                     Ok(targets) => {
                         if targets.is_empty() {
@@ -864,10 +896,10 @@ impl Desktop {
             if !self.live.targets.is_empty() {
                 ui.add(
                     field(&mut self.live.filter)
-                        .hint_text("Filter windows")
+                        .hint_text(lang.text("Filter windows"))
                         .desired_width(165.),
                 );
-                if ui.small_button("Clear list").clicked() {
+                if ui.small_button(lang.text("Clear list")).clicked() {
                     self.live.targets.clear();
                     self.live.filter.clear();
                 }
@@ -898,6 +930,7 @@ impl Desktop {
     }
 
     pub(super) fn capture_page(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         let pal = colors(ui);
         let busy = self.live.busy();
         if busy {
@@ -906,43 +939,43 @@ impl Desktop {
                 ui,
                 &[
                     (
-                        "Present FPS",
+                        lang.text("Present FPS"),
                         number(v.fps, 1),
                         "fps",
-                        "Recent valid presentation intervals",
+                        lang.text("Recent valid presentation intervals"),
                     ),
                     (
                         if v.stats_timing == crate::model::Timing::Display {
-                            "Display P1"
+                            lang.text("Display P1")
                         } else {
-                            "Present P1"
+                            lang.text("Present P1")
                         },
                         number(v.p1, 1),
                         "fps",
-                        "First percentile of recent rates",
+                        lang.text("First percentile of recent rates"),
                     ),
                     (
-                        "GPU power",
+                        lang.text("GPU power"),
                         number(v.gpu_w, 1),
                         "W",
-                        "Latest available power",
+                        lang.text("Latest available power"),
                     ),
                     (
-                        "Elapsed",
+                        lang.text("Elapsed"),
                         format!("{:.1}", v.elapsed_s),
                         "s",
-                        "Recording duration",
+                        lang.text("Recording duration"),
                     ),
                 ],
             );
             panel(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                section(ui, "Recent Present intervals");
+                section(ui, lang.text("Recent Present intervals"));
                 if self.live.active.as_ref().is_some_and(|r| r.plan.source == Source::PresentMon
                     && r.recorded_s.is_none() && !r.stopping) {
                     ui.colored_label(pal.gold, "Waiting for PresentMon. The first batch can take several seconds. Stopping now may leave no frames to save.");
                 } else if v.intervals_ms.is_empty() {
-                    small(ui, "Waiting for frame events…");
+                    small(ui, lang.text("Waiting for frame events…"));
                 } else {
                     let mut x = 0.;
                     let intervals = v
@@ -1010,6 +1043,7 @@ impl Desktop {
     }
 
     fn capture_source(&mut self, ui: &mut Ui, busy: bool) {
+        let lang = self.prefs.language;
         let pal = colors(ui);
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1026,7 +1060,7 @@ impl Desktop {
                         }
                         small(ui, format!("{} planned", timer_label(plan.duration.as_secs())));
                         if plan.monitor_only {
-                            badge(ui, "Monitor only", pal.neutral);
+                            badge(ui, lang.text("Monitor only"), pal.neutral);
                             #[cfg(windows)]
                             if self.live.watch.is_some() {
                                 small(ui, "Auto · Stop disables auto-monitoring");
@@ -1035,43 +1069,43 @@ impl Desktop {
                     }
                 });
             } else {
-                section(ui, "Frame source");
+                section(ui, lang.text("Frame source"));
                 ui.horizontal_wrapped(|ui| {
                     for mode in [Source::Native, Source::PresentMon, Source::Replay] {
-                        if option(ui, mode.name(), mode == self.prefs.source).clicked() {
+                        if option(ui, lang.text(mode.name()), mode == self.prefs.source).clicked() {
                             self.prefs.source = mode;
                         }
                     }
                 });
                 match self.prefs.source {
                     Source::Native => {
-                        small(ui, "DXGI and Direct3D 9 Present calls. Requires Windows trace access. For display timing, try a compatible PresentMon console.");
+                        small(ui, lang.text("DXGI and Direct3D 9 Present calls. Requires Windows trace access. For display timing, try a compatible PresentMon console."));
                     }
                     Source::PresentMon => {
-                        small(ui, "Choose a trusted PresentMon console. It runs when you start a capture and needs Windows trace access.");
-                        if path_row(ui, "Console executable", self.prefs.presentmon.as_deref(), "Choose file") {
+                        small(ui, lang.text("Choose a trusted PresentMon console. It runs when you start a capture and needs Windows trace access."));
+                        if path_row(ui, lang.text("Console executable"), self.prefs.presentmon.as_deref(), lang.text("Choose file")) {
                             self.choose_exe();
                         }
-                        ui.checkbox(&mut self.prefs.pc_latency, "Request instrumented PC latency when available");
+                        ui.checkbox(&mut self.prefs.pc_latency, lang.text("Request instrumented PC latency when available"));
                     }
                     Source::Replay => {
-                        small(ui, "Practice with a synthetic trace for up to 60 seconds. No target, sensor readings or output files.");
+                        small(ui, lang.text("Practice with a synthetic trace for up to 60 seconds. No target, sensor readings or output files."));
                     }
                 }
                 if self.prefs.source != Source::Replay {
                     ui.separator();
                     self.target_selector(ui);
                     ui.horizontal_wrapped(|ui| {
-                        if option(ui, "Record", !self.live.monitor_only).clicked() {
+                        if option(ui, lang.text("Record"), !self.live.monitor_only).clicked() {
                             self.live.monitor_only = false;
                         }
-                        if option(ui, "Monitor only", self.live.monitor_only).clicked() {
+                        if option(ui, lang.text("Monitor only"), self.live.monitor_only).clicked() {
                             self.live.monitor_only = true;
                         }
                         small(ui, if self.live.monitor_only {
-                            "Discard readings on stop."
+                            lang.text("Discard readings on stop.")
                         } else {
-                            "Save after capture."
+                            lang.text("Save after capture.")
                         });
                     });
                 }
@@ -1084,43 +1118,56 @@ impl Desktop {
                 ui.separator();
                 if self.prefs.source != Source::Replay && self.live.monitor_only {
                     let duration = self.live.monitor_duration_s.get_or_insert(self.prefs.duration_s);
-                    seconds_control(ui, "Monitor for", duration, 1..=MAX_MONITOR_S, &[300, 1800, 3600, MAX_MONITOR_S]);
+                    seconds_control(ui, lang.text("Monitor for"), duration, 1..=MAX_MONITOR_S, &[300, 1800, 3600, MAX_MONITOR_S]);
                 } else {
                     let limit = if self.prefs.source == Source::Replay { 60 } else { 3600 };
-                    seconds_control(ui, "Duration", &mut self.prefs.duration_s, 1..=limit, &[15, 30, 60, 120]);
+                    seconds_control(ui, lang.text("Duration"), &mut self.prefs.duration_s, 1..=limit, &[15, 30, 60, 120]);
                 }
-                seconds_control(ui, "Start delay", &mut self.prefs.delay_s, 0..=60, &[0, 3, 5, 10]);
+                seconds_control(ui, lang.text("Start delay"), &mut self.prefs.delay_s, 0..=60, &[0, 3, 5, 10]);
                 ui.separator();
             }
             ui.horizontal_wrapped(|ui| {
                 let replay = self.prefs.source == Source::Replay;
+                let automatic = self.series.repetitions().filter(|_| replay || !self.live.monitor_only);
                 let text = if busy {
                     if self.live.handoff.is_some() {
-                        "Cancel recording"
+                        lang.text("Cancel recording")
+                    } else if self.live.repeat.is_some() {
+                        lang.text("Stop series")
                     } else if self.live.countdown.is_some() {
-                        "Cancel countdown"
+                        lang.text("Cancel countdown")
                     } else if self.live.replaying() {
-                        "Stop replay"
+                        lang.text("Stop replay")
                     } else if self.live.monitoring() {
-                        "Stop monitoring"
+                        lang.text("Stop monitoring")
                     } else {
-                        "Stop capture"
+                        lang.text("Stop capture")
                     }
+                } else if automatic.is_some() {
+                    if replay { "Start replay series" } else { "Start series" }
                 } else if replay {
-                    "Start replay"
+                    lang.text("Start replay")
                 } else if self.live.monitor_only {
-                    "Start monitoring"
+                    lang.text("Start monitoring")
                 } else {
-                    "Start capture"
+                    lang.text("Start capture")
                 };
                 let needs_input = if busy { None } else { self.live.target_pid(&self.prefs).err() };
                 let button = if busy { action(ui, text).fill(pal.red) } else { action(ui, text) };
                 if ui.add_enabled(needs_input.is_none(), button).clicked() {
                     self.toggle_capture();
                 }
+                if !busy && let Some(runs) = automatic {
+                    let left = runs.total - runs.completed;
+                    if left == 1 {
+                        small(ui, "Final run");
+                    } else {
+                        small(ui, format!("{left} runs left · {} s pause", runs.pause.as_secs()));
+                    }
+                }
                 if self.live.can_record_monitor()
-                    && ui.add(action(ui, "Start recording")).on_hover_text(
-                        "Discard the monitoring preview, then record the same PID using the recording timer and start delay."
+                    && ui.add(action(ui, lang.text("Start recording"))).on_hover_text(
+                        lang.text("Discard the monitoring preview, then record the same PID using the recording timer and start delay.")
                     ).clicked() {
                     self.record_monitor();
                 }
@@ -1133,11 +1180,11 @@ impl Desktop {
                 if !replay && self.live.monitor_only
                     && self.live.active.as_ref().map_or(self.live.obs_enabled, |r| r.plan.obs)
                 {
-                    small(ui, "OBS text output remains enabled.");
+                    small(ui, lang.text("OBS text output remains enabled."));
                 }
             });
             if self.hotkeys.is_some() && !busy && self.prefs.auto_target && self.prefs.source != Source::Replay {
-                small(ui, "The shortcut targets the foreground window. The Start button uses the selected PID.");
+                small(ui, lang.text("The shortcut targets the foreground window. The Start button uses the selected PID."));
             }
             if self.hotkeys.is_some() && self.live.can_record_monitor() {
                 ui.checkbox(&mut self.live.record_from_monitor, format!(
@@ -1149,6 +1196,7 @@ impl Desktop {
     }
 
     fn capture_options(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         let replay = self.prefs.source == Source::Replay;
         let busy = self.live.busy();
         panel(ui).show(ui, |ui| {
@@ -1156,11 +1204,11 @@ impl Desktop {
             section(
                 ui,
                 if replay {
-                    "Replay options"
+                    lang.text("Replay options")
                 } else if self.live.monitor_only {
-                    "Monitoring options"
+                    lang.text("Monitoring options")
                 } else {
-                    "Recording options"
+                    lang.text("Recording options")
                 },
             );
             self.overlay_toggle(ui);
@@ -1169,7 +1217,7 @@ impl Desktop {
                     let plan = self.live.active.as_ref().map(|r| &r.plan)
                         .or_else(|| self.live.countdown.as_ref().map(|(_, plan)| plan));
                     if !plan.map_or(self.live.monitor_only || self.prefs.show_hud_recording, Plan::permits_hud) {
-                        small(ui, "The overlay pauses during recordings. Enable it in Settings to keep it visible.");
+                        small(ui, lang.text("The overlay pauses during recordings. Enable it in Settings to keep it visible."));
                     } else if self.live.active.as_ref().is_some_and(|r| r.fullscreen_corner.is_some()) {
                         small(ui, "The window fills its display. If the HUD is hidden, try borderless or windowed mode.");
                     }
@@ -1177,34 +1225,34 @@ impl Desktop {
                 ui.add_enabled_ui(!busy, |ui| {
                     choice(
                         ui,
-                        "Read hardware sensors",
-                        "Include available CPU, memory and GPU data.",
+                        lang.text("Read hardware sensors"),
+                        lang.text("Include available CPU, memory and GPU data."),
                         &mut self.live.sensors,
                     );
                     choice(
                         ui,
-                        "Read HWiNFO",
-                        "Requires shared memory enabled in HWiNFO.",
+                        lang.text("Read HWiNFO"),
+                        lang.text("Requires shared memory enabled in HWiNFO."),
                         &mut self.live.hwinfo,
                     );
                     choice(
                         ui,
-                        "Logical CPU loads",
-                        "Up to 128 processors at one-second intervals or slower.",
+                        lang.text("Logical CPU loads"),
+                        lang.text("Up to 128 processors at one-second intervals or slower."),
                         &mut self.live.logical_cpu,
                     );
                     choice(
                         ui,
-                        "OBS text output",
-                        "Write to a local folder outside cloud sync.",
+                        lang.text("OBS text output"),
+                        lang.text("Write to a local folder outside cloud sync."),
                         &mut self.live.obs_enabled,
                     );
                     ui.separator();
                     if path_row(
                         ui,
-                        "Recordings folder",
+                        lang.text("Recordings folder"),
                         Some(&self.prefs.recordings),
-                        "Change folder",
+                        lang.text("Change folder"),
                     ) {
                         self.choose_folder();
                     }
@@ -1216,7 +1264,7 @@ impl Desktop {
                         .as_ref()
                         .and_then(|r| r.feed.as_ref())
                         .or(self.live.idle_feed.as_ref())
-                    && path_row(ui, "OBS file", Some(feed.path()), "Copy path")
+                    && path_row(ui, lang.text("OBS file"), Some(feed.path()), lang.text("Copy path"))
                 {
                     ui.ctx()
                         .copy_text(feed.path().to_string_lossy().into_owned());
@@ -1226,6 +1274,7 @@ impl Desktop {
     }
 
     pub(super) fn overlay_page(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             self.overlay_toggle(ui);
@@ -1233,15 +1282,15 @@ impl Desktop {
                 badge(
                     ui,
                     if self.live.replaying() {
-                        "Replay"
+                        lang.text("Replay")
                     } else if self.live.recording() {
-                        "Live preview"
+                        lang.text("Live preview")
                     } else {
-                        "Record preview"
+                        lang.text("Record preview")
                     },
                     colors(ui).trace,
                 );
-                small(ui, "GPU source");
+                small(ui, lang.text("GPU source"));
                 let previous = self.live.gpu_feed;
                 egui::ComboBox::from_id_salt("gpu_feed")
                     .width(116.)
@@ -1265,14 +1314,14 @@ impl Desktop {
                     ui.ctx().request_repaint();
                 }
                 if !self.opaque && !self.live.busy()
-                    && ui.add(secondary("Set up game HUD"))
+                    && ui.add(secondary(lang.text("Set up game HUD")))
                     .on_hover_text("Enable the external overlay and choose Monitor only. Choose a game and press Start monitoring on the next page. No capture starts here.")
                     .clicked()
                 {
                     self.setup_game_hud();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Save layout").clicked() {
+                    if ui.button(lang.text("Save layout")).clicked() {
                         match self.profile.save_layout(&self.prefs.layout) {
                             Ok(()) => self.inform("Editor settings saved. Imported designs and visibility reset on exit."),
                             Err(e) => self.fail(e),

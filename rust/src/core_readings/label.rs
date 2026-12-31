@@ -104,34 +104,15 @@ impl<'a> Label<'a> {
 
     /// `P-core 2 T1 Effective Clock`. Only hybrid CPUs have the type in front.
     fn hwinfo(name: &'a str) -> Option<Self> {
-        let (kind, rest) = if let Some(rest) = name.strip_prefix("P-core") {
-            (Some(CoreType::P), rest)
-        } else if let Some(rest) = name.strip_prefix("E-core") {
-            (Some(CoreType::E), rest)
-        } else {
-            (None, name.strip_prefix("Core")?)
-        };
-        // "Core0 (CCD1)" has no space.
-        let rest = rest.trim_start();
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let (number, mut rest) = rest.split_at(digits);
-        let number = decimal(number, MAX_CORES - 1)? + 1;
-        let thread = optional(&mut rest, |word| {
-            decimal(word.strip_prefix('T')?, MAX_THREADS - 1)
-        });
-        // Remarks on the core: its rank among all, "(perf #1/8)", and its die, "(CCD1)".
-        let remark = rest
-            .strip_suffix(')')
-            .and_then(|rest| rest.rsplit_once('('));
-        let ending = match remark {
-            Some((ending, text)) if text.starts_with("perf #") || text.starts_with("CCD") => ending,
-            _ => rest,
-        };
+        let (core, ending) = crate::hwinfo::cores::Core::parse(name)?;
         Some(Self {
             naming: Naming::Hwinfo,
-            core: Core { number, kind },
-            thread: thread.map(|number| number + 1),
-            ending: ending.trim(),
+            core: Core {
+                number: core.number,
+                kind: core.kind.and_then(CoreType::parse),
+            },
+            thread: core.thread,
+            ending,
         })
     }
 

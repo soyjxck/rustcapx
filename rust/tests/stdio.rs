@@ -92,7 +92,12 @@ fn stdio_can_only_analyze_the_specified_recording() {
         .collect::<Vec<_>>();
     assert_eq!(replies.len(), 8);
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 15);
+    assert!(
+        tools
+            .iter()
+            .all(|t| t["annotations"]["readOnlyHint"] == true)
+    );
     assert!(
         tools
             .iter()

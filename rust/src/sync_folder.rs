@@ -96,7 +96,7 @@ mod tests;
 pub use content::ContentId;
 pub use summary::{SharedSummary, SharedTiming};
 
-/// The folder with the shared files. It is created with the first one.
+/// The folder for shared files. The desktop can create it empty during setup.
 pub const FOLDER_NAME: &str = "RustCap-Share";
 
 /// The largest full run. Half an hour at 240 FPS takes about 160 MiB.
@@ -125,7 +125,7 @@ const OTHER_VERSION: &str = "Another version of RustCap wrote this file. The cop
     it, but this version may not show all of it, and leaves that out when it saves the run again";
 
 /// The least digits of an ID that [`Listing::find`] takes.
-const MIN_DIGITS: usize = 8;
+pub(crate) const MIN_DIGITS: usize = 8;
 /// The longest line of a description.
 const MAX_LINE_CHARS: usize = 160;
 
@@ -245,15 +245,23 @@ impl SyncFolder {
     /// On the next computer somebody may pick the shared folder itself, which its name tells.
     pub fn open(picked: &Path) -> Result<Self> {
         let picked = std::path::absolute(picked).context("Pick a folder to share runs in")?;
-        let name = picked.file_name();
-        let path = if name.is_some_and(|name| name.eq_ignore_ascii_case(FOLDER_NAME)) {
-            picked.clone()
-        } else {
-            picked.join(FOLDER_NAME)
-        };
+        let path = Self::destination(&picked);
         let folder = Self { picked, path };
         folder.exists()?;
         Ok(folder)
+    }
+
+    /// Show the destination before the user authorizes a local folder check.
+    /// This is a path calculation only. Every operation still goes through `open`.
+    pub(crate) fn destination(picked: &Path) -> PathBuf {
+        if picked
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(FOLDER_NAME))
+        {
+            picked.to_owned()
+        } else {
+            picked.join(FOLDER_NAME)
+        }
     }
 
     /// Where the shared files are. The folder may not exist yet.
@@ -420,7 +428,7 @@ impl SyncFolder {
 
     /// Whether the shared folder exists. Looks at the whole way to it each time, because another
     /// program can have changed it in between.
-    fn exists(&self) -> Result<bool> {
+    pub(crate) fn exists(&self) -> Result<bool> {
         guard::ensure_local(&self.picked)?;
         if guard::is_free(&self.path)? {
             return Ok(false);
@@ -430,7 +438,9 @@ impl SyncFolder {
         Ok(true)
     }
 
-    fn create(&self) -> Result<()> {
+    /// Explicit setup or the first approved export. Only the dedicated
+    /// directory may be created, never a missing provider root.
+    pub(crate) fn create(&self) -> Result<()> {
         if self.exists()? {
             return Ok(());
         }

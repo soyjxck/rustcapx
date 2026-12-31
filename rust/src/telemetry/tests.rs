@@ -1317,6 +1317,66 @@ mod adapters {
         ]);
         // 30 % and 45 % on one engine against 60 % on the other, then 10 % against 60 %.
         assert_eq!(values(&tracks[0]), [Some(75.0), Some(60.0)]);
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[1].name, "GPU Compute Engine");
+        assert_eq!(values(&tracks[1]), [Some(90.0), Some(100.0)]);
+        assert_eq!(tracks[2].name, "GPU Copy Engine");
+        assert_eq!(values(&tracks[2]), [Some(99.0), Some(100.0)]);
+    }
+
+    #[test]
+    fn engine_classes_have_independent_baselines_and_never_fill_in_for_graphics() {
+        let work = |ms| {
+            read()
+                .graphics(7, CARD, ms)
+                .engine(7, CARD, "1_engtype_Compute_0", 2.0 * ms)
+                .engine(8, CARD, "1_engtype_Compute_0", ms)
+                .engine(7, CARD, "2_engtype_Compute_1", 4.0 * ms)
+                .engine(7, CARD, "3_engtype_VideoDecode", 5.0 * ms)
+                .engine(7, CARD, "4_engtype_VideoProcessing", 6.0 * ms)
+                .engine(7, CARD, "5_engtype_Compute_bad", ms)
+        };
+        let encode = |ms| work(ms).engine(7, CARD, "6_engtype_videoencode", ms);
+        let tracks = record([
+            encode(0.0),
+            encode(100.0),
+            work(200.0),
+            encode(300.0),
+            encode(300.0),
+        ]);
+        assert_eq!(tracks.len(), 5);
+        for (track, (index, first)) in
+            tracks
+                .iter()
+                .zip([(0, 10.), (1, 40.), (3, 50.), (4, 10.), (5, 60.)])
+        {
+            assert!(track.key.ends_with(&format!("/load/{index}")));
+            assert_eq!(track.unit, "%");
+            assert_eq!(crate::sensors::is_gpu_load(track), index == 0);
+            assert_eq!(times(track), times(&tracks[0]));
+            assert_eq!(values(track)[0], Some(first));
+        }
+        assert_eq!(values(&tracks[3]), [Some(10.), None, None, Some(0.)]);
+        assert_eq!(
+            values(&tracks[4]),
+            [Some(60.), Some(60.), Some(60.), Some(0.)]
+        );
+    }
+
+    #[test]
+    fn integrated_graphics_can_decode_video_with_idle_3d_and_no_dedicated_memory() {
+        let work = |ms| {
+            read()
+                .graphics(2, CARD, 0.)
+                .engine(2, CARD, "1_engtype_VideoDecode", ms)
+                .memory(CARD, 0.)
+        };
+        let tracks = record([work(0.), work(800.)]);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].name, "GPU 3D Engine");
+        assert_eq!(values(&tracks[0]), [Some(0.)]);
+        assert_eq!(tracks[1].name, "GPU Video Decode Engine");
+        assert_eq!(values(&tracks[1]), [Some(80.)]);
     }
 
     #[test]

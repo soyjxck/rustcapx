@@ -587,9 +587,14 @@ def smoke(path, data):
     require(recording.name.encode() not in raw and b"Pace.exe" not in raw, "MCP leaked labels")
     # A refused request has no result.
     listing, stats, invalid, former = [json.loads(line).get("result") for line in raw.splitlines()]
-    require(len(listing["tools"]) == 5
-            and all(tool["name"].startswith("rustcap_") for tool in listing["tools"]),
-            "Unexpected MCP tools")
+    recorded = {
+        "list_sessions", "analyze_run", "frame_samples", "compare_runs", "sensor_summary",
+        "stutters", "freezes", "low_fps_windows", "run_consistency", "regressions",
+        "sensor_timeline", "frame_delivery", "latency_coverage", "diagnostics", "insights",
+    }
+    require(len(listing["tools"]) == len(recorded)
+            and {tool["name"] for tool in listing["tools"]} == {"rustcap_" + name for name in recorded},
+            "Unexpected default MCP tools")
     require(stats["structuredContent"]["statistics"]["valid"] == 1024 and invalid["isError"],
             "Unexpected result or unapproved path accepted")
     require(former == stats, "MCP does not accept the former name of a tool")

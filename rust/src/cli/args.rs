@@ -82,7 +82,8 @@ Examples:
 const CAPTURE_EXAMPLES: &str = "\
 Examples:
   rustcap-cli capture --native --pid 4242 --duration 60 --output run.json
-  rustcap-cli capture --presentmon C:\\Tools\\PresentMon.exe --pid 4242 --duration 60 --sensors --output pm.json";
+  rustcap-cli capture --presentmon C:\\Tools\\PresentMon.exe --pid 4242 --duration 60 --sensors --output pm.json
+  rustcap-cli capture --try-native-first --presentmon C:\\Tools\\PresentMon.exe --pid 4242 --duration 60 --output auto.json";
 
 /// Analyze, edit, export and record frame captures
 ///
@@ -166,7 +167,8 @@ pub(super) enum Command {
     /// Record a running process with native DXGI and Direct3D 9 tracing or PresentMon on Windows
     ///
     /// Both backends need ETW tracing rights. rustcap-cli never requests elevation. Native tracing only
-    /// measures DXGI and Direct3D 9 Present calls. Use a trusted PresentMon 2 console for display timing.
+    /// measures DXGI and Direct3D 9 Present calls. A trusted PresentMon 2 console can also provide
+    /// display timing and may see Vulkan or OpenGL presentations. It may report the runtime as Other.
     ///
     /// Ctrl+C ends the recording early and saves what was recorded so far. A second Ctrl+C discards
     /// it.
@@ -404,6 +406,14 @@ pub(super) struct CaptureArgs {
     /// Experimental DXGI and Direct3D 9 Present start and return capture without an external console
     #[arg(long, required_unless_present = "presentmon")]
     pub native: bool,
+
+    /// Start natively. If no native events arrive in four seconds (or the requested duration,
+    /// if shorter), drain the trace and retry with the specified PresentMon console if still
+    /// empty. Late native frames are kept as a shorter recording. A PresentMon retry starts
+    /// a fresh recording for the full duration from its first frame.
+    /// The native wait and switch are outside that recording. Trace errors do not trigger a retry.
+    #[arg(long, requires = "presentmon", conflicts_with_all = ["native", "pc_latency"])]
+    pub try_native_first: bool,
 
     /// Include read-only CPU, RAM and available GPU sensors
     #[arg(long)]
@@ -838,7 +848,7 @@ mod tests {
             (args.pid, args.duration),
             (4242, Duration::from_millis(2500))
         );
-        assert!(!args.pc_latency);
+        assert!(!args.pc_latency && !args.try_native_first);
 
         for pid in ["0", "-1", "4294967296", "game.exe", ""] {
             assert!(capture(pid, "60").is_err(), "process {pid}");
@@ -885,8 +895,21 @@ mod tests {
         };
         assert!(shared.hwinfo && !shared.sensors);
         assert!(parse_capture("--native --hwinfo --sensors --sensor-ms 500").is_ok());
+        let Ok(Command::Capture(retry)) =
+            parse_capture("--try-native-first --presentmon pm.exe --sensors")
+        else {
+            panic!("native first rejected");
+        };
+        assert!(retry.try_native_first && retry.sensors && !retry.native);
+        assert_eq!(
+            retry.presentmon.as_deref(),
+            Some(std::path::Path::new("pm.exe"))
+        );
         for extra in [
             "",
+            "--try-native-first",
+            "--native --try-native-first",
+            "--try-native-first --presentmon pm.exe --pc-latency",
             "--native --presentmon pm.exe",
             "--native --pc-latency",
             "--native --sensor-ms 500",

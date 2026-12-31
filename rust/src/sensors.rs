@@ -87,6 +87,8 @@ pub fn is_gpu_load(track: &SensorTrack) -> bool {
         "memory",
         "vram",
         "controller",
+        "compute",
+        "copy",
         "encode",
         "decode",
         "video",

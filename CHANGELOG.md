@@ -1,5 +1,13 @@
 # RustCap changelog
 
+## 0.3.0 — Source preview
+
+- Analyze a recording with 15 local MCP tools, including stutters, regressions and timing coverage. Optional startup grants add library refresh, capture of a specific PID, sensor snapshots and visual preferences. See [access controls](rust/README.md#local-mcp-server).
+- Save per-game presets, repeat a benchmark after each successful save, or use a separate companion window on a second monitor.
+- Inspect **Analysis → Insights**, additional Windows GPU engine counters, HWiNFO readings and separate CSV latency tracks. **Capture** in the CLI can try native Windows events before an explicitly selected PresentMon console.
+- Choose English, German, French or Spanish for the main controls. Some messages and advanced panels remain in English.
+- Find shared copies by ID, select a personal sync folder, and use six additional game or engine presets in Pacer.
+
 ## 0.2.0 — Source preview
 
 RustCap runs on Windows x64 independently of CapFrameX and RTSS. [Build from source](rust/README.md#build-from-source) and try the three synthetic *Harbor flythrough* runs without a game. This preview has no public Windows download. The [portable ZIP](rust/PACKAGING.md#build-the-zip) is an optional local build.

@@ -155,11 +155,11 @@ impl Playback {
     }
 
     /// This controls playback only. A seek never alters the original run or its selection.
-    fn controls(&mut self, ui: &mut Ui) {
+    fn controls(&mut self, ui: &mut Ui, lang: super::language::Language) {
         let pal = colors(ui);
         let duration = self.duration();
         ui.horizontal_wrapped(|ui| {
-            badge(ui, "Offline replay", pal.neutral);
+            badge(ui, lang.text("Offline replay"), pal.neutral);
             small(
                 ui,
                 format!(
@@ -189,11 +189,11 @@ impl Playback {
         });
         ui.horizontal_wrapped(|ui| {
             let label = if self.elapsed >= duration {
-                "Restart"
+                lang.text("Restart")
             } else if self.paused {
-                "Resume"
+                lang.text("Resume")
             } else {
-                "Pause"
+                lang.text("Pause")
             };
             if ui.add(action(ui, label)).clicked() {
                 if self.elapsed >= duration {
@@ -204,7 +204,7 @@ impl Playback {
                 }
                 self.last_tick = Instant::now();
             }
-            ui.checkbox(&mut self.repeat, "Loop");
+            ui.checkbox(&mut self.repeat, lang.text("Loop"));
             ui.separator();
             for speed in [0.25, 0.5, 1.0, 2.0, 4.0] {
                 if option(ui, &format!("{speed}×"), self.speed == speed).clicked() {
@@ -212,12 +212,12 @@ impl Playback {
                     self.last_tick = Instant::now();
                 }
             }
-            small(ui, "Recorded present times");
+            small(ui, lang.text("Recorded present times"));
         });
         if self.hold.contains(&None) {
             ui.colored_label(
                 pal.gold,
-                "Sensor tracks with unordered times are omitted from playback.",
+                lang.text("Sensor tracks with unordered times are omitted from playback."),
             );
         }
         if self.rendered != Some(self.elapsed) {
@@ -306,21 +306,22 @@ impl Desktop {
     }
 
     pub(super) fn playback_controls(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         let pal = colors(ui);
         if let Some(playback) = &mut self.live.playback {
-            playback.controls(ui);
+            playback.controls(ui, lang);
         } else if !self.live.busy() {
             ui.horizontal_wrapped(|ui| {
                 let label = if self.range.is_some() {
-                    "Replay selection"
+                    lang.text("Replay selection")
                 } else {
-                    "Replay open run"
+                    lang.text("Replay open run")
                 };
                 if ui
                     .add(secondary(label))
-                    .on_hover_text(
+                    .on_hover_text(lang.text(
                         "Use recorded frame and sensor data. No trace, sensor access or new file.",
-                    )
+                    ))
                     .clicked()
                 {
                     if let Err(error) = self.replay_open_run(None) {
@@ -330,7 +331,7 @@ impl Desktop {
                 }
                 let record = self.selected();
                 let name = display_name(&record.data);
-                badge(ui, "Offline", pal.neutral);
+                badge(ui, lang.text("Offline"), pal.neutral);
                 let title = format!("{name}  ·  Run {}", self.current.run + 1);
                 ui.add(
                     egui::Label::new(egui::RichText::new(&title).size(13.).color(pal.muted))

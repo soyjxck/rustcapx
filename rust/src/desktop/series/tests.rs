@@ -122,6 +122,73 @@ fn enabled() -> Series {
     }
 }
 
+impl Series {
+    pub(in crate::desktop) fn automatic_example(auto_combine: bool) -> Self {
+        Self {
+            automatic: true,
+            auto_combine,
+            pause_s: 7,
+            replace: true,
+            ..enabled()
+        }
+    }
+}
+
+#[test]
+fn automatic_repetitions_are_opt_in_and_cannot_chase_outliers() {
+    let mut s = enabled();
+    assert!(s.repetitions().is_none());
+    s = Series::automatic_example(false);
+    for count in [0, 2, 11, usize::MAX] {
+        s.count = count;
+        assert!(s.repetitions().is_none());
+    }
+    s.count = 3;
+    for pause in [0, 301, u64::MAX] {
+        s.pause_s = pause;
+        assert!(s.repetitions().is_none());
+    }
+    s.pause_s = 5;
+    let initial = s.repetitions().unwrap();
+    s.reset();
+    assert_ne!(s.repetitions(), Some(initial));
+    assert!(!offer(&mut s, 1, 10.));
+    assert!(!offer(&mut s, 2, 20.));
+    assert_eq!(s.repetitions().unwrap().completed, 2);
+    assert!(!offer(&mut s, 3, 10.));
+    assert!(s.worst().is_some() && s.repetitions().is_none());
+}
+
+#[test]
+fn the_capture_page_identifies_an_automatic_start_and_its_countdown() {
+    let mut app = Desktop {
+        series: Series::automatic_example(false),
+        ..Default::default()
+    };
+    app.prefs.source = Source::Replay;
+    app.prefs.delay_s = 60;
+    app.select_page(Page::Capture);
+    let ctx = egui::Context::default();
+    let before = painted(&ctx, &mut app);
+    for label in [
+        "Start replay series",
+        "Repeat automatically",
+        "Pause between runs",
+    ] {
+        assert!(before.iter().any(|(text, _)| text == label), "{label}");
+    }
+    app.toggle_capture();
+    let during = painted(&ctx, &mut app);
+    assert!(
+        during
+            .iter()
+            .any(|(text, _)| text.starts_with("Run 1/3 in "))
+    );
+    assert!(during.iter().any(|(text, _)| text == "Stop series"));
+    app.live.stop();
+    assert!(!app.live.busy() && !app.jobs.busy());
+}
+
 /// Measures the last of these streams for a series, as after a capture.
 fn measured(series: &Series, setup: Setup, record: Id, runs: Vec<Run>) -> Measured {
     let selection = Selection {
@@ -268,6 +335,28 @@ fn a_run_that_does_not_count_replaces_no_outlier() {
     assert_eq!(left_out(&s), [(4, "Frames cover 1.0 of 3 s.")]);
     assert!(offer(&mut s, 5, 10.));
     assert_eq!(records(&s), [1, 3, 5]);
+}
+
+#[test]
+fn an_early_automatic_run_never_sets_the_target_or_completes_a_group() {
+    let mut series = Series::automatic_example(true);
+    for id in [1, 4] {
+        // Within the ordinary 10% tolerance, but noticeably short.
+        let mut sample = measured(&series, minute(), id, vec![stream(20., 57.)]);
+        assert!(sample.outcome.as_ref().unwrap().1.ended_early);
+        sample.automatic = true;
+        assert!(!series.accept(sample));
+        if id == 1 {
+            assert!(series.target.is_none());
+            for id in [2, 3] {
+                let full = measured(&series, minute(), id, vec![stream(20., 60.)]);
+                assert!(!series.accept(full));
+            }
+        }
+    }
+    assert_eq!(records(&series), [2, 3]);
+    assert_eq!(series.repetitions().unwrap().completed, 2);
+    assert!(!series.ready());
 }
 
 #[test]

@@ -109,6 +109,24 @@ pub(crate) fn check_recording_folder(directory: &Path) -> Result<()> {
     })
 }
 
+/// Hold through the entire read, merge and atomic replacement. The lock must
+/// survive a rename of preferences.json, so it lives in a stable sibling file.
+/// Keep the empty file on disk. Closing its handle releases the OS lock.
+#[cfg(feature = "desktop")]
+pub(crate) fn lock_preferences(path: &Path) -> Result<File> {
+    let guard = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("json.lock"))
+        .context("Cannot open the preferences lock")?;
+    guard
+        .try_lock()
+        .context("Another writer is saving preferences. Try again.")?;
+    Ok(guard)
+}
+
 /// Creates or replaces a settings file that belongs to RustCap, in an existing folder. Calls of
 /// this process take turns. Files of the user are off limits: a recording is refused.
 pub fn replace_settings(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -197,7 +215,17 @@ fn read_recording(path: &Path, max_bytes: u64) -> Result<Session> {
         "it is larger than {} MiB",
         max_bytes >> 20
     );
-    let input = Bounded::new(File::open(path)?, max_bytes);
+    read_open_file(path, File::open(path)?, max_bytes)
+}
+
+/// Parse the same handle checked by a caller with narrower file access.
+pub(crate) fn read_open_file(path: &Path, file: File, max_bytes: u64) -> Result<Session> {
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file() && metadata.len() <= max_bytes,
+        "Unexpected input size"
+    );
+    let input = Bounded::new(file, max_bytes);
     let mut input = BufReader::with_capacity(BUFFER_BYTES, input);
     match sniff(&mut input, path)? {
         Format::Json => session_json::read(input),

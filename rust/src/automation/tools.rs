@@ -12,6 +12,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use std::ops::Range;
 
+mod events;
+mod reports;
+
 /// Rows of frame times. The default is what a model reads without trouble.
 const FRAME_ROWS: Limit = Limit {
     default: 200,
@@ -97,25 +100,7 @@ pub const TOOLS: &[Tool] = &[
             falls back to present for captures that do not tell generated frames apart. Then \
             same_timing is false, and the whole change_pct is null for each run with another \
             timing than the baseline. Compare such runs by present or display.",
-        properties: || {
-            json!({
-                "runs": {
-                    "type": "array",
-                    "minItems": 2,
-                    "maxItems": MAX_COMPARED,
-                    "items": {
-                        "type": "object",
-                        "properties": run_number_properties(),
-                        "required": ["session"],
-                        "additionalProperties": false,
-                    },
-                    "description": "The runs to compare, the baseline first",
-                },
-                "timing": timing_property(),
-                "start_s": start_property(),
-                "end_s": end_property(),
-            })
-        },
+        properties: comparison_properties,
         required: &["runs"],
         answer: compare_runs,
     },
@@ -141,6 +126,143 @@ pub const TOOLS: &[Tool] = &[
         },
         required: &["session"],
         answer: sensor_summary,
+    },
+    Tool {
+        name: "rustcap_stutters",
+        title: "Locate stutters",
+        description: "Lists intervals longer than factor times their moving baseline in the selected \
+            range. The default matches rustcap_analyze_run. Each row gives the frame timestamp, \
+            duration and moving limit. Use display timing for generated frames. Totals cover all \
+            matches. Pass next_offset as offset for the next page.",
+        properties: || {
+            page_properties(run_properties(json!({
+                "timing": timing_property(),
+                "factor": events::FACTOR.property("Multiplier of the moving frame time baseline"),
+            })))
+        },
+        required: &["session"],
+        answer: events::stutters,
+    },
+    Tool {
+        name: "rustcap_freezes",
+        title: "Locate possible freezes",
+        description: "Lists individual frame intervals at least threshold_ms long, in recorded \
+            order. A long interval is evidence of a pause in this timing channel. Missing \
+            samples alone never count as freezes. Pass next_offset as offset for the next page.",
+        properties: || {
+            page_properties(run_properties(json!({
+                "timing": timing_property(),
+                "threshold_ms": events::FREEZE.property("Minimum frame duration in milliseconds"),
+            })))
+        },
+        required: &["session"],
+        answer: events::freezes,
+    },
+    Tool {
+        name: "rustcap_low_fps_windows",
+        title: "Find stretches below a target frame rate",
+        description: "Groups consecutive intervals slower than target_fps with a one-microsecond \
+            tolerance. Missing present or application intervals break a stretch. Each row gives \
+            the first and last frame timestamps, frame count, summed duration, average FPS and \
+            longest frame. Set min_duration_ms to exclude short dips. Pass next_offset as offset \
+            for the next page.",
+        properties: || {
+            page_properties(run_properties(json!({
+                "timing": timing_property(),
+                "target_fps": target_property(),
+                "min_duration_ms": events::DURATION.property("Minimum total duration in milliseconds"),
+            })))
+        },
+        required: &["session"],
+        answer: events::low_fps_windows,
+    },
+    Tool {
+        name: "rustcap_run_consistency",
+        title: "Measure frame pacing against a target",
+        description: "Measures spacing within one run. Reports frame and time shares over the \
+            target period and 10% above it, excess time, longest late stretches, changes between \
+            adjacent intervals and counts by step size. The smooth, slow and stutter classes use \
+            their own fixed defaults, independent of target_fps.",
+        properties: || {
+            run_properties(json!({
+                "timing": timing_property(),
+                "target_fps": target_property(),
+            }))
+        },
+        required: &["session"],
+        answer: reports::run_consistency,
+    },
+    Tool {
+        name: "rustcap_regressions",
+        title: "Check for regressions against a baseline",
+        description: "Compares each later run with the first. Flags drops in average, P1 and 1% \
+            low FPS and increases in P99 and P99.9 frame times of at least threshold_pct. A null \
+            regressions list means the timing, known applications or synthetic status differ. \
+            Check unknown applications, hardware and sample warnings before drawing conclusions. \
+            This threshold check does not establish statistical significance.",
+        properties: || {
+            let mut properties = comparison_properties();
+            properties["threshold_pct"] = REGRESSION.property("Minimum adverse change in percent");
+            properties
+        },
+        required: &["runs"],
+        answer: regressions,
+    },
+    Tool {
+        name: "rustcap_sensor_timeline",
+        title: "Read a sensor timeline",
+        description: "Reads one sensor by number from rustcap_sensor_summary. Rows are timestamps \
+            and recorded values in time order. Missing readings stay null. The default span \
+            matches the summary. Pass next_offset as offset for the next page.",
+        properties: || {
+            page_properties(run_properties(json!({
+                "sensor": { "type": "integer", "minimum": 1, "description": "Sensor number from 1" },
+            })))
+        },
+        required: &["session", "sensor"],
+        answer: reports::sensor_timeline,
+    },
+    Tool {
+        name: "rustcap_frame_delivery",
+        title: "Compare present and display cadence",
+        description: "Compares measured present and display intervals and their changes. Reports \
+            coverage, recorded frame origins and drop status separately. Missing display timing \
+            alone cannot establish a drop. Bursts alone cannot identify generated frames.",
+        properties: || run_properties(json!({})),
+        required: &["session"],
+        answer: reports::frame_delivery,
+    },
+    Tool {
+        name: "rustcap_latency_coverage",
+        title: "Check recorded PC latency coverage",
+        description: "Counts positive finite PC latency measurements and reports their mean only \
+            at 40% coverage or more. These measurements exclude mouse and monitor delay. Times \
+            until display and render completion are counted separately and never substituted.",
+        properties: || run_properties(json!({})),
+        required: &["session"],
+        answer: reports::latency_coverage,
+    },
+    Tool {
+        name: "rustcap_diagnostics",
+        title: "Inspect capture quality and frame budgets",
+        description: "Checks timestamp order, duplicates, gaps, coverage, target budgets and CPU \
+            and GPU busy time. Includes the ten longest present intervals with nearby evidence \
+            from the same row. Their index is zero-based in the full run. Import warnings are \
+            counted without repeating their text.",
+        properties: || run_properties(json!({ "target_fps": target_property() })),
+        required: &["session"],
+        answer: reports::diagnostics,
+    },
+    Tool {
+        name: "rustcap_insights",
+        title: "Explain pacing, workload and sensor evidence",
+        description: "Checks one run for pacing problems, possible CPU or GPU limits and sensor \
+            correlations. Read caveats before interpreting the findings. Compare rows with \
+            total_rows to see whether only the beginning was analyzed. A correlation's track_index \
+            counts from zero. Add one to use it as sensor in rustcap_sensor_timeline.",
+        properties: run_number_properties,
+        required: &["session"],
+        answer: reports::insights,
     },
 ];
 
@@ -247,6 +369,69 @@ fn run_number_properties() -> Value {
             "description": "Number of the run within its session, counted from 1",
         },
     })
+}
+
+fn comparison_properties() -> Value {
+    json!({
+        "runs": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": MAX_COMPARED,
+            "items": {
+                "type": "object",
+                "properties": run_number_properties(),
+                "required": ["session"],
+                "additionalProperties": false,
+            },
+            "description": "The runs to compare, the baseline first",
+        },
+        "timing": timing_property(),
+        "start_s": start_property(),
+        "end_s": end_property(),
+    })
+}
+
+/// The advertised bounds and the ones enforced on calls must agree.
+struct Number {
+    min: f64,
+    max: f64,
+    default: f64,
+}
+
+impl Number {
+    fn property(&self, description: &str) -> Value {
+        json!({
+            "type": "number",
+            "minimum": self.min,
+            "maximum": self.max,
+            "default": self.default,
+            "description": description,
+        })
+    }
+
+    fn of(&self, arguments: &Arguments, name: &str) -> Result<f64, String> {
+        let value = argument::<f64>(arguments, name)?.unwrap_or(self.default);
+        if (self.min..=self.max).contains(&value) {
+            Ok(value)
+        } else {
+            Err(format!("{name} must be from {} to {}", self.min, self.max))
+        }
+    }
+}
+
+const TARGET: Number = Number {
+    min: 1.,
+    max: 1000.,
+    default: 60.,
+};
+const REGRESSION: Number = Number {
+    min: 0.01,
+    max: 100.,
+    default: 5.,
+};
+
+fn target_property() -> Value {
+    TARGET.property("Reference frame rate in frames per second")
 }
 
 /// Adds the choice of a run and a part of it to the properties of a tool.
@@ -388,17 +573,22 @@ impl<'a> Selection<'a> {
         Ok(analysis::effective_timing(self.run, timing))
     }
 
-    /// The answer with the statistics of the run by a timing, and the metrics behind them.
-    fn analyze(&self, timing: Timing) -> Result<(Value, Metrics), String> {
-        let metrics = analysis::analyze(self.run, timing, self.window)
-            .ok_or_else(|| self.unmeasured(timing))?;
+    fn describe_timing(&self, timing: Timing) -> Value {
         let mut answer = self.describe();
         answer["timing"] = json!(timing);
-        answer["statistics"] = statistics(&metrics);
         let pattern = analysis::presentation_pattern(self.run, self.window);
         if pattern.caution() {
             answer["presentation_pattern"] = json!(pattern);
         }
+        answer
+    }
+
+    /// The answer with the statistics of the run by a timing, and the metrics behind them.
+    fn analyze(&self, timing: Timing) -> Result<(Value, Metrics), String> {
+        let metrics = analysis::analyze(self.run, timing, self.window)
+            .ok_or_else(|| self.unmeasured(timing))?;
+        let mut answer = self.describe_timing(timing);
+        answer["statistics"] = statistics(&metrics);
         Ok((answer, metrics))
     }
 
@@ -576,30 +766,61 @@ fn sum_up(frames: &[(f64, f64)]) -> Value {
 }
 
 fn compare_runs(sessions: &[Session], arguments: &Arguments) -> Result<Value, String> {
+    comparison(sessions, arguments, None)
+}
+
+fn regressions(sessions: &[Session], arguments: &Arguments) -> Result<Value, String> {
+    let threshold = REGRESSION.of(arguments, "threshold_pct")?;
+    comparison(sessions, arguments, Some(threshold))
+}
+
+fn comparison(
+    sessions: &[Session],
+    arguments: &Arguments,
+    threshold: Option<f64>,
+) -> Result<Value, String> {
     let numbers = required::<Vec<RunNumber>>(arguments, "runs")?;
     if !(2..=MAX_COMPARED).contains(&numbers.len()) {
         return Err(format!("runs must name 2 to {MAX_COMPARED} runs"));
     }
     let mut selections = Vec::new();
     let mut runs = Vec::new();
-    let mut baseline: Option<(Timing, Metrics)> = None;
+    let mut baseline: Option<(Timing, Metrics, &Run)> = None;
     let mut same_timing = true;
     for number in numbers {
         let selection = Selection::new(sessions, number, arguments)?;
         let timing = selection.timing(arguments)?;
         let (mut run, metrics) = selection.analyze(timing)?;
-        if let Some((common, baseline)) = &baseline {
+        if threshold.is_some() {
+            run["sample_warning"] = json!(metrics.sample_warning());
+        }
+        if let Some((common, baseline, first)) = &baseline {
             // Two timings already differ within a single run. A percentage across them would pass
             // that off as a difference between the runs.
-            let comparable = timing == *common;
+            let mut comparable = timing == *common;
+            same_timing &= comparable;
+            if let Some(threshold) = threshold {
+                let apps = [
+                    first.id.application.as_str(),
+                    selection.run.id.application.as_str(),
+                ];
+                let same_app = agree(apps.into_iter());
+                run["same_application"] = json!(same_app);
+                comparable &=
+                    same_app != Some(false) && first.is_synthetic() == selection.run.is_synthetic();
+                run["regressions"] = if comparable {
+                    adverse_changes(baseline, &metrics, threshold)
+                } else {
+                    Value::Null
+                };
+            }
             run["change_pct"] = if comparable {
                 change_pct(baseline, &metrics)
             } else {
                 Value::Null
             };
-            same_timing &= comparable;
         } else {
-            baseline = Some((timing, metrics));
+            baseline = Some((timing, metrics, selection.run));
         }
         selections.push(selection);
         runs.push(run);
@@ -611,13 +832,35 @@ fn compare_runs(sessions: &[Session], arguments: &Arguments) -> Result<Value, St
     let gpus = selections
         .iter()
         .map(|it| it.device("gpu", &it.session.gpu));
-    Ok(json!({
+    let mut answer = json!({
         "same_application": agree(applications),
         "same_cpu": agree(cpus),
         "same_gpu": agree(gpus),
         "same_timing": same_timing,
         "runs": runs,
-    }))
+    });
+    if let Some(threshold) = threshold {
+        answer["threshold_pct"] = json!(threshold);
+    }
+    Ok(answer)
+}
+
+/// Test the underlying measurements before rounding for the reply.
+fn adverse_changes(base: &Metrics, current: &Metrics, threshold: f64) -> Value {
+    let checks = [
+        ("avg_fps", base.avg_fps, current.avg_fps, -1.),
+        ("p1_fps", base.p1_fps, current.p1_fps, -1.),
+        ("low1_fps", base.low1_fps, current.low1_fps, -1.),
+        ("p99_ms", base.p99_ms, current.p99_ms, 1.),
+        ("p999_ms", base.p999_ms, current.p999_ms, 1.),
+    ];
+    let flagged: Vec<_> = checks
+        .into_iter()
+        .filter_map(|(name, before, after, direction)| {
+            (direction * (after - before) * 100. >= threshold * before).then_some(name)
+        })
+        .collect();
+    json!(flagged)
 }
 
 /// Whether runs share something whose value stays withheld, `None` if a capture lacks it. Case does

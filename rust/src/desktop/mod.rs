@@ -5,7 +5,9 @@ mod cues;
 mod dashboard;
 mod designs;
 mod exchange;
+mod game_profiles;
 mod index;
+mod language;
 mod library;
 mod live;
 mod pacing;
@@ -22,6 +24,7 @@ mod updates;
 
 pub use designs::dashboards::Dashboard;
 pub use settings::Appearance;
+pub(crate) use settings::visual_preferences;
 pub(crate) use theme::option;
 
 use egui::{
@@ -104,6 +107,7 @@ struct Notice {
 pub struct Desktop {
     prefs: Preferences,
     profile: Profile,
+    game_profiles: game_profiles::Editor,
     #[cfg(windows)]
     updates: updates::Updates,
     applied_appearance: Option<Appearance>,
@@ -157,6 +161,7 @@ impl Default for Desktop {
         Self {
             prefs: Preferences::default(),
             profile: Profile::default(),
+            game_profiles: game_profiles::Editor::default(),
             #[cfg(windows)]
             updates: updates::Updates::default(),
             applied_appearance: None,
@@ -565,13 +570,14 @@ impl Desktop {
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         ui.spacing_mut().item_spacing.y = 2.;
         brand(ui);
         ui.add_space(6.);
         let height = ((ui.available_height() - 72.) / Page::ALL.len() as f32 - 2.).clamp(43., 56.);
         for i in [0, 1, 2, 3, 4, 5, 7, 8, 6] {
             let page = Page::ALL[i];
-            let item = nav_item(ui, page, self.page == page, height);
+            let item = nav_item(ui, page, self.page == page, height, lang);
             match page {
                 Page::Capture if self.live.busy() => {
                     nav_live(ui, item.rect, self.session_color(ui))
@@ -580,7 +586,7 @@ impl Desktop {
                 _ => (),
             }
             if item
-                .on_hover_text(format!("{}   Alt + {}", page.label(), i + 1))
+                .on_hover_text(format!("{}   Alt + {}", lang.text(page.label()), i + 1))
                 .clicked()
             {
                 self.navigate(page);
@@ -590,9 +596,9 @@ impl Desktop {
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 if self.live.busy() {
                     let caption = if self.live.replaying() {
-                        "Replay"
+                        lang.text("Replay")
                     } else {
-                        "Live FPS"
+                        lang.text("Live FPS")
                     };
                     rail_value(
                         ui,
@@ -601,34 +607,41 @@ impl Desktop {
                         self.session_color(ui),
                     )
                     .on_hover_text(if self.live.replaying() {
-                        "Frames per second in the replay"
+                        lang.text("Frames per second in the replay")
                     } else {
-                        "Frames per second in the current monitoring or capture session"
+                        lang.text("Frames per second in the current monitoring or capture session")
                     });
                 } else {
                     let fps = self.prefs.target;
                     let digits = usize::from((fps.fract()).abs() >= 0.05);
-                    rail_value(ui, &format!("{fps:.digits$}"), "Ref. FPS", colors(ui).text).on_hover_text(
+                    rail_value(
+                        ui,
+                        &format!("{fps:.digits$}"),
+                        lang.text("Ref. FPS"),
+                        colors(ui).text,
+                    )
+                    .on_hover_text(lang.text(
                         "Frame budget for analysis and pacing simulations. No limit is applied.",
-                    );
+                    ));
                 }
             });
         }
     }
 
     fn header(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         let pal = colors(ui);
         ui.horizontal_centered(|ui| {
             let title = if self.page == Page::Capture && self.live.busy() {
                 if self.live.replaying() {
-                    "Offline replay"
+                    lang.text("Offline replay")
                 } else if self.live.monitoring() {
-                    "Monitoring"
+                    lang.text("Monitoring")
                 } else {
-                    "Recording"
+                    lang.text("Recording")
                 }
             } else {
-                self.page.title()
+                lang.text(self.page.title())
             };
             heading(
                 ui,
@@ -640,18 +653,18 @@ impl Desktop {
                 },
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(mode) = appearance_button(ui, self.prefs.appearance) {
+                if let Some(mode) = appearance_button(ui, self.prefs.appearance, lang) {
                     self.choose_appearance(ui, mode);
                 }
                 if self.live.busy() {
                     let (title, tone) = if self.live.replaying() {
-                        ("Stop replay", Tone::Plain)
+                        (lang.text("Stop replay"), Tone::Plain)
                     } else if self.live.switching() {
-                        ("Cancel recording", Tone::Stop)
+                        (lang.text("Cancel recording"), Tone::Stop)
                     } else if self.live.monitoring() {
-                        ("Stop monitoring", Tone::Stop)
+                        (lang.text("Stop monitoring"), Tone::Stop)
                     } else {
-                        ("Stop capture", Tone::Stop)
+                        (lang.text("Stop capture"), Tone::Stop)
                     };
                     if ui.add(tool(Glyph::Stop, title, tone)).clicked() {
                         self.live.stop();
@@ -659,7 +672,7 @@ impl Desktop {
                     badge(ui, &self.live.status(), self.session_color(ui));
                 } else if self.page != Page::Capture
                     && ui
-                        .add(tool(Glyph::Record, "New capture", Tone::Primary))
+                        .add(tool(Glyph::Record, lang.text("New capture"), Tone::Primary))
                         .clicked()
                 {
                     self.navigate(Page::Capture);
@@ -670,8 +683,8 @@ impl Desktop {
                     Page::Analysis | Page::Sensors | Page::Library | Page::Compare
                 ) {
                     if ui
-                        .add(tool(Glyph::Export, "Export…", Tone::Plain))
-                        .on_hover_text("Ctrl + E")
+                        .add(tool(Glyph::Export, lang.text("Export…"), Tone::Plain))
+                        .on_hover_text(lang.text("Ctrl + E"))
                         .clicked()
                     {
                         self.start_export();
@@ -680,9 +693,11 @@ impl Desktop {
                         && ui
                             .add_enabled(
                                 !self.jobs.writing(),
-                                tool(Glyph::Save, "Save copy", Tone::Plain),
+                                tool(Glyph::Save, lang.text("Save copy"), Tone::Plain),
                             )
-                            .on_hover_text("Ctrl + S  ·  New file in your recordings folder")
+                            .on_hover_text(
+                                lang.text("Ctrl + S  ·  New file in your recordings folder"),
+                            )
                             .clicked()
                     {
                         self.save(self.current.record);
@@ -690,9 +705,11 @@ impl Desktop {
                 }
                 if ui.available_width() > 156.
                     && ui
-                        .add(tool(Glyph::Open, "Open record…", Tone::Plain))
+                        .add(tool(Glyph::Open, lang.text("Open record…"), Tone::Plain))
                         .on_hover_text(
-                            "Ctrl + O, or drop CSV and JSON files anywhere in the window",
+                            lang.text(
+                                "Ctrl + O, or drop CSV and JSON files anywhere in the window",
+                            ),
                         )
                         .clicked()
                 {
@@ -700,6 +717,7 @@ impl Desktop {
                 }
                 // What is left between the title and the buttons. The page below stays put.
                 if let Some(message) = self.jobs.status() {
+                    let message = lang.text(message);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add_space(8.);
                         dot(ui, pal.neutral);
@@ -773,7 +791,12 @@ impl Desktop {
             && self.screenshot.is_none();
         #[cfg(windows)]
         self.detect_game(ctx, closing);
+        let minimized = self.live.minimized;
+        if self.companion_open() {
+            self.live.minimized = false;
+        }
         self.advance_capture();
+        self.live.minimized = minimized;
         self.handle_input(ctx);
         if self.jobs.busy() || self.live.needs_repaint() {
             ctx.request_repaint_after(Duration::from_millis(90));
@@ -864,12 +887,13 @@ impl Desktop {
             self.discard_prompt(ctx, id);
         }
         if !self.modal() && ctx.input(|i| !i.raw.hovered_files.is_empty()) {
-            drop_target(ctx);
+            drop_target(ctx, self.prefs.language);
         }
         self.update_hud(ctx);
     }
 
     fn update_hud(&mut self, ctx: &Context) {
+        self.update_companion(ctx);
         if !self.opaque && self.live.show_hud() {
             if let Err(error) = self.designs.show(
                 ctx,

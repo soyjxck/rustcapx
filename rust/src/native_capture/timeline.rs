@@ -627,8 +627,10 @@ fn no_frame(
     match (instead(total, api), end) {
         (Some(calls), _) => format!("{reason} {calls}"),
         (None, End::Complete | End::FrameLimit) => format!(
-            "{reason} It may be minimized, only the launcher of the game, or use OpenGL or Vulkan. \
-             A program that loads its graphics runtime after the capture starts may also be missed."
+            "{reason} It may be minimized or only the launcher of the game. Verify the game PID \
+             and start capture after rendering begins. For OpenGL or Vulkan, try a trusted \
+             PresentMon 2 console (CLI: replace --native with --presentmon <EXE>). \
+             Native tracing only observes DXGI and D3D9 Present calls."
         ),
         (None, _) => reason,
     }

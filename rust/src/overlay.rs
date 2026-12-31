@@ -23,7 +23,7 @@ mod hud;
 pub(crate) mod layered;
 mod layout;
 #[cfg_attr(not(windows), allow(dead_code))]
-mod monitors;
+pub(crate) mod monitors;
 mod orbit;
 pub mod profile;
 mod readout;

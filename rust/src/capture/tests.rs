@@ -217,6 +217,30 @@ fn a_complete_recording_has_nothing_to_warn_about() {
 }
 
 #[test]
+fn an_unidentified_presentmon_runtime_retains_its_observed_timings() {
+    let table = b"Application,ProcessID,SwapChainAddress,PresentRuntime,CPUStartQPCTimeInMs,MsBetweenPresents,MsInPresentAPI\n\
+                  Game.exe,4242,0x0,Other,100000.0,NA,NA\n\
+                  Game.exe,4242,0x0,Other,100012.5,12.5,NA\n";
+    let recorder = Mutex::new(recording(0));
+    recorder::record(&table[..], &recorder, |_| {}).unwrap();
+    let data = session(recorder.into_inner().unwrap(), &outcome(End::Stopped));
+    assert_eq!(data.metadata["capture"]["source"], "PresentMon");
+    let run = &data.runs[0];
+    assert_eq!(run.runtime, "Other");
+    assert_eq!(run.frames.len(), 2);
+    assert_eq!(run.frames[0].present_ms, None);
+    assert_eq!(run.frames[1].present_ms, Some(12.5));
+    assert_eq!(run.frames[1].qpc_ms, Some(100012.5));
+    assert_eq!(run.frames[1].in_present_ms, None);
+    assert_eq!(run.frames[1].display_ms, None);
+    assert!(
+        data.warnings
+            .iter()
+            .any(|s| s.contains("cannot distinguish Vulkan"))
+    );
+}
+
+#[test]
 fn a_stopped_recording_keeps_the_inspected_console_but_no_directory() {
     let mut options = options();
     options.executable = PathBuf::from("private-directory/PresentMon-9.exe");

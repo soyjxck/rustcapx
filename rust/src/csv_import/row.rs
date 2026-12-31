@@ -1,7 +1,7 @@
 //! The rows of a table, decoded by the names in its header.
 
 use super::sensors;
-use crate::model::{Frame, StreamId};
+use crate::model::{Frame, SensorTrack, StreamId};
 use anyhow::{Context, Result, bail, ensure};
 use csv::StringRecord;
 use std::borrow::Cow;
@@ -96,8 +96,8 @@ struct Clock {
 enum Intervals {
     /// This column has the present intervals.
     Presents(usize),
-    /// The `FrameTime` of PresentMon 2.1 to 2.3, which lasts from one start of the CPU work to the
-    /// next. The present intervals follow from it, see [`presents`](super::presents).
+    /// The `FrameTime` of PresentMon 2.1 to 2.3 or its newer CPU-start equivalents.
+    /// The present intervals follow from it, see [`presents`](super::presents).
     FrameTime(usize),
     /// The `CPUWait` of PresentMon 2.0, which only has the two parts of a frame time. `CPUBusy` is
     /// the other one.
@@ -143,6 +143,8 @@ pub struct RowParser {
     gpu_busy: Option<usize>,
     cpu_busy: Option<usize>,
     pc_latency: Option<usize>,
+    /// Other measured times, each with its own track and endpoints.
+    pub(super) timings: Vec<TimingColumn>,
     animation_error: Option<usize>,
     in_present: Option<usize>,
     until_displayed: Option<usize>,
@@ -158,6 +160,65 @@ pub struct RowParser {
     present_id: Option<usize>,
     names: Vec<String>,
 }
+
+/// Per-frame measurements that have no slot in `Frame`. Keep the column's
+/// own name as the track key (lowercase as for FrameView). Two spellings in
+/// the same file can then never overwrite or fill gaps in one another.
+#[derive(Debug, Clone)]
+pub(super) struct TimingColumn {
+    pub column: usize,
+    pub key: String,
+    name: &'static str,
+    kind: &'static str,
+}
+
+impl TimingColumn {
+    pub fn track(&self) -> SensorTrack {
+        SensorTrack {
+            key: self.key.clone(),
+            name: self.name.into(),
+            kind: self.kind.into(),
+            unit: "ms".into(),
+            samples: Vec::new(),
+        }
+    }
+}
+
+// PresentMon's --v2_metrics omits the Ms prefix. msSinceInput ends at
+// Present(), and InstrumentedLatency starts at the instrumented frame start.
+// Only MsPCLatency belongs in Frame::latency_ms, including in FrameView.
+// https://github.com/GameTechDev/PresentMon/blob/main/PresentMon/CsvOutput.cpp
+// https://github.com/GameTechDev/PresentMon/blob/v1.9.2/README.md#csv-columns
+// https://github.com/GameTechDev/PresentMon/blob/main/IntelPresentMon/metrics.csv
+const TIMINGS: &[(&str, &str, &str)] = &[
+    (
+        "MsAllInputToPhotonLatency",
+        "All input to photon",
+        "Latency",
+    ),
+    ("AllInputToPhotonLatency", "All input to photon", "Latency"),
+    ("MsClickToPhotonLatency", "Click to photon", "Latency"),
+    ("ClickToPhotonLatency", "Click to photon", "Latency"),
+    (
+        "MsInstrumentedLatency",
+        "Instrumented frame start to display",
+        "Latency",
+    ),
+    (
+        "InstrumentedLatency",
+        "Instrumented frame start to display",
+        "Latency",
+    ),
+    ("msSinceInput", "Input to present", "Latency"),
+    ("DisplayLatency", "CPU start to display", "Latency"),
+    (
+        "MsBetweenSimulationStart",
+        "Simulation start interval",
+        "Timing",
+    ),
+    ("MsBetweenAppStart", "CPU start interval", "Timing"),
+    ("FrameTimeApp", "CPU start interval", "Timing"),
+];
 
 impl RowParser {
     /// Reads the header of a live PresentMon stream.
@@ -233,6 +294,8 @@ impl RowParser {
             }
         } else if find(&["frametime_ms"])?.is_some() && find(&["elapsed_ms"])?.is_some() {
             Layout::SilkHz
+        } else if has_cpu_start && find(&["MsBetweenAppStart", "FrameTimeApp"])?.is_some() {
+            Layout::PresentMon
         } else if find(&["frametime"])?.is_some() {
             // Without the first columns, the FrameTime of PresentMon still has its clock.
             if has_cpu_start {
@@ -270,14 +333,21 @@ impl RowParser {
             Some(clock) => clock.is_cpu_start,
             None => has_cpu_start || cpu_busy.is_some(),
         };
-        let intervals = match interval {
-            Some(column) if is_cpu_work && names[column].eq_ignore_ascii_case("FrameTime") => {
-                Intervals::FrameTime(column)
+        let cpu_interval = if is_cpu_work && interval.is_none() {
+            find(&["MsBetweenAppStart", "FrameTimeApp"])?
+        } else {
+            None
+        };
+        let intervals = match (interval, cpu_interval) {
+            (Some(column), _)
+                if !is_cpu_work || !names[column].eq_ignore_ascii_case("FrameTime") =>
+            {
+                Intervals::Presents(column)
             }
-            Some(column) => Intervals::Presents(column),
-            None => {
+            (Some(column), _) | (None, Some(column)) => Intervals::FrameTime(column),
+            (None, None) => {
                 let wait = if is_cpu_work && cpu_busy.is_some() {
-                    find(&["CPUWait"])?
+                    find(&["CPUWait", "MsCPUWait"])?
                 } else {
                     None
                 };
@@ -311,6 +381,32 @@ impl RowParser {
                 .last()
                 .is_some_and(|name| name.eq_ignore_ascii_case("RawExportNotice")),
         );
+        let mut timings = Vec::new();
+        if matches!(
+            layout,
+            Layout::PresentMon | Layout::FrameView | Layout::Ocat
+        ) {
+            if let Intervals::FrameTime(column) = intervals
+                && names[column].eq_ignore_ascii_case("FrameTime")
+            {
+                timings.push(TimingColumn {
+                    column,
+                    key: "frametime".to_owned(),
+                    name: "CPU start interval",
+                    kind: "Timing",
+                });
+            }
+            for &(header, name, kind) in TIMINGS {
+                if let Some(column) = find(&[header])? {
+                    timings.push(TimingColumn {
+                        column,
+                        key: names[column].to_ascii_lowercase(),
+                        name,
+                        kind,
+                    });
+                }
+            }
+        }
         Ok(Self {
             layout,
             width: details.unwrap_or(names.len() - notice),
@@ -327,6 +423,7 @@ impl RowParser {
             gpu_busy: find(&["MsGPUBusy", "GPUBusy", "MsGPUActive"])?,
             cpu_busy,
             pc_latency: find(&["MsPCLatency"])?,
+            timings,
             animation_error: find(&["MsAnimationError", "AnimationError"])?,
             in_present: find(&["MsInPresentAPI"])?,
             until_displayed: find(&["MsUntilDisplayed"])?,
@@ -419,9 +516,12 @@ impl RowParser {
             Intervals::Presents(_) => return None,
             Intervals::FrameTime(column) => (
                 &self.names[column],
-                " FrameTime is the time between two starts of the CPU work.",
+                format!(
+                    " {} is the time between two starts of the CPU work.",
+                    self.names[column]
+                ),
             ),
-            Intervals::CpuWait(column) => (&self.names[column], ""),
+            Intervals::CpuWait(column) => (&self.names[column], String::new()),
         };
         let note = match self.present_time().filter(|_| known) {
             Some(present) => format!(
@@ -430,7 +530,7 @@ impl RowParser {
             ),
             None => "The table has no present intervals, and its rows do not tell them.".to_owned(),
         };
-        Some(note + meaning)
+        Some(note + &meaning)
     }
 
     /// The column with the performance counter in milliseconds.
@@ -469,10 +569,7 @@ impl RowParser {
             ("latency_ms", self.pc_latency),
             ("animation_ms", self.animation_error),
             ("in_present_ms", self.in_present),
-            (
-                "until_displayed_ms",
-                self.until_displayed.or(self.display_latency),
-            ),
+            ("until_displayed_ms", self.until_displayed),
             ("render_complete_ms", self.render_complete),
             ("dropped", self.dropped),
             ("frame_type", self.frame_type),
@@ -484,6 +581,17 @@ impl RowParser {
         .into_iter()
         .filter_map(|(field, column)| column.map(|column| (field, column)))
         .collect()
+    }
+
+    /// A CPU-to-display measurement needs the CPU work subtracted to
+    /// describe a present-to-display interval. Preserve both source names.
+    pub(super) fn derived_display_time(&self) -> Option<String> {
+        if self.until_displayed.is_some() {
+            return None;
+        }
+        let latency = &self.names[self.display_latency?];
+        let busy = &self.names[self.cpu_busy?];
+        Some(format!("{latency} - {busy}"))
     }
 
     /// The row with the name of the application in one piece. PresentMon writes it first and does
@@ -627,7 +735,8 @@ impl RowParser {
             .filter(|ms| *ms > 0.0);
         Ok(latency_ms
             .zip(cpu_busy_ms.filter(|ms| *ms > 0.0))
-            .map(|(latency_ms, busy_ms)| latency_ms - busy_ms))
+            .map(|(latency_ms, busy_ms)| latency_ms - busy_ms)
+            .filter(|ms| *ms > 0.0))
     }
 
     /// Whether the frame was dropped. [`DROPPED_UNKNOWN`] only takes back a 0. A 1 stays what it is
@@ -654,7 +763,7 @@ impl RowParser {
         }
     }
 
-    fn number(&self, row: &StringRecord, column: Option<usize>) -> Result<Option<f64>> {
+    pub(super) fn number(&self, row: &StringRecord, column: Option<usize>) -> Result<Option<f64>> {
         let number: Option<f64> = self.value(row, column, "a number")?;
         if let (Some(column), Some(number)) = (column, number) {
             ensure!(number.is_finite(), "{} is not finite", self.names[column]);

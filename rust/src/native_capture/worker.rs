@@ -214,6 +214,12 @@ impl Worker {
         let latest = lock(&self.recorder).ledger.latest(PREVIEW_EVENTS);
         timeline::preview(latest, &self.span, &self.application, self.pid)
     }
+
+    /// Count tests, refusals and returns too. A blank preview alone cannot
+    /// tell whether a process uses a supported runtime.
+    pub(super) fn has_events(&self) -> bool {
+        lock(&self.recorder).ledger.newest().is_some()
+    }
 }
 
 impl Drop for Worker {
@@ -357,7 +363,15 @@ pub(super) fn supervise(
             recorder.providers,
         )
     };
-    timeline::session(
+    // Only the drained ledger can confirm that the trace stayed silent. A
+    // frame arriving with the final buffers always wins over a source switch.
+    let silent = matches!(end, End::Complete | End::Stopped)
+        && ledger.newest().is_none()
+        && notices == 0
+        && unreadable == 0
+        && lost == Some(Lost::default())
+        && job.warnings.is_empty();
+    let result = timeline::session(
         ledger.close(),
         Outcome {
             application: job.application,
@@ -371,7 +385,17 @@ pub(super) fn supervise(
             unreadable,
             warnings: job.warnings,
         },
-    )
+    );
+    if silent {
+        return result.map_err(|error| {
+            super::NoNativeEvents {
+                covered_s: (span.end - span.start) as f64 / span.frequency as f64,
+                reason: error.to_string(),
+            }
+            .into()
+        });
+    }
+    result
 }
 
 /// Why there is no recording.

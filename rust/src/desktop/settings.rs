@@ -1,4 +1,5 @@
 use super::Desktop;
+use super::game_profiles::GameProfile;
 use super::theme::*;
 use crate::model::Timing;
 use crate::{overlay, platform, storage};
@@ -59,6 +60,7 @@ impl Source {
 #[serde(default)]
 pub(super) struct Preferences {
     pub appearance: Appearance,
+    pub language: super::language::Language,
     #[cfg(windows)]
     pub updates: super::updates::Mode,
     pub recordings: PathBuf,
@@ -76,6 +78,9 @@ pub(super) struct Preferences {
     pub target: f64,
     pub timing: Timing,
     pub layout: overlay::Layout,
+    // Managed separately. Saving global settings must never overwrite a profile edit.
+    #[serde(skip_serializing)]
+    pub game_profiles: Vec<GameProfile>,
 }
 
 fn home() -> PathBuf {
@@ -179,7 +184,7 @@ impl Profile {
         Ok(settings)
     }
 
-    /// Saves every setting, the overlay layout included.
+    /// Saves global settings, the overlay layout included.
     pub fn save(&self, prefs: &Preferences) -> Result<()> {
         self.update(prefs)
     }
@@ -208,6 +213,22 @@ impl Profile {
     /// Writes these settings over the ones in the file. Everything else in it stays, such as what
     /// a newer version added.
     fn update(&self, settings: &impl Serialize) -> Result<()> {
+        self.edit(|fields| {
+            // Through text, because a direct `Value` turns the `f32` 0.84 into 0.8399999737739563.
+            let settings = serde_json::to_vec(settings)?;
+            merge(fields, serde_json::from_slice(&settings)?);
+            Ok(())
+        })
+    }
+
+    pub(super) fn edit(
+        &self,
+        change: impl FnOnce(&mut Map<String, Value>) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(folder) = self.file.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let _guard = storage::lock_preferences(&self.file)?;
         let mut fields = self.stored().with_context(|| {
             format!(
                 "Could not save the settings. {} was left unchanged. Move it away and save again, \
@@ -215,20 +236,15 @@ impl Profile {
                 self.file.display()
             )
         })?;
-        // Through text, because a direct `Value` turns the `f32` 0.84 into 0.8399999737739563.
-        let settings = serde_json::to_vec(settings)?;
-        merge(&mut fields, serde_json::from_slice(&settings)?);
+        change(&mut fields)?;
         if self.portable_dir.is_some() {
-            // A portable profile stores neither an executable nor a path from the old machine.
+            // Game names are labels. Never inherit a program or recording path.
             fields.remove("recordings");
             fields.remove("presentmon");
         }
         let json = serde_json::to_vec_pretty(&fields)?;
         // The next start has to be able to read it.
         Preferences::parse(&json)?;
-        if let Some(folder) = self.file.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
         storage::replace_settings(&self.file, &json)?;
         self.loaded.set(true);
         self.inherited.take();
@@ -289,10 +305,16 @@ fn merge(old: &mut Map<String, Value>, new: Map<String, Value>) {
     }
 }
 
+pub(crate) fn visual_preferences(json: &[u8]) -> Result<(Appearance, f64, overlay::Layout)> {
+    let prefs = Preferences::parse(json)?;
+    Ok((prefs.appearance, prefs.target, prefs.layout))
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             appearance: Appearance::default(),
+            language: Default::default(),
             #[cfg(windows)]
             updates: super::updates::Mode::default(),
             recordings: home().join("Documents").join("RustCap").join("Recordings"),
@@ -310,6 +332,7 @@ impl Default for Preferences {
             target: 120.,
             timing: Timing::Present,
             layout: overlay::Layout::graphite(),
+            game_profiles: Vec::new(),
         }
     }
 }
@@ -321,18 +344,8 @@ impl Preferences {
             self.recordings.is_absolute(),
             "Recordings directory must be an absolute path"
         );
-        ensure!(
-            (1..=3600).contains(&self.duration_s) && self.delay_s <= 60,
-            "Capture duration or delay is out of range"
-        );
-        ensure!(
-            (250..=5000).contains(&self.sensor_ms),
-            "Invalid sensor interval"
-        );
-        ensure!(
-            self.target.is_finite() && (1.0..=1000.).contains(&self.target),
-            "Invalid FPS target"
-        );
+        validate_capture(self.duration_s, self.delay_s, self.sensor_ms, self.target)?;
+        GameProfile::validate_all(&self.game_profiles)?;
         if let Some(path) = &self.presentmon {
             ensure!(path.is_absolute(), "PresentMon requires an absolute path");
         }
@@ -345,6 +358,21 @@ impl Preferences {
             .context("Invalid preferences")?
             .validate()
     }
+}
+
+pub(super) fn validate_capture(
+    duration_s: u64,
+    delay_s: u64,
+    sensor_ms: u64,
+    target: f64,
+) -> Result<()> {
+    ensure!(
+        (1..=3600).contains(&duration_s) && delay_s <= 60,
+        "Capture duration or delay is out of range"
+    );
+    ensure!((250..=5000).contains(&sensor_ms), "Invalid sensor interval");
+    ensure!((1.0..=1000.).contains(&target), "Invalid FPS target");
+    Ok(())
 }
 
 pub(super) fn choice(ui: &mut Ui, title: &str, desc: &str, check: &mut bool) -> bool {
@@ -436,15 +464,16 @@ pub(super) fn path_row(ui: &mut Ui, label: &str, path: Option<&Path>, button: &s
 
 impl Desktop {
     pub(super) fn system_panel(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                section(ui, "This computer");
-                let label = if self.machine.is_some() { "Refresh details" } else { "Read system details" };
+                section(ui, lang.text("This computer"));
+                let label = if self.machine.is_some() { lang.text("Refresh details") } else { lang.text("Read system details") };
                 if ui.add_enabled(!self.jobs.busy() && !self.live.busy(), secondary(label)).clicked() {
                     self.jobs.push(super::records::Job::Machine);
                 }
-                if self.machine.is_some() && ui.small_button("Clear").clicked() {
+                if self.machine.is_some() && ui.small_button(lang.text("Clear")).clicked() {
                     self.machine = None;
                 }
             });
@@ -459,23 +488,23 @@ impl Desktop {
                     };
                     row("CPU", &m.cpu);
                     if let Some(logical) = m.logical_cpus {
-                        row("Logical CPUs", &logical.to_string());
+                        row(lang.text("Logical CPUs"), &logical.to_string());
                     }
                     for gpu in &m.gpus {
-                        row("Display adapter", gpu);
+                        row(lang.text("Display adapter"), gpu);
                     }
                     if let Some(bytes) = m.memory_bytes {
                         row("RAM", &format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64));
                     }
-                    row("Mainboard", m.board.as_deref().unwrap_or_default());
-                    row("OS", m.os.as_deref().unwrap_or_default());
+                    row(lang.text("Mainboard"), m.board.as_deref().unwrap_or_default());
+                    row(lang.text("OS"), m.os.as_deref().unwrap_or_default());
                 });
                 for note in &m.notes {
                     small(ui, note);
                 }
-                small(ui, "Use Library → Edit to add selected hardware labels to a copy.");
+                small(ui, lang.text("Use Library → Edit to add selected hardware labels to a copy."));
             } else {
-                small(ui, "Read a local hardware summary on demand. Recordings only include hardware labels you choose.");
+                small(ui, lang.text("Read a local hardware summary on demand. Recordings only include hardware labels you choose."));
             }
         });
     }
@@ -526,22 +555,42 @@ impl Desktop {
     }
 
     pub(super) fn settings_page(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                section(ui, "Appearance");
+            ui.horizontal_wrapped(|ui| {
+                section(ui, lang.text("Language"));
                 ui.add_space(10.);
-                for (mode, label) in [(Appearance::Light, "Light"), (Appearance::Dark, "Dark")] {
+                for choice in super::language::Language::ALL {
+                    if option(ui, choice.name(), choice == lang).clicked() && lang != choice {
+                        match self.profile.update(&BTreeMap::from([("language", choice)])) {
+                            Ok(()) => {
+                                self.prefs.language = choice;
+                                ui.ctx().request_repaint();
+                            }
+                            Err(error) => self.fail(error.context("Could not save the language.")),
+                        }
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                section(ui, lang.text("Appearance"));
+                ui.add_space(10.);
+                for (mode, label) in [
+                    (Appearance::Light, lang.text("Light")),
+                    (Appearance::Dark, lang.text("Dark")),
+                ] {
                     if option(ui, label, self.prefs.appearance == mode).clicked() {
                         self.choose_appearance(ui, mode);
                     }
                 }
                 ui.add_space(8.);
-                small(ui, "HUD colors are set separately in Overlay.");
+                small(ui, lang.text("HUD colors are set separately in Overlay."));
             });
         });
         #[cfg(windows)]
         self.update_settings(ui);
+        self.game_profile_settings(ui);
         if ui.available_width() >= 980. {
             ui.columns(2, |columns| {
                 self.storage_preferences(&mut columns[0]);
@@ -563,24 +612,25 @@ impl Desktop {
     }
 
     fn storage_preferences(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            section(ui, "Storage and capture");
+            section(ui, lang.text("Storage and capture"));
             ui.add_space(5.);
             if path_row(
                 ui,
-                "Recordings",
+                lang.text("Recordings"),
                 Some(&self.prefs.recordings),
-                "Choose folder",
+                lang.text("Choose folder"),
             ) {
                 self.choose_folder();
             }
             ui.separator();
             if path_row(
                 ui,
-                "PresentMon console  ·  optional",
+                lang.text("PresentMon console  ·  optional"),
                 self.prefs.presentmon.as_deref(),
-                "Choose file",
+                lang.text("Choose file"),
             ) {
                 self.choose_exe();
             }
@@ -588,7 +638,7 @@ impl Desktop {
                 && ui
                     .add_enabled(
                         !self.live.busy(),
-                        egui::Button::new("Forget executable").small(),
+                        egui::Button::new(lang.text("Forget executable")).small(),
                     )
                     .clicked()
             {
@@ -597,7 +647,7 @@ impl Desktop {
             }
             ui.separator();
             ui.horizontal_wrapped(|ui| {
-                ui.label("Frame budget");
+                ui.label(lang.text("Frame budget"));
                 ui.add(
                     egui::DragValue::new(&mut self.prefs.target)
                         .speed(0.5)
@@ -613,40 +663,41 @@ impl Desktop {
                 );
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label("Sensor interval");
+                ui.label(lang.text("Sensor interval"));
                 ui.add(
                     egui::DragValue::new(&mut self.prefs.sensor_ms)
                         .speed(25.)
                         .range(250..=5000)
                         .suffix(" ms"),
                 );
-                small(ui, "Used on the next sensor capture.");
+                small(ui, lang.text("Used on the next sensor capture."));
             });
         });
     }
 
     fn shortcut_preferences(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            section(ui, "Keyboard shortcuts");
+            section(ui, lang.text("Keyboard shortcuts"));
             let active = self.hotkeys.is_some();
             let busy = self.live.busy();
             small(ui, if active {
-                "Turn off Global hotkeys before editing the keys."
+                lang.text("Turn off Global hotkeys before editing the keys.")
             } else if busy {
-                "Finish the current session before editing the keys."
+                lang.text("Finish the current session before editing the keys.")
             } else {
-                "Save settings to remember these keys. Enable Global hotkeys each time you open RustCap."
+                lang.text("Save settings to remember these keys. Enable Global hotkeys each time you open RustCap.")
             });
             ui.add_enabled_ui(!active && !busy, |ui| {
                 let mut keys = self.prefs.shortcuts;
-                shortcut_row(ui, "Capture", &mut keys.capture);
-                shortcut_row(ui, "Overlay", &mut keys.overlay);
+                shortcut_row(ui, lang.text("Capture"), &mut keys.capture);
+                shortcut_row(ui, lang.text("Overlay"), &mut keys.overlay);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.small_button("Swap keys").clicked() {
+                    if ui.small_button(lang.text("Swap keys")).clicked() {
                         std::mem::swap(&mut keys.capture, &mut keys.overlay);
                     }
-                    if ui.small_button("Default keys").clicked() {
+                    if ui.small_button(lang.text("Default keys")).clicked() {
                         keys = platform::Shortcuts::default();
                     }
                 });
@@ -661,35 +712,37 @@ impl Desktop {
     }
 
     fn capture_preferences(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            section(ui, "Recording preferences");
-            small(ui, "Use Save settings to remember these choices.");
+            section(ui, lang.text("Recording preferences"));
+            small(ui, lang.text("Use Save settings to remember these choices."));
             ui.add_enabled_ui(!self.live.busy(), |ui| {
-                choice(ui, "Target the foreground window",
-                    "The capture shortcut selects the focused app on start. The Start button still uses the selected PID.",
+                choice(ui, lang.text("Target the foreground window"),
+                    lang.text("The capture shortcut selects the focused app on start. The Start button still uses the selected PID."),
                     &mut self.prefs.auto_target);
                 ui.separator();
-                choice(ui, "Capture sounds",
-                    "Play cues for the first frames, completed saves and recording errors.",
+                choice(ui, lang.text("Capture sounds"),
+                    lang.text("Play cues for the first frames, completed saves and recording errors."),
                     &mut self.prefs.capture_sounds);
                 ui.separator();
-                choice(ui, "Show overlay during recordings",
-                    "Keep the external overlay visible when enabled. Leave off for baseline measurements.",
+                choice(ui, lang.text("Show overlay during recordings"),
+                    lang.text("Keep the external overlay visible when enabled. Leave off for baseline measurements."),
                     &mut self.prefs.show_hud_recording);
                 ui.separator();
-                choice(ui, "Attach system details",
-                    "Add CPU, GPU, memory, driver and Windows details to recordings when available. Review before sharing.",
+                choice(ui, lang.text("Attach system details"),
+                    lang.text("Add CPU, GPU, memory, driver and Windows details to recordings when available. Review before sharing."),
                     &mut self.prefs.attach_system);
             });
         });
     }
 
     fn session_permissions(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            section(ui, "Session controls");
-            small(ui, "These switches reset when RustCap closes.");
+            section(ui, lang.text("Session controls"));
+            small(ui, lang.text("These switches reset when RustCap closes."));
             ui.add_space(2.);
             let mut enabled = self.hotkeys.is_some();
             let keys = self.prefs.shortcuts;
@@ -698,7 +751,7 @@ impl Desktop {
             } else {
                 format!("{} toggles capture. {} toggles the overlay.", keys.capture, keys.overlay)
             };
-            if choice(ui, "Global hotkeys", &shortcuts, &mut enabled) {
+            if choice(ui, lang.text("Global hotkeys"), &shortcuts, &mut enabled) {
                 if enabled {
                     let ctx = ui.ctx().clone();
                     #[cfg(windows)]
@@ -716,37 +769,37 @@ impl Desktop {
             }
             ui.separator();
             choice(
-                ui, "Recover unsaved edits",
-                "Try to save edited copies on unexpected exit. Files can include labels and comments.",
+                ui, lang.text("Recover unsaved edits"),
+                lang.text("Try to save edited copies on unexpected exit. Files can include labels and comments."),
                 &mut self.recover_edits,
             );
             ui.separator();
             ui.add_enabled_ui(!self.live.busy(), |ui| {
                 choice(
                     ui,
-                    "Read hardware sensors",
-                    "Sample CPU, memory and supported NVIDIA sensors during capture. No driver installation.",
+                    lang.text("Read hardware sensors"),
+                    lang.text("Sample CPU, memory and supported NVIDIA sensors during capture. No driver installation."),
                     &mut self.live.sensors,
                 );
                 ui.separator();
                 choice(
                     ui,
-                    "Read HWiNFO",
-                    "Use an existing shared sensor feed. Enable sharing in HWiNFO first.",
+                    lang.text("Read HWiNFO"),
+                    lang.text("Use an existing shared sensor feed. Enable sharing in HWiNFO first."),
                     &mut self.live.hwinfo,
                 );
                 ui.separator();
                 choice(
                     ui,
-                    "Logical CPU loads",
-                    "Read individual Windows processor counters for CPU tiles and heat maps.",
+                    lang.text("Logical CPU loads"),
+                    lang.text("Read individual Windows processor counters for CPU tiles and heat maps."),
                     &mut self.live.logical_cpu,
                 );
                 ui.separator();
                 choice(
                     ui,
-                    "OBS text output",
-                    "Create a local text file for an OBS text source during recording. No network service.",
+                    lang.text("OBS text output"),
+                    lang.text("Create a local text file for an OBS text source during recording. No network service."),
                     &mut self.live.obs_enabled,
                 );
             });
@@ -754,25 +807,29 @@ impl Desktop {
     }
 
     fn local_preferences(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            section(ui, "Local preferences");
+            section(ui, lang.text("Local preferences"));
             let path = self.profile.file.display().to_string();
             ui.add(egui::Label::new(RichText::new(&path).size(13.).color(colors(ui).muted)).truncate())
                 .on_hover_text(path);
-            small(ui, "Saves RustCap preferences separately from CapFrameX.");
+            small(ui, lang.text("Saves RustCap preferences separately from CapFrameX."));
             if self.profile.portable_dir.is_some() {
-                small(ui, "Portable mode keeps captures beside the program. Changes to folders and executables reset on exit.");
+                small(ui, lang.text("Portable mode keeps captures beside the program. Changes to folders and executables reset on exit."));
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.add(action(ui, "Save settings")).clicked() {
+                if ui.add(action(ui, lang.text("Save settings"))).clicked() {
                     match self.profile.save(&self.prefs) {
-                        Ok(()) => self.inform("Preferences saved"),
+                        Ok(()) => self.inform(lang.text("Preferences saved")),
                         Err(e) => self.fail(e),
                     }
                 }
-                if ui.add_enabled(!self.live.busy(), secondary("Restore defaults")).clicked() {
-                    self.prefs = self.profile.defaults();
+                if ui.add_enabled(!self.live.busy(), secondary(lang.text("Restore defaults"))).clicked() {
+                    let mut defaults = self.profile.defaults();
+                    defaults.game_profiles = std::mem::take(&mut self.prefs.game_profiles);
+                    self.prefs = defaults;
+                    self.game_profiles = Default::default();
                     self.hotkeys = None;
                     self.live.sensors = false;
                     self.live.hwinfo = false;
@@ -790,7 +847,7 @@ impl Desktop {
                     self.recover_edits = false;
                     self.machine = None;
                     self.library.clear();
-                    self.inform("Defaults restored for this session. Save settings to make them permanent.");
+                    self.inform(lang.text("Defaults restored for this session. Save settings to make them permanent."));
                 }
             });
         });
@@ -858,6 +915,43 @@ mod tests {
         std::fs::write(&profile.file, b"broken").unwrap();
         assert!(profile.save_updates(Mode::OnExit).is_err());
         assert_eq!(std::fs::read(&profile.file).unwrap(), b"broken");
+    }
+
+    #[test]
+    fn language_controls_change_navigation_and_save_only_the_language() {
+        use crate::desktop::language::Language;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = Desktop {
+            profile: standard(dir.path()),
+            ..Default::default()
+        };
+        std::fs::write(&app.profile.file, br#"{"duration_s":51,"extra":9}"#).unwrap();
+        app.prefs = app.profile.load().unwrap();
+        app.prefs.duration_s = 76;
+        app.select_page(Page::Settings);
+        pass(&ctx, &mut app, vec![]);
+        for lang in [
+            Language::German,
+            Language::French,
+            Language::Spanish,
+            Language::English,
+        ] {
+            click(&ctx, &mut app, lang.name(), &[lang.name()]);
+            let labels = pass(&ctx, &mut app, vec![]);
+            assert_eq!(app.prefs.language, lang);
+            assert_eq!(app.profile.load().unwrap().language, lang);
+            for key in ["Language", "Appearance", "Capture", "New capture"] {
+                assert!(
+                    labels.iter().any(|(text, _)| text == lang.text(key)),
+                    "{lang:?}: {key}"
+                );
+            }
+            assert_eq!(
+                content(&app.profile),
+                json!({"duration_s":51,"extra":9,"language":lang})
+            );
+        }
     }
 
     #[test]

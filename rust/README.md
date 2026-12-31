@@ -48,6 +48,10 @@ Where the clock, process and swap chain columns identify a late PresentMon row, 
 
 **Library → Browse…** opens a folder of existing records for this session. It leaves your save and export folders alone. **Up one level** stops at the selected root. **Back to save folder** returns to the usual location. Each scan reads one level with up to 512 subfolders and 10,000 recently modified files. Navigation is limited to 32 levels below the chosen root. Filter by filename, sort by date or name, and check up to 32 recordings to open in selection order. **Auto-refresh** scans the folder every five seconds only while the page is visible and idle. Scanning lists filenames without opening records. It starts disabled and resets when changing folders or quitting. **Pin** adds a run to Compare. For a record with several runs, the button names the run it will use. The active record uses the current selection and other records use their longest run by frame count. Choose **Compare pinned** after adding two or more.
 
+**Settings → Language** offers English, Deutsch, Français and Español. The choice applies immediately. Some advanced panels, diagnostics and dynamic messages remain in English.
+
+Use **Settings → Game profiles** to save capture options, the reference FPS, timing source and HUD layout under an executable name. Apply a profile manually before a run. Profiles cannot launch programs, select a new PID or enable live sensor permissions. Check the target again after a game restart.
+
 ## Updates and recovery
 
 Open **Settings → Updates**. **Check for updates** works on demand. The complete portable package supports automatic installation, even when its filename ends in `-x64-unsigned-preview.zip`. Here `unsigned` refers to the Windows executables. RustCap verifies a separate project signature on every update ZIP. This works without a paid Windows certificate.
@@ -122,6 +126,8 @@ Copy the arguments for use in a compatible launcher, or paste a trusted local ga
 
 Use only one limiter. For other games, try their own controls or a per-game [NVIDIA Max Frame Rate](https://www.nvidia.com/content/Control-Panel-Help/vLatest/en-us/mergedProjects/3D%20Settings/Manage_3D_Settings_%28reference%29.htm) setting. Open a recorded run and choose **Pacer → Check a recorded frame limit → Check this run**. Match the target to the launch value. Each block accumulates consecutive Present intervals until it spans at least one second. The checker counts blocks more than 1% above or below target and flags individual intervals more than 1% short. Gaps reset a block. Missing or leftover intervals reduce coverage. An average below the limit cannot prove a limiter is active.
 
+Additional presets cover Unreal Engine 5, CryEngine and ioquake3. Apex Legends, Arma Reforger and VRChat offer copy-only arguments for the game's own launcher. Check the resulting FPS in a recording. Engines and individual builds can ignore these settings.
+
 ### Simulate and test the timer
 
 Open **Pacer** and try **Steady**, **Variable** and **Stalls** at 60 and 144 FPS. Gray bars show work, white shows time spent waiting and amber marks work that finished late. The horizontal line marks one frame period. Hover a bar for the release interval and deadline miss. **Open comparison** creates a new, unsaved pair of synthetic runs. Existing comparison pins and original data are preserved.
@@ -150,6 +156,8 @@ To use a recording, choose **GPU busy**, **CPU busy** or **Present interval**. C
 The separate [developer kit](DEVELOPER_KIT.md) contains a C header and example, a software HUD texture for applications that composite it into their own frame, and an explicit Vulkan pacing layer. None of those components needs to be installed to run this desktop preview. Use only one limiter and follow the host application's rules.
 
 ## Sharing between PCs
+
+In **Share → Personal cloud**, look for your OneDrive folder or choose a local or synced directory. Check the location first. Creating the empty RustCap-Share folder and writing a copy are separate actions. Paste a record ID or its first eight or more hexadecimal characters to find a copy. A local file cannot confirm delivery to another PC.
 
 Choose **Share** and select a local folder. An existing sync tool can move those files between machines. RustCap does not sign in to that tool or control who has access. Use a private folder and review its sharing settings first. The folder choice is temporary. There are no background uploads or automatic imports.
 
@@ -195,6 +203,8 @@ Windows controls [ETW access](https://learn.microsoft.com/en-us/windows/win32/ap
 
 Enable **Capture → Benchmark series** before the first run. Pick 3–10 runs, a median statistic and a deviation threshold. Start each repetition with the same source, target, duration, settings and scene. Only the stream with the most recorded rows contributes to the group. Each original recording still contains all streams. Monitoring pauses the series.
 
+To time subsequent runs automatically, turn on **Repeat automatically**, choose a 1–300 second pause and start the first recording yourself. RustCap waits for the recording to save and pass the series checks. It does not reset a scene or move the player. Use a repeatable benchmark loop, or leave this off and start each run by hand. Changes to the target, capture options or quality checks can stop the sequence. Outlier replacements are manual.
+
 Excluded recordings stay open for inspection. The series rejects confirmed trace loss and significant missing time. The time allowance is the largest of 10%, half a second and two mean frame periods. Smaller gaps at the start or end can still be highlighted. A separate check applies to each of the following counts. Each check allows up to 1% of the relevant rows.
 
 - Unreadable PresentMon rows or native returns without a recorded start, counted across the recording. A single unreadable row or unmatched return is allowed even in a short recording because it can straddle the recording boundary.
@@ -206,6 +216,8 @@ The thresholds are screening choices. A recording within them still needs review
 **Replace outliers** uses the next manually started repetition in place of the largest deviation. The median updates and prior recordings remain available. **Combine when complete** opens an unsaved group. Reset clears only the series history. Check that you played the same scene each time.
 
 ### Overlay studio
+
+**Companion** opens a separate dashboard on a second display. Select a monitor in the menu during replay or monitoring. The main window can be minimized. Closing the companion leaves capture running. Disconnecting the selected monitor closes the dashboard.
 
 **Large view** turns the main RustCap window into a dashboard. Put it on a second monitor when an exclusive fullscreen game obscures the floating HUD. Choose **Capture** or **Overlay** during live monitoring, recording or replay. You can also enable global shortcuts and leave it waiting for the next capture. **Back** or **Esc** leaves Large view without ending the session. It uses the existing window and does not draw into the game.
 
@@ -260,15 +272,59 @@ Run `rustcap-cli --help` or `rustcap-cli help <command>` to see all options. The
 .\rustcap-cli.exe export .\aligned.json --run 1 --format sensors --output .\readings.csv
 ```
 
+If a renderer might need PresentMon, add `--try-native-first` to a capture with an explicitly trusted console. This starts a fresh console recording only after a clean absence of native events, so the initial probe is outside the result. Permission failures, lost events and cancellations do not trigger fallback. This mode cannot request PC latency.
+
+```powershell
+.\rustcap-cli.exe capture --try-native-first --presentmon C:\Tools\PresentMon.exe --pid 4242 --duration 60 --output auto.json
+```
+
 For an intentional live session choose exactly one of `capture --native` and `capture --presentmon <console.exe>`. Both require `--pid <number> --duration <seconds> --output <new.json>`. Native timing starts with the session. PresentMon timing starts with its first accepted frame. You can combine `--sensors`, `--logical-cpu` and `--hwinfo`. With any of them, `--sensor-ms` selects the sampling interval from 250 to 5,000 ms (default 500). Logical CPU counters have a 1,000 ms minimum. Only the console supports `--pc-latency`. Use Ctrl+C once to stop and finish. The second press discards the capture. Closing the console requests cancellation and cleanup, which can discard unsaved frames.
 
 Desktop and CLI recordings made with PresentMon include the console filename, SHA-256 digest and numeric PE version in the capture metadata when available. The full path stays local. The digest identifies the file inspected at launch and does not verify its publisher. Images beyond the 32 MiB inspection limit have no digest or version.
 
 PresentMon may take several seconds to deliver the first batch even when the target is already submitting frames. The desktop shows **Waiting for PresentMon** and the CLI announces the first usable frame. Before that point, stopping can leave nothing to save. The desktop progress bar, elapsed time, overlay and OBS output follow the span of received frames across swap chains. They can pause between batches. Startup time and time spent finishing the trace are outside that span. Use native DXGI for short tests when you only need Present timing.
 
-CLI analysis JSON can contain local metadata. Use summary exports when preparing a report. To serve only specific recordings to an MCP client, set the command to the absolute path of `rustcap-mcp.exe` and pass the chosen file paths as separate arguments. This is an optional, independent process. It opens no HTTP listener and provides no launch, capture, file lookup or write operation. Up to 64 explicitly named records may be loaded, with a combined file size limit of 512 MiB. Its five tools list sessions, analyze a run, sample frames, compare runs and summarize sensors. The client can pass measurements to its model, so select recordings accordingly.
+CLI analysis JSON can contain local metadata. Use summary exports when preparing a report.
+
+## Local MCP server
+
+Point an MCP client's command at the absolute path of `rustcap-mcp.exe`. Supply each selected CSV or JSON path as a separate argument. This example uses the synthetic recording from the repository.
+
+```json
+{
+  "mcpServers": {
+    "rustcap": {
+      "command": "C:/Tools/RustCap/rustcap-mcp.exe",
+      "args": ["C:/Projects/rustcap/fixtures/synthetic/recordings/SyntheticPresentMon.csv"]
+    }
+  }
+}
+```
+
+The server uses standard input and output and opens no network listener. Your client may send the results to a model. With file arguments alone it exposes 15 read-only tools. Start with `rustcap_list_sessions`. Session and run numbers start at 1. Synthetic examples cannot establish game performance.
+
+| Task | Tools with the `rustcap_` prefix |
+| --- | --- |
+| Inspect | `list_sessions`, `analyze_run`, `frame_samples`, `diagnostics`, `insights` |
+| Find slow frames | `stutters`, `freezes`, `low_fps_windows` |
+| Compare | `compare_runs`, `run_consistency`, `regressions` |
+| Inspect timing and sensors | `frame_delivery`, `latency_coverage`, `sensor_summary`, `sensor_timeline` |
+
+Additional access must be granted by whoever launches the server. A tool call cannot choose a file path, grant permissions or change the target process.
+
+| Startup arguments | Additional tools and limits |
+| --- | --- |
+| `--library <folder>` instead of file arguments | `refresh_library` appends new local JSON and CSV files. Scans the top level in batches of up to 64 candidates, newest first. Restart to reload edited files. |
+| `--allow-capture-pid 4242` | `start_capture` with `duration_s` from 1 to 300, `stop_capture`, `get_capture_status`. Requires that exact Windows process and existing ETW access. Poll for completion. Up to eight live sessions are retained in memory. |
+| `--allow-sensors` | `get_live_sensor_snapshot` samples system counters on request. |
+| `--profile <preferences.json>` | `get_settings`, `get_overlay` inspect visual fields of one existing file. |
+| `--profile <preferences.json> --allow-visual-edits` | Also enables `set_settings` for appearance and reference FPS, and `edit_overlay` for visual layout. Close the desktop before editing. Changes apply on next launch. |
+
+The file budget is 64 recordings and 512 MiB total. Live sessions are separate. Profile tools require the desktop feature. A changed profile must be reopened before another edit. RustCap keeps an empty lock file beside preferences to coordinate writers. To revoke access, stop the server and remove the relevant startup arguments before reconnecting.
 
 ## Measurement conventions
+
+**Analysis → Insights** compares frame timing with available sensor readings in one-second buckets. A correlation is a clue to check in a matched run. It cannot identify the cause of a stall. CSV import preserves input, click-to-photon, instrumented latency and simulation intervals separately from measured PC latency (`MsPCLatency`). A frame-generation multiplier alone never labels a frame as generated.
 
 - Timestamps are seconds. Intervals are milliseconds. Windows include both endpoints. Streams stay separate by process and swap chain. A supported table with intervals but no time column gets a reconstructed timeline and an import warning.
 - **Present** uses recorded present intervals. **Display** uses positive display intervals. **Application** can use deltas between the timestamps of application frames across intervening generated frames. When labels cannot separate them the present series is the fallback. Treat unknown labels as inconclusive.

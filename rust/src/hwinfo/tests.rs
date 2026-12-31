@@ -13,7 +13,9 @@ use std::{
 
 // The types of readings.
 const TEMPERATURE: u32 = 1;
+const VOLTAGE: u32 = 2;
 const FAN: u32 = 3;
+const CURRENT: u32 = 4;
 const POWER: u32 = 5;
 const CLOCK: u32 = 6;
 const USAGE: u32 = 7;
@@ -508,6 +510,187 @@ mod memory {
 
 mod readings {
     use super::*;
+
+    #[test]
+    fn rails_and_auxiliary_gpu_fields_keep_their_scope_and_units() {
+        let pc = Pc::new(
+            &[
+                "CPU [#0]: AMD Ryzen",
+                "dGPU [#1]: Intel Arc",
+                "iGPU [#0]: Radeon",
+            ],
+            &[
+                (VOLTAGE, 0, "CPU VDDCR_VDD Voltage (SVI3 TFN)", "mV", 1125.),
+                (CURRENT, 0, "CPU Core Current (SVI2 TFN)", "mA", 76500.),
+                (TEMPERATURE, 1, "GPU Memory Temperature", "°F", 158.),
+                (POWER, 1, "GPU Memory Power", "W", 18.),
+                (CLOCK, 1, "GPU Core Clock", "MHz", 2300.),
+                (USAGE, 1, "GPU Memory Usage", "%", 85.),
+                (USAGE, 1, "GPU Memory Controller Load", "%", 100.),
+                (USAGE, 1, "GPU Video Engine Load", "%", 97.),
+                (USAGE, 1, "GPU Bus Load", "%", 50.),
+                (OTHER, 1, "GPU Memory Total", "MiB", 12288.),
+                (VOLTAGE, 1, "GPU Core Voltage", "V", 0.875),
+                (OTHER, 2, "GPU D3D Memory Dynamic", "MB", 1280.),
+                (VOLTAGE, 2, "GPU Core Voltage", "mV", 750.),
+                (POWER, 2, "GPU Power Limit", "W", 100.),
+                (VOLTAGE, 1, "GPU Memory Voltage", "A", 99.),
+                (CURRENT, 1, "CPU Core Current (SVI2 TFN)", "A", 99.),
+            ],
+        );
+        let mut reader = reader(Selection::Hardware, &source(&pc));
+        let all = news(reader.sample_at(at(0), 0.));
+        assert_eq!(reader.diagnostics.unknown_units, 1);
+        assert_eq!(
+            values(&all),
+            [
+                ("CPU VDDCR_VDD (SVI3 TFN)", "V", Some(1.125)),
+                ("CPU Core (SVI2 TFN)", "A", Some(76.5)),
+                ("GPU Memory", "°C", Some(70.)),
+                ("GPU Memory", "W", Some(18.)),
+                ("GPU Core", "MHz", Some(2300.)),
+                ("GPU Memory", "%", Some(85.)),
+                ("GPU Memory Controller", "%", Some(100.)),
+                ("GPU Video Engine", "%", Some(97.)),
+                ("GPU Bus", "%", Some(50.)),
+                ("GPU Memory Total", "GB", Some(12.)),
+                ("GPU Core", "V", Some(0.875)),
+                ("GPU1 Dynamic Memory", "GB", Some(1.25)),
+                ("GPU1 Core", "V", Some(0.75)),
+            ]
+        );
+        assert_eq!(all[10].key, "/gpu-hwinfo/1/voltage/core");
+        assert_eq!(all[12].key, "/gpu-hwinfo/i0/voltage/core");
+        assert!(all.iter().all(|track| !crate::sensors::is_gpu_load(track)));
+        let run = Run {
+            sensors: all,
+            ..Default::default()
+        };
+        assert!(crate::sensors::gpu_power(&run).is_none());
+    }
+
+    fn cores() -> Pc {
+        Pc::new(
+            &["CPU [#0]: hybrid"],
+            &[
+                (TEMPERATURE, 0, "P-core 0", "°C", 69.),
+                (POWER, 0, "P-core 0 Power", "W", 13.),
+                (CLOCK, 0, "P-core 0 Clock (perf #1/8)", "MHz", 5100.),
+                (CLOCK, 0, "P-core 0 T1 Effective Clock", "MHz", 3750.),
+                (CLOCK, 0, "E-core 1 Clock", "MHz", 3000.),
+                (USAGE, 0, "P-core 0 T0 Usage", "%", 33.),
+                (VOLTAGE, 0, "P-core 0 VID", "mV", 1250.),
+                (USAGE, 0, "P-core 0 T1 Utility", "%", 50.),
+                (CLOCK, 0, "Core 0 Ratio", "MHz", 50.),
+                (CLOCK, 0, "Core 1024 Clock", "MHz", 50.),
+                (CLOCK, 0, "Core 1 T8 Effective Clock", "MHz", 50.),
+                (CLOCK, 0, "Core 1 Power", "MHz", 50.),
+            ],
+        )
+    }
+
+    #[test]
+    fn ryzen_core_annotations_are_not_part_of_the_record_and_limits_stay_out() {
+        let pc = Pc::new(
+            &["CPU [#1]: AMD"],
+            &[
+                (TEMPERATURE, 0, "Core0 (CCD1)", "°C", 64.),
+                (CLOCK, 0, "Core 0 Clock (perf #1/8)", "MHz", 5000.),
+                (CLOCK, 0, "Core 0 Effective Clock", "MHz", 4100.),
+                (CLOCK, 0, "Core 0Clock", "MHz", 9999.),
+                (TEMPERATURE, 0, "Core 0 (CCD1 limit)", "°C", 95.),
+                (TEMPERATURE, 0, "Core 1 Distance to TjMAX", "°C", 35.),
+                (USAGE, 0, "Core 0 T0 Usage", "%", 85.),
+            ],
+        );
+        let cpu = tracks(&pc, Selection::Cpu);
+        assert_eq!(
+            values(&cpu),
+            [
+                ("CPU1 Core #1", "°C", Some(64.)),
+                ("CPU1 Core #1 Clock", "MHz", Some(5000.)),
+                ("CPU1 Core #1 Effective Clock", "MHz", Some(4100.)),
+            ]
+        );
+        assert!(cpu.iter().all(|t| t.key.starts_with("/cpu-hwinfo/1/")));
+    }
+
+    #[test]
+    fn core_tracks_have_stable_keys_and_gaps_when_missing_or_invalid() {
+        let mut pc = cores();
+        let shared = source(&pc);
+        let mut reader = reader(Selection::Hardware, &shared);
+        let mut log = Log::new(false);
+        log.add(0., reader.sample_at(at(0), 0.), reader.diagnostics);
+        pc.readings.reverse();
+        pc.readings.retain(|row| row.2 != "P-core 0 VID");
+        for row in &mut pc.readings {
+            if row.0 == USAGE {
+                row.4 = 101.;
+            }
+            if row.0 == POWER {
+                row.4 = f64::NAN;
+            }
+        }
+        share(&shared, Ok(pc.later(2).bytes()));
+        log.add(2., reader.sample_at(at(2), 2.), reader.diagnostics);
+        let tracks = log.finish().tracks;
+        assert_eq!(tracks.len(), 7);
+        assert_eq!(
+            tracks[3].key,
+            "/cpu-hwinfo/0/clock/core-1-p-thread-2-effective-clock"
+        );
+        for (i, track) in tracks.iter().enumerate() {
+            assert_eq!(track.samples.len(), 2);
+            assert_eq!(track.samples[1].value.is_none(), matches!(i, 1 | 5 | 6));
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn live_core_readings_fill_design_groups_without_replacing_package_values() {
+        use crate::core_readings::{Key, Values};
+        let mut tracks = tracks(&cores(), Selection::Hardware);
+        for track in &mut tracks {
+            track.name.push_str(" (HWiNFO)");
+        }
+        let values = Values::from_tracks(&tracks);
+        for (key, expected) in [
+            ("role:cpu-temperatures|P/1", 69.),
+            ("role:cpu-core-power/1", 13.),
+            ("role:cpu-clocks|P/1", 5100.),
+            ("role:cpu-clocks|E/1", 3000.),
+            ("role:cpu-effective-clocks|P/2", 3750.),
+            ("role:cpu-loads/1", 33.),
+            ("role:cpu-core-vid/1", 1.25),
+        ] {
+            assert_eq!(
+                values.get(Key::parse(key).unwrap()),
+                Some(expected),
+                "{key}"
+            );
+        }
+        let hud = crate::overlay::Readout::recent(None, &tracks, 1., true);
+        assert_eq!(
+            (hud.cpu_c, hud.cpu_w, hud.cpu_pct, hud.cpu_mhz),
+            (None, None, None, None)
+        );
+        tracks.push(SensorTrack {
+            key: "/cpu-logical/0/load/0".into(),
+            name: "CPU Core #1 Thread #1".into(),
+            kind: "Load".into(),
+            unit: "%".into(),
+            samples: vec![Sample {
+                time_s: 0.,
+                value: Some(17.),
+            }],
+        });
+        let group = Values::from_tracks(&tracks);
+        assert_eq!(
+            group.get(Key::parse("role:cpu-loads/1").unwrap()),
+            Some(17.)
+        );
+    }
 
     #[test]
     fn a_core_processor_has_its_package_first() {

@@ -1,4 +1,4 @@
-//! Repeated benchmarks. Each run still requires an explicit start. This history
+//! Repeated benchmarks. Automatic runs require an explicit first start. This history
 //! owns only IDs and small summaries, never duplicate frame or sensor buffers.
 //! A cut-off or lossy recording stays open, but it is neither ranked nor combined.
 mod quality;
@@ -25,6 +25,21 @@ const OTHER_TARGET: &str =
     "Different target, duration or recording options. Reset to begin a new series.";
 /// How many of the recordings that do not count the panel lists, the latest ones.
 const LISTED_LEFT_OUT: usize = 3;
+const RUNS: std::ops::RangeInclusive<usize> = 3..=10;
+const PAUSE: std::ops::RangeInclusive<u64> = 1..=300;
+
+/// A fixed budget. Rejected runs and outlier replacements never extend it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Repetitions {
+    epoch: u64,
+    pub completed: usize,
+    pub total: usize,
+    pub pause: Duration,
+    rule: OutlierRule,
+    replace: bool,
+    allow_restart: bool,
+    auto_combine: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Setup {
@@ -74,14 +89,16 @@ impl Target {
 pub(super) struct Measure {
     epoch: u64,
     target: Target,
-    selection: Selection,
+    pub(super) selection: Selection,
+    automatic: bool,
     data: Arc<Session>,
 }
 
 pub(super) struct Measured {
     epoch: u64,
     target: Target,
-    selection: Selection,
+    pub(super) selection: Selection,
+    automatic: bool,
     streams: usize,
     /// The figures of a full repetition, or why the recording is none.
     outcome: Result<(Metrics, Quality), String>,
@@ -102,6 +119,7 @@ impl Measure {
             },
             target: self.target,
             selection: self.selection,
+            automatic: self.automatic,
             streams: self.data.runs.len(),
         }
     }
@@ -127,6 +145,8 @@ pub(super) struct Series {
     replace: bool,
     auto_combine: bool,
     allow_restart: bool,
+    automatic: bool,
+    pause_s: u64,
     target: Option<Target>,
     epoch: u64,
     rows: Vec<Row>,
@@ -143,6 +163,8 @@ impl Default for Series {
             replace: false,
             auto_combine: false,
             allow_restart: false,
+            automatic: false,
+            pause_s: 5,
             target: None,
             epoch: 0,
             rows: Vec::new(),
@@ -153,6 +175,24 @@ impl Default for Series {
 }
 
 impl Series {
+    pub(super) fn repetitions(&self) -> Option<Repetitions> {
+        (self.enabled
+            && self.automatic
+            && RUNS.contains(&self.count)
+            && PAUSE.contains(&self.pause_s)
+            && self.rows.len() < self.count)
+            .then_some(Repetitions {
+                epoch: self.epoch,
+                completed: self.rows.len(),
+                total: self.count,
+                pause: Duration::from_secs(self.pause_s),
+                rule: self.rule,
+                replace: self.replace,
+                allow_restart: self.allow_restart,
+                auto_combine: self.auto_combine,
+            })
+    }
+
     /// Only display completed runs of the current benchmark. The inactive
     /// editor previews the enabled series. Other targets do not inherit it.
     pub(super) fn history(&self, setup: Option<&Setup>) -> Vec<Metrics> {
@@ -223,6 +263,7 @@ impl Series {
             epoch: self.epoch,
             target,
             selection,
+            automatic: false,
             data,
         })
     }
@@ -245,6 +286,13 @@ impl Series {
             .is_some_and(|t| !t.compatible(&sample.target, self.allow_restart))
         {
             Err(OTHER_TARGET.to_owned())
+        } else if sample.automatic
+            && sample
+                .outcome
+                .as_ref()
+                .is_ok_and(|(_, quality)| quality.ended_early)
+        {
+            Err("The last run ended early.".to_owned())
         } else {
             sample.outcome
         };
@@ -306,16 +354,48 @@ impl Series {
 
 impl Desktop {
     pub(super) fn queue_series(&mut self, setup: Setup) {
-        if let Some(request) =
+        let automatic = self.live.review_repetition(self.current);
+        if let Some(mut request) =
             self.series
                 .measure(setup, self.current, self.selected().data.clone())
         {
+            request.automatic = automatic;
             self.jobs.push(Job::Measure(request));
             self.select_page(Page::Capture);
         }
     }
 
     pub(super) fn series_measured(&mut self, sample: Measured) {
+        // A late result from a cancelled sequence must never become a manual run.
+        if sample.automatic {
+            self.live.repetition_measured(sample);
+            return;
+        }
+        self.apply_measurement(sample);
+    }
+
+    pub(super) fn accept_repetition(&mut self, sample: Measured) -> anyhow::Result<()> {
+        let selection = sample.selection;
+        self.apply_measurement(sample);
+        if let Some(excluded) = self
+            .series
+            .left_out
+            .last()
+            .filter(|row| row.selection == selection)
+        {
+            anyhow::bail!("{}", excluded.reason);
+        }
+        anyhow::ensure!(
+            self.series
+                .rows
+                .last()
+                .is_some_and(|row| row.selection == selection),
+            "The last run did not pass the benchmark checks."
+        );
+        Ok(())
+    }
+
+    fn apply_measurement(&mut self, sample: Measured) {
         if self.find(sample.selection.record).is_none() {
             return;
         }
@@ -360,7 +440,7 @@ impl Desktop {
                 if choice(
                     ui,
                     "Benchmark series",
-                    "Group repeated captures of one target. Start each run yourself. Individual recordings are retained.",
+                    "Group repeated captures of one target. Each recording stays in the library.",
                     &mut s.enabled,
                 ) {
                     s.epoch = s.epoch.wrapping_add(1);
@@ -371,6 +451,23 @@ impl Desktop {
             }
             if monitoring {
                 small(ui, "Monitoring pauses the series. No run is added.");
+            }
+            if !monitoring && s.rows.len() < s.count {
+                ui.add_enabled_ui(!busy, |ui| {
+                    choice(
+                        ui,
+                        "Repeat automatically",
+                        "Start once to fill the remaining runs on the same process. Stop cancels further runs. Replace outliers manually.",
+                        &mut s.automatic,
+                    );
+                    if s.automatic {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Pause between runs");
+                            ui.add(egui::DragValue::new(&mut s.pause_s).range(PAUSE).suffix(" s"));
+                            small(ui, "The start delay applies only to the first run.");
+                        });
+                    }
+                });
             }
             let ready = s.ready();
             ui.horizontal_wrapped(|ui| {
@@ -392,7 +489,7 @@ impl Desktop {
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Runs");
-                        ui.add(egui::DragValue::new(&mut s.count).range(3..=10));
+                        ui.add(egui::DragValue::new(&mut s.count).range(RUNS));
                         ui.label("Mark deviations over");
                         ui.add(egui::DragValue::new(&mut s.rule.limit_pct).speed(0.1).range(0.1..=100.).suffix("%"));
                         ui.label("from median");

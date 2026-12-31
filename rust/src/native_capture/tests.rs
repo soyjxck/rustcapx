@@ -519,6 +519,61 @@ fn d3d9_preview_and_no_frame_diagnostics_use_the_actual_provider() {
 }
 
 #[test]
+fn only_a_clean_empty_native_trace_allows_a_console_retry() {
+    let empty = Script::new([]).play(job()).unwrap_err();
+    let silent = empty.downcast_ref::<NoNativeEvents>().unwrap();
+    assert_eq!(silent.covered_s, 2.0);
+    assert!(silent.reason.contains("--presentmon"));
+    assert!(silent.reason.contains("OpenGL or Vulkan"));
+
+    let mut early = Script::new([]);
+    early.stops = Some(at(500.));
+    let early = early.play(job()).unwrap_err();
+    assert_eq!(
+        early.downcast_ref::<NoNativeEvents>().unwrap().covered_s,
+        0.5
+    );
+
+    let mut exited = Script::new([]);
+    exited.exits = Some(at(20.));
+    let mut lost = Script::new([]);
+    lost.lost.events = 1;
+    let mut failed = Script::new([]);
+    failed.delivery_error = Some("delivery failed");
+    let mut ended = Script::new([]);
+    ended.ended_elsewhere = Some(at(20.));
+    for mut script in [
+        exited,
+        lost,
+        failed,
+        ended,
+        Script::new([notice(5.)]),
+        Script::new([begins(1, A, TEST, 5.)]),
+        Script::new(call(1, A, STILL_DRAWING, 5.)),
+        Script::new(d3d9_call(5., 4, OK)),
+        Script::new([returns(1, OK, 5.)]),
+    ] {
+        let error = script.play(job()).unwrap_err();
+        assert!(!error.is::<NoNativeEvents>(), "{error}");
+    }
+}
+
+#[test]
+fn the_final_etw_batch_can_still_supply_the_first_frame() {
+    let mut script = Script::new(call(1, A, OK, 40.));
+    script.stops = Some(at(500.));
+    let session = script.play(job()).unwrap();
+    assert_eq!(session.runs[0].frames.len(), 1);
+    assert_eq!(session.metadata["capture"]["end"], "stopped");
+
+    let (worker, recorder, _) = launch();
+    assert!(!worker.has_events());
+    deliver(&recorder, &[begins(1, A, TEST, 10.)]);
+    assert!(worker.preview().is_none());
+    assert!(worker.has_events());
+}
+
+#[test]
 fn a_covered_window_still_has_frames_and_none_of_them_is_called_dropped() {
     let events = (0..100).flat_map(|n| {
         let result = if n < 60 { OK } else { OCCLUDED };

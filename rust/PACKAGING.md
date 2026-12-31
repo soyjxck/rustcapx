@@ -281,7 +281,7 @@ The trust checks use the network for revocation checks and sign nothing.
 |---|---|
 | `rustcap.exe` | Desktop app |
 | `rustcap-cli.exe` | Command line |
-| `rustcap-mcp.exe` | Read-only MCP server over standard input and output |
+| `rustcap-mcp.exe` | Local MCP server over standard input and output. File arguments grant read-only analysis. Additional permissions require startup flags. |
 | `README.md` | A copy of `rust/README.md` |
 | `PACKAGING.md` | Build and distribution notes |
 | `DEVELOPER_KIT.md` | Overview of the optional host SDK and Vulkan layer supplied separately |

@@ -4,6 +4,7 @@ use crate::model::{Frame, Sample};
 use std::fmt::Display;
 
 mod late_rows;
+mod timing;
 
 /// Synthetic recordings made by rust/tools/generate_recordings.py.
 const FOLDER: &str = concat!(
@@ -573,6 +574,8 @@ fn former_cell(column: &str, at_ms: f64, has_cpu_start: bool) -> String {
         "gpubusy" | "msgpubusy" | "msgpuactive" => "9.25",
         "animationerror" | "msanimationerror" => "-0.125",
         "mspclatency" => "41.5",
+        "msbetweenappstart" | "msbetweensimulationstart" => "16.5",
+        "msinstrumentedlatency" => "NA",
         "cpustartqpctime" | "cpustartqpctimeinms" => return at_ms.to_string(),
         "qpctime" => return (at_ms * 1e4).to_string(),
         "timeinseconds" if !has_cpu_start => return (at_ms / 1e3).to_string(),

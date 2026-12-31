@@ -126,6 +126,31 @@ pub struct NativeCapture {
     worker: Worker,
 }
 
+/// A trace that drained normally without any native Present events. The CLI
+/// can distinguish this case from ETW errors and rejected calls without
+/// parsing diagnostic text. A user stop must still inhibit any retry.
+#[derive(Debug)]
+pub(crate) struct NoNativeEvents {
+    pub(crate) covered_s: f64,
+    pub(crate) reason: String,
+}
+
+impl fmt::Display for NoNativeEvents {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for NoNativeEvents {}
+
+/// Hold the original process ID across the gap between two independent
+/// traces, including while opening the user-selected console executable.
+#[cfg(windows)]
+pub(crate) fn pin_target(pid: u32) -> Result<impl Fn() -> bool> {
+    let target = etw::Target::open(pid)?;
+    Ok(move || !target.exited())
+}
+
 impl NativeCapture {
     /// Starts to record a process. The recording begins right before this function returns.
     ///
@@ -175,6 +200,10 @@ impl NativeCapture {
     /// frames.
     pub fn preview(&self) -> Option<Run> {
         self.worker.preview()
+    }
+
+    pub(crate) fn has_events(&self) -> bool {
+        self.worker.has_events()
     }
 
     #[cfg(feature = "desktop")]

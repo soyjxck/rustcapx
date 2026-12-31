@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// How long the monitors found last pass for the connected ones.
-pub(super) const INTERVAL: Duration = Duration::from_secs(1);
+pub(crate) const INTERVAL: Duration = Duration::from_secs(1);
 /// The top left corner of the main monitor.
 pub(super) const MAIN_CORNER: [i32; 2] = [0, 0];
 
@@ -29,7 +29,7 @@ const LONGEST_NAME: usize = 64;
 
 /// The part of the desktop that one monitor shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Stage {
+pub(crate) struct Stage {
     /// Its top left corner.
     pub corner: [i32; 2],
     pub size: [i32; 2],
@@ -46,7 +46,7 @@ impl Stage {
 /// The monitor a user chose, as the settings keep it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub(super) struct Choice {
+pub(crate) struct Choice {
     /// Its device path, which names the model and the connector.
     id: String,
     /// What it is called while it is not connected.
@@ -79,7 +79,7 @@ impl Choice {
 
 /// A connected monitor.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Monitor {
+pub(crate) struct Monitor {
     /// What a [`Choice`] knows it by: its device path or, if Windows does not tell that, `device`.
     id: String,
     pub name: String,
@@ -145,7 +145,7 @@ fn model(id: &str) -> Option<&str> {
 
 /// The connected monitors, as they were found last.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Monitors {
+pub(crate) struct Monitors {
     list: Arc<[Monitor]>,
     /// When that was, in the time of egui. `None` if nobody has looked for them yet.
     time: Option<f64>,
@@ -519,7 +519,7 @@ mod native {
 
 /// Monitors for tests, which never ask Windows for those of the PC they run on.
 #[cfg(test)]
-pub(super) mod simulated {
+pub(crate) mod simulated {
     use super::{Context, MAIN_CORNER, Monitor, Stage, key};
 
     /// A monitor of a model with this name. The one in the corner of the desktop is the main one.

@@ -1,23 +1,30 @@
 //! One-shot exchange. Folder paths, previews and disclosure choices are session-only.
+mod folder;
+mod inbox;
+
 use super::{
     Desktop, Page,
     records::{Completed, Job, OpenMode, Selection},
-    settings::path_row,
     theme::*,
 };
 use crate::{
     model::Session,
-    platform,
     sharing::{self, Content, Item, Listing, Preview},
     sync_folder::{Applied, MAX_NOTE_CHARS},
 };
 use anyhow::Result;
-use egui::{Label, RichText, Ui};
+use egui::Ui;
+use folder::Status;
 use std::{path::PathBuf, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct State {
     folder: Option<PathBuf>,
+    status: Status,
+    last_copy: Option<Item>,
+    query: String,
+    #[cfg(not(windows))]
+    manual_path: String,
     generation: u64,
     full: bool,
     approved: bool,
@@ -43,11 +50,36 @@ impl State {
         }
     }
 
+    fn forget(&mut self) {
+        *self = Self {
+            generation: self.generation.wrapping_add(1),
+            ..Self::default()
+        };
+    }
+
     fn select_folder(&mut self, path: PathBuf) {
-        self.reset_preview();
+        self.forget();
+        self.folder = Some(path);
+    }
+
+    fn invalidate_listing(&mut self) -> Option<PathBuf> {
+        let path = self.folder.clone()?;
+        self.update(self.full);
+        self.status = Status::Unchecked;
         self.inbox = None;
         self.inspected = None;
-        self.folder = Some(path);
+        Some(path)
+    }
+
+    fn begin_check(&mut self) -> Option<Request> {
+        self.invalidate_listing().map(Request::List)
+    }
+
+    fn begin_create(&mut self) -> Option<Request> {
+        if !matches!(self.status, Status::Checked { exists: false, .. }) {
+            return None;
+        }
+        self.invalidate_listing().map(Request::Create)
     }
 
     fn ready(&self) -> bool {
@@ -75,6 +107,7 @@ pub(super) enum Request {
     Preview(Snapshot, Content),
     Send(Snapshot, Item),
     List(PathBuf),
+    Create(PathBuf),
     Inspect(PathBuf, String),
     Open(PathBuf, String),
     Import(PathBuf, String, PathBuf),
@@ -82,8 +115,8 @@ pub(super) enum Request {
 
 pub(super) enum Response {
     Preview(u64, Selection, Preview),
-    Sent(PathBuf, bool),
-    Listed(PathBuf, Listing),
+    Sent(PathBuf, Item, bool),
+    Listed(PathBuf, Result<(Listing, bool)>),
     Inspected(PathBuf, String, Vec<String>),
     Opened(String, Session),
     Imported(Applied, Session),
@@ -94,7 +127,8 @@ impl Request {
         match self {
             Self::Preview(..) => "Preparing a sharing preview",
             Self::Send(..) => "Writing a shared copy",
-            Self::List(..) => "Listing shared copies",
+            Self::List(..) => "Checking the local RustCap folder",
+            Self::Create(..) => "Creating the RustCap folder",
             Self::Inspect(..) => "Verifying a shared summary",
             Self::Open(..) => "Verifying a shared copy",
             Self::Import(..) => "Saving an original shared copy",
@@ -116,10 +150,14 @@ impl Request {
                     &s.note,
                     s.approved,
                 )?;
-                Response::Sent(s.folder, created)
+                Response::Sent(s.folder, expected, created)
             }
             Self::List(folder) => {
-                let list = sharing::list(&folder)?;
+                let list = folder::check(&folder);
+                Response::Listed(folder, list)
+            }
+            Self::Create(folder) => {
+                let list = folder::create(&folder);
                 Response::Listed(folder, list)
             }
             Self::Inspect(folder, id) => {
@@ -150,20 +188,35 @@ impl Desktop {
                     self.exchange.approved = false;
                 }
             }
-            Response::Sent(folder, wrote) => {
+            Response::Sent(folder, item, wrote) => {
                 if self.exchange.folder.as_ref() == Some(&folder) {
                     self.exchange.inbox = None;
+                    self.exchange.inspected = None;
+                    self.exchange.status = Status::Written;
+                    self.exchange.last_copy = Some(item);
                 }
                 self.inform(if wrote {
-                    "Wrote a new copy to the sharing folder."
+                    "Saved locally. Check your sync app for delivery."
                 } else {
-                    "An identical copy already exists."
+                    "An identical copy already exists locally."
                 });
             }
-            Response::Listed(folder, list) => {
+            Response::Listed(folder, result) => {
                 if self.exchange.folder.as_ref() == Some(&folder) {
-                    self.exchange.inbox = Some(list);
                     self.exchange.inspected = None;
+                    match result {
+                        Ok((list, exists)) => {
+                            self.exchange.status = Status::Checked {
+                                exists,
+                                at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                            };
+                            self.exchange.inbox = Some(list);
+                        }
+                        Err(error) => {
+                            self.exchange.inbox = None;
+                            self.exchange.status = Status::Unavailable(format!("{error:#}"));
+                        }
+                    }
                 }
             }
             Response::Inspected(folder, id, lines) => {
@@ -217,141 +270,121 @@ impl Desktop {
     }
 
     pub(super) fn exchange_page(&mut self, ui: &mut Ui) {
+        panel(ui).show(ui, |ui| self.exchange_folder(ui));
+        panel(ui).show(ui, |ui| self.exchange_outbox(ui));
+        panel(ui).show(ui, |ui| self.exchange_inbox(ui));
+    }
+
+    fn exchange_outbox(&mut self, ui: &mut Ui) {
         let pal = colors(ui);
-        panel(ui).show(ui,|ui|{
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui|{
-                section(ui,"Exchange folder");
-                badge(ui,"Manual",pal.neutral);
-            });
-            small(ui,"Choose a local folder. If another app syncs it, anyone with access may receive what you write. RustCap never watches it or signs you in.");
-            if self.live.busy() {small(ui,"Sharing pauses while a recording, countdown or replay is active.");}
-            if ui.add_enabled_ui(self.can_exchange(),|ui|path_row(ui,"This session only",self.exchange.folder.as_deref(),"Choose…")).inner{
-                match self.picker(platform::select_folder){
-                    Ok(Some(path))=>self.exchange.select_folder(path),
-                    Ok(None)=>{},
-                    Err(e)=>self.fail(e),
-                }
+        ui.set_width(ui.available_width());
+        section(ui, "Send one run");
+        self.run_select(ui);
+        ui.horizontal_wrapped(|ui| {
+            if option(ui, "Summary", !self.exchange.full).clicked() && self.exchange.full {
+                self.exchange.reset_preview();
+            }
+            if option(ui, "Full archive", self.exchange.full).clicked() && !self.exchange.full {
+                self.exchange.update(true);
             }
         });
-        panel(ui).show(ui,|ui|{
-            ui.set_width(ui.available_width());
-            section(ui,"Send one run");
-            self.run_select(ui);
-            ui.horizontal_wrapped(|ui|{
-                if option(ui,"Summary",!self.exchange.full).clicked() && self.exchange.full {
-                    self.exchange.reset_preview();
-                }
-                if option(ui,"Full archive",self.exchange.full).clicked() && !self.exchange.full{
-                    self.exchange.update(true);
-                }
+        let kind = if self.exchange.full {
+            ui.colored_label(pal.gold, sharing::PRIVACY);
+            Content::Archive
+        } else {
+            small(
+                ui,
+                "Rounded measurements and your optional public note. Game and hardware names are omitted. Summaries cannot be reopened as recordings.",
+            );
+            if ui
+                .add(
+                    field(&mut self.exchange.note)
+                        .hint_text("Public note · up to 80 characters · avoid private details")
+                        .desired_width(ui.available_width())
+                        .char_limit(MAX_NOTE_CHARS),
+                )
+                .changed()
+            {
+                self.exchange.update(false);
+            }
+            Content::Summary
+        };
+        let folder = self
+            .exchange
+            .folder
+            .clone()
+            .filter(|_| self.exchange.status.usable());
+        let idle = self.can_exchange();
+        if ui
+            .add_enabled(idle && folder.is_some(), secondary("Preview copy"))
+            .on_disabled_hover_text(
+                "Check a folder first and wait for recording or file operations to finish.",
+            )
+            .clicked()
+            && let Some(path) = folder.clone()
+        {
+            self.exchange.update(self.exchange.full);
+            self.jobs
+                .push(Job::Exchange(Request::Preview(self.snapshot(path), kind)));
+        }
+        if let Some(preview) = &self.exchange.preview {
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                badge(
+                    ui,
+                    preview.item.kind.label(),
+                    if self.exchange.full {
+                        pal.gold
+                    } else {
+                        pal.trace
+                    },
+                );
+                small(ui, format!("{} bytes", preview.item.bytes));
+                inbox::copy_id(ui, &preview.item.id);
             });
-            let kind=if self.exchange.full{
-                ui.colored_label(pal.gold,sharing::PRIVACY);
-                Content::Archive
+            if let Some(root) = &folder {
+                small(
+                    ui,
+                    format!(
+                        "Destination · {}",
+                        crate::sync_folder::SyncFolder::destination(root).display()
+                    ),
+                );
+            }
+            small(ui, &preview.description);
+            if let Some(problem) = preview.item.state.problem() {
+                ui.colored_label(
+                    pal.gold,
+                    "Online-only copy found. Contents have not been compared.",
+                );
+                small(ui, problem);
+            } else if preview.present {
+                badge(ui, "Identical copy already present", pal.trace);
             } else {
-                small(ui,"Rounded measurements and your optional public note. Game and hardware names are omitted. Summaries cannot be reopened as recordings.");
-                if ui.add(field(&mut self.exchange.note)
-                    .hint_text("Public note · up to 80 characters · avoid private details")
-                    .desired_width(ui.available_width()).char_limit(MAX_NOTE_CHARS)).changed(){
-                    self.exchange.update(false);
+                if self.exchange.full {
+                    ui.checkbox(
+                        &mut self.exchange.approved,
+                        "I want to share the full run, including identifying data.",
+                    );
                 }
-                Content::Summary
-            };
-            let folder=self.exchange.folder.clone();
-            let idle=self.can_exchange();
-            if ui.add_enabled(idle && folder.is_some(),secondary("Preview copy")).clicked()
-                && let Some(path)=folder.clone() {
-                self.exchange.update(self.exchange.full);
-                self.jobs.push(Job::Exchange(Request::Preview(self.snapshot(path),kind)));
-            }
-            if let Some(preview)=&self.exchange.preview {
-                ui.separator();
-                ui.horizontal_wrapped(|ui|{
-                    badge(ui,preview.item.kind.label(),if self.exchange.full{pal.gold}else{pal.trace});
-                    small(ui,format!("{} bytes",preview.item.bytes));
-                    ui.add(Label::new(RichText::new(&preview.item.id).monospace().color(pal.muted)).truncate())
-                        .on_hover_text(&preview.item.id);
-                });
-                small(ui,&preview.description);
-                if let Some(problem)=preview.item.state.problem(){
-                    ui.colored_label(pal.gold,"Online-only copy found. Contents have not been compared.");
-                    small(ui,problem);
-                } else if preview.present{
-                    badge(ui,"Identical copy already present",pal.trace);
-                }else{
-                    if self.exchange.full{
-                        ui.checkbox(&mut self.exchange.approved,"I want to share the full run, including identifying data.");
-                    }
-                    if ui.add_enabled(idle && self.exchange.ready(),action(ui, "Write shared copy")).clicked()
-                        && let Some(path)=folder {
-                        let request=Request::Send(self.snapshot(path),preview.item.clone());
-                        self.exchange.reset_preview();
-                        self.jobs.push(Job::Exchange(request));
-                    }
+                small(
+                    ui,
+                    "Your sync app may send this file immediately and keep copies, including the file date.",
+                );
+                if ui
+                    .add_enabled(
+                        idle && folder.is_some() && self.exchange.ready(),
+                        action(ui, "Write shared copy"),
+                    )
+                    .clicked()
+                    && let Some(path) = folder
+                {
+                    let request = Request::Send(self.snapshot(path), preview.item.clone());
+                    self.exchange.reset_preview();
+                    self.jobs.push(Job::Exchange(request));
                 }
             }
-        });
-        panel(ui).show(ui,|ui|{
-            ui.set_width(ui.available_width());
-            let idle=self.can_exchange();
-            ui.horizontal_wrapped(|ui|{
-                section(ui,"Receive from folder");
-                if ui.add_enabled(self.exchange.folder.is_some() && idle,secondary("List copies")).clicked()
-                    && let Some(path)=self.exchange.folder.clone() {
-                    self.exchange.inbox=None;
-                    self.jobs.push(Job::Exchange(Request::List(path)));
-                }
-            });
-            small(ui,"Only open archives from a trusted source. The checksum checks the content, but does not identify the sender.");
-            let (Some(listing),Some(folder))=(&self.exchange.inbox,&self.exchange.folder) else{return};
-            let entries=&listing.items;
-            small(ui,format!("{}   ·   {} items skipped",listing.path.display(),listing.ignored));
-            if entries.iter().any(|item| item.kind==Content::Archive){
-                small(ui,format!("Save original opens a byte-for-byte copy in {}. Open only keeps known fields in memory. Saving it later can omit newer fields.",self.prefs.recordings.display()));
-            }
-            for state in [crate::sync_folder::State::OnlineOnly,crate::sync_folder::State::WrongSize]{
-                if entries.iter().any(|item|item.state==state) && let Some(reason)=state.problem(){
-                    ui.colored_label(pal.gold,reason);
-                }
-            }
-            if entries.is_empty(){small(ui,"No shared copies found.");}
-            egui::ScrollArea::vertical().id_salt("inbound").max_height(240.).show_rows(ui,32.,entries.len(),|ui,rows|{
-                for item in &entries[rows]{
-                    ui.push_id((&item.id,item.kind.label()),|ui|{
-                        ui.horizontal(|ui|{
-                            if let Some(problem) = item.state.problem() {
-                                ui.colored_label(pal.gold,if item.state==crate::sync_folder::State::OnlineOnly {"Online only"}else{"Wrong size"}).on_hover_text(problem);
-                            }else if item.kind==Content::Archive{
-                                if ui.add_enabled(idle,secondary("Open only")).clicked(){
-                                    self.jobs.push(Job::Exchange(Request::Open(folder.clone(),item.id.clone())));
-                                }
-                                if ui.add_enabled(idle,secondary("Save original")).clicked(){
-                                    self.jobs.push(Job::Exchange(Request::Import(folder.clone(),item.id.clone(),self.prefs.recordings.clone())));
-                                }
-                            }else if ui.add_enabled(idle,secondary("Read summary")).clicked(){
-                                self.exchange.inspected = None;
-                                self.jobs.push(Job::Exchange(Request::Inspect(folder.clone(),item.id.clone())));
-                            }
-                            small(ui,item.modified.as_deref().unwrap_or("Unknown date"));
-                            small(ui,format!("{} bytes",item.bytes));
-                            if ui.add(Label::new(RichText::new(&item.id).monospace()).truncate().sense(egui::Sense::click()))
-                                .on_hover_text("Click to copy the full ID").clicked() {
-                                ui.ctx().copy_text(item.id.clone());
-                            }
-                        });
-                    });
-                }
-            });
-            if let Some((id,lines))=&self.exchange.inspected {
-                ui.separator();
-                section(ui,"Verified summary");
-                ui.add(Label::new(RichText::new(id).monospace().color(pal.muted)).truncate()).on_hover_text(id);
-                for line in lines {
-                    small(ui,line);
-                }
-            }
-        });
+        }
     }
 }
 

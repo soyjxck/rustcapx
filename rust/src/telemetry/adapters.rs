@@ -6,9 +6,9 @@
 //! - **The load** comes from `\GPU Engine(*)\Utilization Percentage`, the part of the time for
 //!   which one engine of a GPU worked for one process. The processes of an engine are added up,
 //!   because they take turns on it. Engines never are: they work at the same time, some of them on
-//!   the same cores, so their sum means nothing. The track is the busiest engine for 3D, to which
-//!   games send their frames. The Task Manager shows the busiest engine of all, so it reads more
-//!   while one that computes, copies or handles video is busier.
+//!   the same cores, so their sum means nothing. Each track is the busiest engine of its class.
+//!   Only 3D counts as graphics load. Compute, copy and video come from the same counter array
+//!   and can be busy independently. Unknown classes are ignored.
 //! - **The memory** is `\GPU Adapter Memory(*)\Dedicated Usage`, what is in use of the memory that
 //!   only the GPU has. That is the one on a card. A GPU inside the processor has what the firmware
 //!   sets aside for it, which can be nothing. The RAM that such a GPU shares with the processor is
@@ -28,7 +28,7 @@
 //!   cards are parts of one adapter, and each part has tracks of its own.
 //! - Not every adapter is a GPU: the software renderer of Windows has engines for 3D that do
 //!   nothing, and a neural processor (NPU) has none for 3D. So an adapter gets its tracks as soon
-//!   as it has such an engine and either that works or dedicated memory is in use. A program that
+//!   as it has a 3D engine and either any engine works or dedicated memory is in use. A program that
 //!   does render in software makes its renderer look like one more GPU.
 
 use super::{Cause, GB, Log, Source, gpu_name, is_in_time, track};
@@ -38,6 +38,16 @@ use std::collections::BTreeMap;
 /// More GPUs than any PC has. One whose driver starts again during the recording gets another LUID
 /// and counts as another GPU, because nobody can tell that it is the same.
 const MAX_GPUS: usize = 32;
+
+/// PDH engine suffix and display name. The index is also the stable /load/ index.
+const ENGINE_CLASSES: [(&str, &str); 6] = [
+    ("3D", "3D"),
+    ("Compute", "Compute"),
+    ("Copy", "Copy"),
+    ("VideoDecode", "Video Decode"),
+    ("VideoEncode", "Video Encode"),
+    ("VideoProcessing", "Video Processing"),
+];
 
 /// The two counters. A read covers all processes and GPUs at once, and only the name of a value
 /// tells what it is about.
@@ -71,6 +81,7 @@ struct Adapter {
 struct Engine {
     adapter: Adapter,
     number: u32,
+    class: usize,
 }
 
 /// What an engine does for one process.
@@ -99,14 +110,36 @@ impl Adapter {
 
 impl Work {
     /// Reads the name of an engine value, such as
-    /// `pid_4242_luid_0x00000000_0x0000D1A3_phys_0_eng_0_engtype_3D`. None for all other engines.
+    /// `pid_4242_luid_0x00000000_0x0000D1A3_phys_0_eng_0_engtype_3D`.
     fn from_name(name: &str) -> Option<Self> {
         let (process, rest) = take_number(name, "pid_", 10)?;
         let (adapter, rest) = Adapter::take(rest.strip_prefix('_')?)?;
         let (number, kind) = take_number(rest, "_eng_", 10)?;
-        let engine = Engine { adapter, number };
-        let is_3d = kind.eq_ignore_ascii_case("_engtype_3D");
-        is_3d.then_some(Self { engine, process })
+        let (prefix, kind) = kind.split_at_checked("_engtype_".len())?;
+        if !prefix.eq_ignore_ascii_case("_engtype_") {
+            return None;
+        }
+        // Some drivers use Compute_0, Compute_1, etc. The engine number
+        // still distinguishes them when processes on one engine are added.
+        let kind = match kind.split_once('_') {
+            Some((base, index))
+                if base.eq_ignore_ascii_case("Compute")
+                    && !index.is_empty()
+                    && index.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                base
+            }
+            _ => kind,
+        };
+        let class = ENGINE_CLASSES
+            .iter()
+            .position(|(label, _)| kind.eq_ignore_ascii_case(label))?;
+        let engine = Engine {
+            adapter,
+            number,
+            class,
+        };
+        Some(Self { engine, process })
     }
 }
 
@@ -130,7 +163,7 @@ pub(super) struct Adapters<C: Counters> {
     cards: Vec<Card>,
 }
 
-/// How long the 3D engines had worked for every process by the time of a read.
+/// How long the engines had worked for every process by the time of a read.
 struct Answer<B> {
     time_s: f64,
     busy: BTreeMap<Work, B>,
@@ -149,7 +182,7 @@ struct Card {
 struct Reading {
     /// Whether it has an engine for 3D that a process can use.
     has_3d: bool,
-    load: Option<f64>,
+    loads: [Option<f64>; ENGINE_CLASSES.len()],
     memory_gb: Option<f64>,
 }
 
@@ -184,13 +217,15 @@ impl<C: Counters> Adapters<C> {
         let time_s = log.now();
         let now = Answer { time_s, busy };
         for work in now.busy.keys() {
-            readings.entry(work.engine.adapter).or_default().has_3d = true;
+            if work.engine.class == 0 {
+                readings.entry(work.engine.adapter).or_default().has_3d = true;
+            }
         }
         for (engine, percent) in self.loads(log, &now) {
             let reading = readings.entry(engine.adapter).or_default();
-            // The busiest engine stands for its GPU.
-            if reading.load < Some(percent) {
-                reading.load = Some(percent);
+            let load = &mut reading.loads[engine.class];
+            if *load < Some(percent) {
+                *load = Some(percent);
             }
         }
         // Nobody knows when a slow answer was true, so no load can begin with it.
@@ -228,7 +263,7 @@ impl<C: Counters> Adapters<C> {
     /// Reads the memory and fills it in.
     fn read_memory(&mut self, readings: &mut BTreeMap<Adapter, Reading>) {
         self.counters.memory(|name, bytes| {
-            let adapter = Adapter::from_name(name).filter(|_| bytes >= 0.0);
+            let adapter = Adapter::from_name(name).filter(|_| bytes.is_finite() && bytes >= 0.0);
             if let Some(adapter) = adapter {
                 readings.entry(adapter).or_default().memory_gb = Some(bytes / GB);
             }
@@ -265,7 +300,8 @@ impl<C: Counters> Source for Adapters<C> {
         for (&adapter, reading) in &readings {
             // Without an answer about the engines, the memory in use has to be enough.
             let can_be_gpu = reading.has_3d || !knows_engines;
-            let is_in_use = reading.load > Some(0.0) || reading.memory_gb > Some(0.0);
+            let is_in_use = reading.loads.iter().flatten().any(|&load| load > 0.0)
+                || reading.memory_gb > Some(0.0);
             if can_be_gpu && is_in_use {
                 self.add(log, adapter);
             }
@@ -276,9 +312,14 @@ impl<C: Counters> Source for Adapters<C> {
             card.has_memory |= reading.memory_gb > Some(0.0);
             let memory_gb = reading.memory_gb.filter(|_| card.has_memory);
             // The memory is about this moment, the load about the time since the last answer.
-            log.write(card.tracks + 1, engines_s..memory_s, None, [memory_gb]);
-            log.write(card.tracks, began_s..engines_s, since_s, [reading.load]);
-            has_values |= reading.load.is_some() || memory_gb.is_some();
+            log.write(
+                card.tracks + ENGINE_CLASSES.len(),
+                engines_s..memory_s,
+                None,
+                [memory_gb],
+            );
+            log.write(card.tracks, began_s..engines_s, since_s, reading.loads);
+            has_values |= reading.loads.iter().any(Option::is_some) || memory_gb.is_some();
         }
 
         // Without a GPU nothing was written, so nothing tells yet why there are no values.
@@ -296,24 +337,28 @@ impl<C: Counters> Source for Adapters<C> {
     }
 }
 
-/// The load and the memory of a GPU, in this order.
-fn sensors(number: usize, adapter: Adapter) -> [SensorTrack; 2] {
+/// The engine classes followed by dedicated memory. Unanswered tracks stay hidden.
+fn sensors(number: usize, adapter: Adapter) -> impl Iterator<Item = SensorTrack> {
     let Adapter { luid, part } = adapter;
     let (high, low) = (luid >> 32, luid & 0xffff_ffff);
     let device = format!("/gpu-windows/luid_0x{high:08x}_0x{low:08x}_phys_{part}");
     let gpu = gpu_name(number);
-    [
-        track(
-            format!("{device}/load/0"),
-            format!("{gpu} 3D Engine"),
-            "Load",
-            "%",
-        ),
-        track(
-            format!("{device}/data/0"),
-            format!("{gpu} Dedicated Memory Used"),
-            "Data",
-            "GB",
-        ),
-    ]
+    let memory = track(
+        format!("{device}/data/0"),
+        format!("{gpu} Dedicated Memory Used"),
+        "Data",
+        "GB",
+    );
+    ENGINE_CLASSES
+        .into_iter()
+        .enumerate()
+        .map(move |(index, (_, name))| {
+            track(
+                format!("{device}/load/{index}"),
+                format!("{gpu} {name} Engine"),
+                "Load",
+                "%",
+            )
+        })
+        .chain([memory])
 }

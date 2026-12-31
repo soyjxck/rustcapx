@@ -1,5 +1,6 @@
-//! Readings of HWiNFO: the temperature and the power of the CPU, which Windows does not tell, and
-//! on request the usual readings of the GPUs and the memory as well.
+//! Optional readings from HWiNFO shared memory. Keys start with `/cpu-hwinfo/<socket>/`,
+//! `/gpu-hwinfo/<index>/` (an `i` prefix identifies integrated graphics), or `/ram-hwinfo/`.
+//! Device indices belong to this provider alone. Each key ends in the kind and quantity.
 //!
 //! HWiNFO shares its readings with other programs while "Shared Memory Support" is on in its
 //! settings. Its user has to switch that on, and the free version switches it off after 12 hours.
@@ -18,8 +19,18 @@
 //! - **Names.** `catalog` lists the readings that are taken, by their English labels, and the keys,
 //!   names, kinds and units of the tracks. No text of HWiNFO gets into a record. One can hold the
 //!   serial number of a drive or whatever a user typed.
-//! - **Units.** Temperatures are in °C, also while HWiNFO shows °F. A reading in a unit that is not
-//!   known is left out and counted in the [`Diagnostics`].
+//! - **CPU cores.** Core and thread numbers start at one in tracks. For example, the HWiNFO
+//!   reading `P-core 0 T1 Effective Clock` becomes `CPU Core #1 P Thread #2 Effective Clock`
+//!   with key `/cpu-hwinfo/0/clock/core-1-p-thread-2-effective-clock`. Only a reported core
+//!   type is included. Individual readings never supply a missing package measurement.
+//! - **GPU memory.** Occupancy, controller load and bus activity are independent percentages.
+//!   Dedicated, shared and dynamic allocations have separate tracks. A memory or SoC power
+//!   reading describes that component alone and cannot supply whole-card energy efficiency.
+//! - **Units.** Temperature in °C (converted from °F if necessary), power in W, clocks in MHz,
+//!   usage in %, fan speed in RPM and memory in binary GB (2^30 bytes). Voltage and current are
+//!   in V and A, including inputs in mV and mA. A core VID is a voltage request. Effective clocks
+//!   include idle time. Neither replaces an actual rail voltage or a conventional clock.
+//!   Unknown units are skipped and counted in [`Diagnostics`]. Invalid samples leave gaps.
 //! - **Age.** What HWiNFO leaves behind when it stops reading its sensors still looks like a
 //!   reading. It counts for as long as three polls may take and is a gap from then on.
 //! - **Time.** New readings have the time at which they were found. HWiNFO read its sensors up to
@@ -42,6 +53,8 @@ use std::{
 
 #[forbid(unsafe_code)]
 mod catalog;
+#[forbid(unsafe_code)]
+pub(crate) mod cores;
 #[forbid(unsafe_code)]
 mod layout;
 #[cfg(windows)]
@@ -74,7 +87,7 @@ const RETRIES: usize = 4;
 /// Which readings are taken.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Selection {
-    /// The temperatures, the power and the clock of the CPU. [`telemetry`](crate::telemetry) reads
+    /// CPU temperature, power, clock, voltage and current. [`telemetry`](crate::telemetry) reads
     /// none of them, so the two go together.
     #[default]
     Cpu,
