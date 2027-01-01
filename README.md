@@ -10,7 +10,7 @@ Record frame times, compare runs and watch a live HUD on Windows. No RTSS, drive
 
 <a href="#get-started"><img src="docs/media/start.svg" height="42" alt="Get started"></a>
 &nbsp;
-<a href="https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1"><img src="https://img.shields.io/badge/Download-Windows%20x64-ff8974?style=for-the-badge&amp;labelColor=282C34" height="38" alt="Download the Windows x64 beta"></a>
+<a href="https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1"><img src="docs/media/portable.svg" height="42" alt="Download the Windows x64 beta"></a>
 &nbsp;
 <a href="https://ko-fi.com/soyjack"><img src="docs/media/kofi.svg" height="42" alt="Support RustCapX on Ko-fi"></a>
 &nbsp;

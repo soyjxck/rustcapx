@@ -56,10 +56,10 @@ extracted copy on it.
 | Part | Files |
 |---|---|
 | Root | `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `RUST_MIGRATION.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md` `.gitignore`, `.gitattributes` and optional `rust-toolchain.toml` |
-| `.github/` | Windows CI workflow and bug report form |
+| `.github/` | Windows CI workflow, issue and pull request templates, and sponsor links |
 | `rust/` | Rust, C and C++ source, Cargo files, Markdown, Python and PowerShell scripts, the application manifest, the license notices and the manifest of the Vulkan layer |
 | `docs/index.html`, `docs/.nojekyll`, `docs/site/` | The static GitHub Pages site and its individually listed styles, script, icon, web fonts and license. |
-| `docs/media/` | The README banner, three action buttons and two sample Analysis views. No other files from this directory are collected. |
+| `docs/media/` | The README banner, four action buttons and two sample Analysis views. No other files from this directory are collected. |
 | Fixtures | Nine synthetic recordings, four overlay layouts and four starter designs under `fixtures/synthetic/`. The strip layout embeds an original two-pixel PNG for the decoder test. |
 | `SOURCE-FILES.sha256` | The SHA-256 of every other file, readable for `sha256sum -c` |
 

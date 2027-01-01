@@ -5,6 +5,7 @@ import re
 import sys
 import unittest
 from urllib.parse import unquote, urlsplit
+from xml.etree import ElementTree
 
 sys.dont_write_bytecode = True
 import source_bundle
@@ -15,8 +16,12 @@ class HeaderLinks(HTMLParser):
         super().__init__()
         self.links = []
         self.media = []
+        self.image_heights = {}
 
     def handle_starttag(self, tag, attrs):
+        if tag == "img":
+            image = dict(attrs)
+            self.image_heights[image.get("src")] = image.get("height")
         for name, value in attrs:
             if name == "href":
                 self.links.append(value or "")
@@ -60,6 +65,20 @@ def broken_links(files):
 class ReadmeTests(unittest.TestCase):
     def test_public_links_and_media(self):
         self.assertEqual(list(broken_links(source_bundle.collect(source_bundle.ROOT))), [])
+
+    def test_readme_action_buttons_share_a_height(self):
+        files = source_bundle.collect(source_bundle.ROOT)
+        header = HeaderLinks()
+        header.feed(prose(files["README.md"]))
+        header.close()
+        for button in ("start", "portable", "kofi", "coffee"):
+            path = f"docs/media/{button}.svg"
+            with self.subTest(button=button):
+                # GitHub caps image height without upscaling smaller source graphics.
+                self.assertEqual(header.image_heights.get(path), "42")
+                svg = ElementTree.fromstring(files[path])
+                self.assertEqual(svg.get("height"), "48")
+                self.assertEqual(svg.find("{*}rect").get("rx"), "22.5")
 
     def test_pages_assets_and_anchors_work_below_a_project_path(self):
         files = source_bundle.collect(source_bundle.ROOT)
