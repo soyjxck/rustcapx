@@ -170,6 +170,16 @@ pub unsafe extern "C" fn rustcap_host_hud_set_layout(
     })
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn rustcap_host_hud_set_rustburner(hud: *mut HudHandle, gpu_index: i32) -> Status {
+    guard(|| hud::set_rustburner(hud.addr(), gpu_index))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustcap_host_hud_rustburner_status(hud: *mut HudHandle) -> Status {
+    guard(|| hud::rustburner_status(hud.addr()))
+}
+
 /// # Safety
 ///
 /// - `readout` and `image` are null or lead to structures that are as large as their `struct_size`

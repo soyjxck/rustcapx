@@ -75,6 +75,7 @@ pub(super) struct Preferences {
     pub show_hud_recording: bool,
     pub attach_system: bool,
     pub shortcuts: platform::Shortcuts,
+    pub game_shortcut: bool,
     pub target: f64,
     pub timing: Timing,
     pub layout: overlay::Layout,
@@ -210,8 +211,25 @@ impl Profile {
         self.portable_dir.is_some()
     }
 
-    /// Writes these settings over the ones in the file. Everything else in it stays, such as what
-    /// a newer version added.
+    /// Remember the explicitly chosen game key without turning on recording hotkeys.
+    #[cfg(windows)]
+    pub(super) fn save_game_shortcut(
+        &self,
+        enabled: bool,
+        keys: platform::Shortcuts,
+    ) -> Result<()> {
+        self.edit(|fields| {
+            fields.insert("game_shortcut".into(), Value::Bool(enabled));
+            if enabled {
+                merge(
+                    fields,
+                    Map::from_iter([("shortcuts".into(), serde_json::to_value(keys)?)]),
+                );
+            }
+            Ok(())
+        })
+    }
+    /// Merge individual changes without discarding settings from newer versions.
     fn update(&self, settings: &impl Serialize) -> Result<()> {
         self.edit(|fields| {
             // Through text, because a direct `Value` turns the `f32` 0.84 into 0.8399999737739563.
@@ -297,6 +315,17 @@ fn portable_recordings(folder: &Path) -> PathBuf {
 /// Puts `new` over `old`, object by object. What only `old` has stays. A list is replaced as a
 /// whole.
 fn merge(old: &mut Map<String, Value>, new: Map<String, Value>) {
+    if new.contains_key("shortcuts")
+        && let Some(Value::Object(previous)) = old.get_mut("shortcuts")
+    {
+        for action in ["capture", "overlay"] {
+            if let Some(Value::Object(binding)) = previous.get_mut(action) {
+                // Both keys describe one choice. Keep any unrelated newer fields.
+                binding.remove("function");
+                binding.remove("letter");
+            }
+        }
+    }
     for (key, value) in new {
         match (old.entry(key).or_insert(Value::Null), value) {
             (Value::Object(old), Value::Object(new)) => merge(old, new),
@@ -320,7 +349,7 @@ impl Default for Preferences {
             recordings: home().join("Documents").join("RustCap").join("Recordings"),
             presentmon: None,
             source: Source::Native,
-            duration_s: 60,
+            duration_s: 20,
             delay_s: 0,
             sensor_ms: 500,
             pc_latency: false,
@@ -329,6 +358,7 @@ impl Default for Preferences {
             show_hud_recording: false,
             attach_system: false,
             shortcuts: platform::Shortcuts::default(),
+            game_shortcut: false,
             target: 120.,
             timing: Timing::Present,
             layout: overlay::Layout::graphite(),
@@ -680,10 +710,12 @@ impl Desktop {
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             section(ui, lang.text("Keyboard shortcuts"));
-            let active = self.hotkeys.is_some();
+            #[cfg(windows)]
+            if !self.opaque { self.game_key_control(ui); ui.separator(); }
+            let active = self.hotkeys.is_some() || self.overlay_key.is_some() || self.prefs.game_shortcut;
             let busy = self.live.busy();
             small(ui, if active {
-                lang.text("Turn off Global hotkeys before editing the keys.")
+                lang.text("Turn off Game shortcut and Global hotkeys before editing.")
             } else if busy {
                 lang.text("Finish the current session before editing the keys.")
             } else {
@@ -755,7 +787,7 @@ impl Desktop {
                 if enabled {
                     let ctx = ui.ctx().clone();
                     #[cfg(windows)]
-                    let registration = platform::Hotkeys::register_custom(keys, !self.opaque, move || ctx.request_repaint());
+                    let registration = self.register_global_keys(ctx);
                     #[cfg(not(windows))]
                     let registration = platform::Hotkeys::register_with_wake(move || ctx.request_repaint());
                     match registration {
@@ -764,6 +796,7 @@ impl Desktop {
                     }
                 } else {
                     self.hotkeys = None;
+                    if !self.prefs.game_shortcut { self.overlay_key=None; }
                     self.live.record_from_monitor = false;
                 }
             }
@@ -775,19 +808,25 @@ impl Desktop {
             );
             ui.separator();
             ui.add_enabled_ui(!self.live.busy(), |ui| {
-                choice(
+                if choice(
                     ui,
                     lang.text("Read hardware sensors"),
                     lang.text("Sample CPU, memory and supported NVIDIA sensors during capture. No driver installation."),
                     &mut self.live.sensors,
-                );
+                ) && self.live.sensors {
+                    self.live.rustburner = false;
+                }
                 ui.separator();
-                choice(
+                if choice(
                     ui,
                     lang.text("Read HWiNFO"),
                     lang.text("Use an existing shared sensor feed. Enable sharing in HWiNFO first."),
                     &mut self.live.hwinfo,
-                );
+                ) && self.live.hwinfo {
+                    self.live.rustburner = false;
+                }
+                ui.separator();
+                self.live.rustburner_choice(ui, lang);
                 ui.separator();
                 choice(
                     ui,
@@ -831,8 +870,11 @@ impl Desktop {
                     self.prefs = defaults;
                     self.game_profiles = Default::default();
                     self.hotkeys = None;
+                    self.overlay_key = None;
                     self.live.sensors = false;
                     self.live.hwinfo = false;
+                    self.live.rustburner = false;
+                    self.live.rustburner_gpu = 0;
                     self.live.logical_cpu = false;
                     self.live.obs_enabled = false;
                     self.live.hud = false;
@@ -865,13 +907,18 @@ fn shortcut_row(ui: &mut Ui, title: &str, key: &mut platform::Shortcut) {
                     ui.selectable_value(&mut key.modifiers, modifiers, modifiers.label());
                 }
             });
-        ui.label("+");
+        if !key.choices().any(|candidate| candidate == key.key) {
+            key.key = platform::Key::Function(10);
+        }
+        if key.modifiers != platform::Modifiers::None {
+            ui.label("+");
+        }
         egui::ComboBox::from_id_salt((title, "function"))
-            .selected_text(format!("F{}", key.function))
+            .selected_text(key.key.to_string())
             .width(76.)
             .show_ui(ui, |ui| {
-                for function in platform::Shortcut::functions() {
-                    ui.selectable_value(&mut key.function, function, format!("F{function}"));
+                for candidate in key.choices() {
+                    ui.selectable_value(&mut key.key, candidate, candidate.to_string());
                 }
             });
     });
@@ -1124,6 +1171,55 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn game_shortcut_saves_only_its_explicit_choice_and_the_matching_keys() {
+        let folder = tempfile::tempdir().unwrap();
+        let profile = standard(folder.path());
+        std::fs::write(
+            &profile.file,
+            br#"{"duration_s":88,"updates":"on_exit","other":45}"#,
+        )
+        .unwrap();
+        let loaded = profile.load().unwrap();
+        assert!(!loaded.game_shortcut);
+        let keys = loaded.shortcuts;
+        profile.save_game_shortcut(true, keys).unwrap();
+        let reopened = profile.load().unwrap();
+        assert!(reopened.game_shortcut);
+        assert_eq!(reopened.shortcuts.overlay.to_string(), "Alt+O");
+        assert_eq!(reopened.duration_s, 88);
+        let saved = content(&profile);
+        assert!(saved.get("hotkeys").is_none());
+        assert_eq!(saved["updates"], "on_exit");
+        assert_eq!(saved["other"], 45);
+        profile.save_game_shortcut(false, keys).unwrap();
+        assert!(!profile.load().unwrap().game_shortcut);
+    }
+
+    #[test]
+    fn switching_between_functions_and_letters_replaces_the_previous_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = standard(dir.path());
+        let mut prefs = profile.load().unwrap();
+        profile.save(&prefs).unwrap();
+        let mut json = content(&profile);
+        json["shortcuts"]["overlay"]["future"] = json!(7);
+        std::fs::write(&profile.file, serde_json::to_vec(&json).unwrap()).unwrap();
+        for key in [platform::Key::Function(8), platform::Key::Letter('Q')] {
+            prefs.shortcuts.overlay.key = key;
+            profile.save(&prefs).unwrap();
+            assert_eq!(profile.load().unwrap().shortcuts.overlay.key, key);
+            let saved = content(&profile);
+            let binding = &saved["shortcuts"]["overlay"];
+            assert_eq!(binding["future"], 7);
+            assert_ne!(
+                binding.get("function").is_some(),
+                binding.get("letter").is_some()
+            );
+        }
+    }
+
     #[test]
     fn save_choices_but_never_hotkey_registration() {
         let dir = tempfile::tempdir().unwrap();
@@ -1134,7 +1230,7 @@ mod tests {
             let mut settings = profile.load().unwrap();
             settings.shortcuts.capture = platform::Shortcut {
                 modifiers: platform::Modifiers::CtrlAlt,
-                function: 14,
+                key: platform::Key::Function(14),
             };
             settings.capture_sounds = true;
             settings.auto_target = true;
@@ -1361,17 +1457,17 @@ mod tests {
         texts.collect()
     }
 
-    /// Clicks what belongs to `title`: of all texts that read like one of the labels, the one
-    /// closest to it in height.
+    /// Click the title itself or its switch on the right. The other settings
+    /// column can have a different switch at almost exactly the same height.
     fn click(ctx: &egui::Context, app: &mut Desktop, title: &str, labels: &[&str]) {
         let texts = pass(ctx, app, vec![]);
         let title = texts.iter().find(|(text, _)| text == title);
-        let height = title.expect("the title is on the page").1.y;
+        let anchor = title.expect("the title is on the page").1;
         let pos = texts
             .iter()
-            .filter(|(text, _)| labels.contains(&text.as_str()))
+            .filter(|(text, place)| place.x >= anchor.x && labels.contains(&text.as_str()))
             .map(|(_, place)| *place)
-            .min_by(|a, b| (a.y - height).abs().total_cmp(&(b.y - height).abs()))
+            .min_by(|a, b| (a.y - anchor.y).abs().total_cmp(&(b.y - anchor.y).abs()))
             .expect("the label is on the page");
         let button = |pressed| Event::PointerButton {
             pos,
@@ -1424,6 +1520,28 @@ mod tests {
         assert!(!app.live.record_from_monitor);
         #[cfg(windows)]
         assert!(!app.live.follow_display);
+    }
+
+    #[test]
+    fn rustburner_reuses_the_selected_gpu_without_polling_it_twice() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::default();
+        app.select_page(Page::Settings);
+        let switch = ["On", "Off"];
+        assert!(!app.live.rustburner);
+        click(&ctx, &mut app, "Read hardware sensors", &switch);
+        click(&ctx, &mut app, "Read HWiNFO", &switch);
+        click(&ctx, &mut app, "Read RustBurner", &switch);
+        assert!(app.live.rustburner && !app.live.sensors && !app.live.hwinfo);
+        app.live.rustburner_gpu = 2;
+        click(&ctx, &mut app, "Read hardware sensors", &switch);
+        assert!(!app.live.rustburner && app.live.sensors);
+        click(&ctx, &mut app, "Read RustBurner", &switch);
+        assert_eq!(app.live.rustburner_gpu, 2);
+        assert!(!app.live.busy());
+        click(&ctx, &mut app, "Restore defaults", &["Restore defaults"]);
+        assert!(!app.live.rustburner);
+        assert_eq!(app.live.rustburner_gpu, 0);
     }
 
     #[test]

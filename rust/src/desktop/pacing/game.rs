@@ -1,5 +1,5 @@
 //! Opt-in launch settings. No game path or pending launch belongs in preferences.
-use crate::desktop::theme::*;
+use crate::desktop::{language::Language, theme::*};
 use egui::Ui;
 
 #[derive(Default)]
@@ -158,29 +158,29 @@ impl GameCap {
         }
     }
 
-    pub(super) fn draw(&mut self, ui: &mut Ui, fps: f64, busy: bool) {
-        ui.collapsing("In-game FPS limits", |ui| {
-            small(ui, "Choose a foreground limit in the game. Set Frame limit above to the same value, record gameplay, then open Check a recorded frame limit.");
+    pub(super) fn draw(&mut self, ui: &mut Ui, fps: f64, busy: bool, lang: Language) {
+        ui.collapsing(lang.text("In-game FPS limits"), |ui| {
+            small(ui, lang.text("Choose a foreground limit in the game. Set Frame limit above to the same value, record gameplay, then open Check a recorded frame limit."));
             // https://store.epicgames.com/news/fortnite-on-pc-best-settings-for-competitive-play-in-2026?lang=en-US
-            small(ui, "Fortnite → Settings → Video → Display → Frame Rate Limit");
+            small(ui, lang.text("Fortnite → Settings → Video → Display → Frame Rate Limit"));
             // https://www.epicgames.com/help/c-37599050/c-32343914/fps-rocket-league-a10445751
-            small(ui, "Rocket League → Settings → Video → Frames Per Second");
+            small(ui, lang.text("Rocket League → Settings → Video → Frames Per Second"));
             // https://wiki.guildwars2.com/wiki/Options#Graphics_Options
-            small(ui, "Guild Wars 2 → Options → Graphics Options → Display → Frame Limiter");
+            small(ui, lang.text("Guild Wars 2 → Options → Graphics Options → Display → Frame Limiter"));
             // https://devforum.roblox.com/t/introducing-the-maximum-framerate-setting/2995965
-            small(ui, "Roblox on Windows → Settings → Maximum Framerate");
+            small(ui, lang.text("Roblox on Windows → Settings → Maximum Framerate"));
             // https://worldofwarcraft.blizzard.com/en-us/news/23814292/hotfixes-november-7-2022
-            small(ui, "World of Warcraft → Options → Graphics → Max Foreground FPS");
-            small(ui, "For other games, look for a gameplay FPS limit in Video or Graphics. Menu and background limits can be separate.");
+            small(ui, lang.text("World of Warcraft → Options → Graphics → Max Foreground FPS"));
+            small(ui, lang.text("For other games, look for a gameplay FPS limit in Video or Graphics. Menu and background limits can be separate."));
         });
-        let response = ui.collapsing("Game frame limit at launch", |ui| {
-            small(ui, "Prefer the game's built-in FPS limit. Use one limiter at a time. Simulation policies apply only to RustCap.");
+        let response = ui.collapsing(lang.text("Game frame limit at launch"), |ui| {
+            small(ui, lang.text("Prefer the game's built-in FPS limit. Use one limiter at a time. Simulation policies apply only to RustCap."));
             for &(group, recipes) in GROUPS {
                 ui.horizontal_wrapped(|ui| {
-                    small(ui, group);
+                    small(ui,lang.text(group));
                     for &(recipe, name) in recipes {
                         if option(ui, name, self.recipe == recipe)
-                            .on_hover_text(recipe.hint())
+                            .on_hover_text(lang.text(recipe.hint()))
                             .clicked()
                         {
                             self.select(recipe);
@@ -188,38 +188,38 @@ impl GameCap {
                     }
                 });
             }
-            small(ui, self.recipe.hint());
+            small(ui, lang.text(self.recipe.hint()));
             let Some(setting) = self.recipe.setting(fps) else {
-                ui.colored_label(colors(ui).gold, "Choose a frame limit from 1 to 1000 FPS.");
+                ui.colored_label(colors(ui).gold, lang.text("Choose a frame limit from 1 to 1000 FPS."));
                 return false;
             };
             ui.horizontal_wrapped(|ui| {
                 let text = setting.text();
                 ui.monospace(&text);
                 let label = match setting {
-                    Setting::Arguments(_) | Setting::LauncherOnly(_) => "Copy launch options",
-                    Setting::Environment(..) => "Copy environment variable",
+                    Setting::Arguments(_) | Setting::LauncherOnly(_) => lang.text("Copy launch options"),
+                    Setting::Environment(..) => lang.text("Copy environment variable"),
                 };
                 if ui.add(secondary(label)).clicked() {
                     ui.ctx().copy_text(text);
                 }
                 if fps.fract() != 0.0 {
-                    small(ui, format!("Rounded to {} FPS for launch. The analysis target stays unchanged.", fps.round()));
+                    small(ui, lang.message("Rounded to {} FPS for launch. The analysis target stays unchanged.", [fps.round().to_string()]));
                 }
             });
-            small(ui, "Record gameplay and use Check a recorded frame limit with the launch FPS. A game can ignore the request.");
+            small(ui, lang.text("Record gameplay and use Check a recorded frame limit with the launch FPS. A game can ignore the request."));
             if matches!(setting, Setting::Environment(..)) {
-                small(ui, "Only paste this into a launcher that accepts environment variables. Steam’s Windows Launch Options field takes arguments.");
+                small(ui, lang.text("Only paste this into a launcher that accepts environment variables. Steam’s Windows Launch Options field takes arguments."));
             } else {
-                small(ui, "In Steam, open Properties → General → Launch Options. Remove the option to stop requesting the cap. Use the approved launcher for protected games.");
+                small(ui, lang.text("In Steam, open Properties → General → Launch Options. Remove the option to stop requesting the cap. Use the approved launcher for protected games."));
             }
             if matches!(setting, Setting::LauncherOnly(_)) {
                 return false;
             }
             #[cfg(windows)]
-            self.launch.draw(ui, setting, busy);
+            self.launch.draw(ui, setting, busy,lang);
             #[cfg(not(windows))]
-            small(ui, "Direct launch is available on Windows.");
+            small(ui, lang.text("Direct launch is available on Windows."));
             true
         });
         #[cfg(windows)]
@@ -234,28 +234,28 @@ impl GameCap {
 /// Check the Windows spelling before touching the filesystem, including for paths
 /// copied from Explorer. A program name is a guard against mistakes, not proof of trust.
 #[cfg(any(windows, test))]
-fn game_path(input: &str) -> anyhow::Result<&str> {
+fn game_path(input: &str, lang: Language) -> anyhow::Result<&str> {
     use anyhow::{Context, ensure};
-    const INVALID: &str = "Paste the full path to a local game .exe without arguments.";
+    let invalid = lang.text("Paste the full path to a local game .exe without arguments.");
     let input = input.trim_matches(' ');
     let path = input
         .strip_prefix('"')
         .and_then(|s| s.strip_suffix('"'))
         .unwrap_or(input);
-    let (drive, tail) = path.split_once(":\\").context(INVALID)?;
+    let (drive, tail) = path.split_once(":\\").context(invalid)?;
     ensure!(
         drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic(),
-        INVALID
+        invalid
     );
     ensure!(
         !tail.contains(['/', ':', '"', '*', '?', '<', '>', '|'])
             && !tail.chars().any(|c| c.is_control()
                 || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')),
-        INVALID
+        invalid
     );
     let lower = tail.to_ascii_lowercase();
     for part in lower.split('\\') {
-        ensure!(!part.is_empty() && !part.ends_with(['.', ' ']), INVALID);
+        ensure!(!part.is_empty() && !part.ends_with(['.', ' ']), invalid);
         let base = part.split('.').next().unwrap_or_default().trim_end();
         let port = base
             .strip_prefix("com")
@@ -263,21 +263,21 @@ fn game_path(input: &str) -> anyhow::Result<&str> {
         ensure!(
             !matches!(base, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
                 && !port.is_some_and(|s| s.chars().count() == 1 && "0123456789¹²³".contains(s)),
-            INVALID
+            invalid
         );
         ensure!(
             !matches!(
                 part,
                 "windows" | "system32" | "syswow64" | "sysnative" | "winsxs"
             ),
-            "Choose the game itself outside Windows system folders."
+            lang.text("Choose the game itself outside Windows system folders.")
         );
     }
     let name = lower.rsplit('\\').next().unwrap_or_default();
-    let stem = name.strip_suffix(".exe").context(INVALID)?;
+    let stem = name.strip_suffix(".exe").context(invalid)?;
     ensure!(
         !stem.is_empty() && !stem.ends_with(['.', ' ']) && !stem.contains(".exe "),
-        INVALID
+        invalid
     );
     // Guard against accidentally using a generic engine preset for a launcher-only title.
     ensure!(
@@ -290,7 +290,7 @@ fn game_path(input: &str) -> anyhow::Result<&str> {
                 | "vrchat"
                 | "start_protected_game"
         ),
-        "Use the game's approved launcher and copy the matching launch option."
+        lang.text("Use the game's approved launcher and copy the matching launch option.")
     );
     const TOOLS: &str = "
         cmd command powershell powershell_ise pwsh pwsh-preview conhost wt wsl sh bash zsh git-bash
@@ -306,7 +306,9 @@ fn game_path(input: &str) -> anyhow::Result<&str> {
             && ![".cmd", ".bat", ".ps1", ".vbs", ".js", ".lnk", ".exe"]
                 .iter()
                 .any(|&s| stem.ends_with(s)),
-        "Choose the game executable itself. Shells, tools and launchers are unsupported."
+        lang.text(
+            "Choose the game executable itself. Shells, tools and launchers are unsupported."
+        )
     );
     Ok(path)
 }
@@ -341,25 +343,29 @@ mod windows {
         setting: Setting,
     }
 
-    fn inspect(input: &str, setting: Setting) -> Result<(Review, File)> {
-        let input = game_path(input)?;
+    fn inspect(input: &str, setting: Setting, lang: Language) -> Result<(Review, File)> {
+        let input = game_path(input, lang)?;
         let drive = [input.as_bytes()[0], b':', b'\\', 0].map(u16::from);
         // SAFETY: drive is a live, NUL-terminated drive root.
         let kind = unsafe { GetDriveTypeW(drive.as_ptr()) };
         // DRIVE_REMOVABLE, DRIVE_FIXED or DRIVE_RAMDISK from WinBase.h.
-        ensure!(matches!(kind, 2 | 3 | 6), "Choose a game on a local drive.");
+        ensure!(
+            matches!(kind, 2 | 3 | 6),
+            lang.text("Choose a game on a local drive.")
+        );
         let path = Path::new(input);
         // Walk from the root so an intermediate junction cannot redirect the next lookup.
         let parts: Vec<_> = path.ancestors().collect();
         for part in parts.into_iter().rev() {
-            let meta = fs::symlink_metadata(part).context("Check that the game path exists")?;
+            let meta =
+                fs::symlink_metadata(part).context(lang.text("Check that the game path exists"))?;
             let blocked = FILE_ATTRIBUTE_REPARSE_POINT
                 | FILE_ATTRIBUTE_OFFLINE
                 | FILE_ATTRIBUTE_RECALL_ON_OPEN
                 | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
             ensure!(
                 meta.file_attributes() & blocked == 0,
-                "Choose a locally stored game without links or junctions."
+                lang.text("Choose a locally stored game without links or junctions.")
             );
         }
         let file = OpenOptions::new()
@@ -367,16 +373,18 @@ mod windows {
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL)
             .open(path)
-            .context("Cannot open the game executable")?;
+            .context(lang.text("Cannot open the game executable"))?;
         let meta = file.metadata()?;
         ensure!(
             meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-            "Choose a regular game file."
+            lang.text("Choose a regular game file.")
         );
         // Resolve short names too, and check the exact path displayed on the confirmation.
         let full = fs::canonicalize(path)?;
-        let full = full.to_str().context("The game path cannot be displayed")?;
-        let exe = PathBuf::from(game_path(full.strip_prefix(r"\\?\").unwrap_or(full))?);
+        let full = full
+            .to_str()
+            .context(lang.text("The game path cannot be displayed"))?;
+        let exe = PathBuf::from(game_path(full.strip_prefix(r"\\?\").unwrap_or(full), lang)?);
         Ok((
             Review {
                 exe,
@@ -389,16 +397,19 @@ mod windows {
     }
 
     impl Review {
-        fn launch(self, path: &str, setting: Setting) -> Result<u32> {
+        fn launch(self, path: &str, setting: Setting, lang: Language) -> Result<u32> {
             // Keep the file open against writes and replacement through spawn.
-            let (current, _file) = inspect(path, setting)?;
-            ensure!(current == self, "The executable changed. Review it again.");
+            let (current, _file) = inspect(path, setting, lang)?;
+            ensure!(
+                current == self,
+                lang.text("The executable changed. Review it again.")
+            );
             let child = self
                 .setting
                 .command(&self.exe)
-                .context("Use the game's launcher for this option.")?
+                .context(lang.text("Use the game's launcher for this option."))?
                 .spawn()
-                .context("Launch failed")?;
+                .context(lang.text("Launch failed"))?;
             Ok(child.id())
         }
     }
@@ -409,31 +420,34 @@ mod windows {
             self.result = None;
         }
 
-        pub(super) fn draw(&mut self, ui: &mut Ui, setting: Setting, busy: bool) {
+        pub(super) fn draw(&mut self, ui: &mut Ui, setting: Setting, busy: bool, lang: Language) {
             if busy || self.review.as_ref().is_some_and(|r| r.setting != setting) {
                 self.review = None;
             }
             if busy {
-                small(ui, "Finish the current session before launching a game.");
+                small(
+                    ui,
+                    lang.text("Finish the current session before launching a game."),
+                );
             } else if let Some(review) = &self.review {
                 ui.label(egui::RichText::new(review.exe.display().to_string()).monospace());
                 small(
                     ui,
-                    "Only run a game you trust. It inherits RustCap’s permissions. The game may ignore the limit.",
+                    lang.text("Only run a game you trust. It inherits RustCap’s permissions. The game may ignore the limit."),
                 );
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add(secondary("Cancel")).clicked() {
+                    if ui.add(secondary(lang.text("Cancel"))).clicked() {
                         self.review = None;
-                    } else if ui.add(action(ui, "Launch once")).clicked()
+                    } else if ui.add(action(ui, lang.text("Launch once"))).clicked()
                         && let Some(review) = self.review.take()
                     {
-                        self.result = Some(review.launch(&self.path, setting));
+                        self.result = Some(review.launch(&self.path, setting, lang));
                     }
                 });
             } else {
                 small(
                     ui,
-                    "For direct launch, run RustCap as a normal user and paste a trusted game executable that supports standalone play.",
+                    lang.text("For direct launch, run RustCap as a normal user and paste a trusted game executable that supports standalone play."),
                 );
                 ui.horizontal_wrapped(|ui| {
                     if ui
@@ -447,11 +461,11 @@ mod windows {
                         self.result = None;
                     }
                     if ui
-                        .add_enabled(!self.path.is_empty(), secondary("Review launch"))
+                        .add_enabled(!self.path.is_empty(), secondary(lang.text("Review launch")))
                         .clicked()
                     {
                         self.result = None;
-                        match inspect(&self.path, setting) {
+                        match inspect(&self.path, setting, lang) {
                             Ok((review, _)) => self.review = Some(review),
                             Err(error) => self.result = Some(Err(error)),
                         }
@@ -462,7 +476,10 @@ mod windows {
                 match result {
                     Ok(pid) => small(
                         ui,
-                        format!("Started process {pid}. Check the frame rate in game."),
+                        lang.message(
+                            "Started process {}. Check the frame rate in game.",
+                            [pid.to_string()],
+                        ),
                     ),
                     Err(error) => ui.colored_label(colors(ui).red, format!("{error:#}")),
                 };
@@ -500,6 +517,28 @@ mod tests {
             Path::new(r"F:\Games & more\One Game\Game.EXE")
         } else {
             Path::new("/Games & more/One Game/Game.EXE")
+        }
+    }
+
+    #[test]
+    fn localized_launch_hints_keep_game_names_and_command_arguments_intact() {
+        let game_path_text = r"F:\Games\Capture\Settings.exe";
+        for language in Language::ALL {
+            assert_eq!(game_path(game_path_text, language).unwrap(), game_path_text);
+            assert_eq!(
+                game_path("Relative.exe", language).unwrap_err().to_string(),
+                language.text("Paste the full path to a local game .exe without arguments.")
+            );
+            for &(_, recipes) in GROUPS {
+                for &(recipe, game_name) in recipes {
+                    assert_eq!(language.text(game_name), game_name);
+                    if language != Language::English {
+                        assert_ne!(language.text(recipe.hint()), recipe.hint());
+                    }
+                }
+            }
+            assert!(language.text(Recipe::Source.hint()).contains("+fps_max"));
+            assert!(language.text(Recipe::Dxvk3.hint()).contains("DXVK_CONFIG"));
         }
     }
 
@@ -589,8 +628,11 @@ mod tests {
     #[test]
     fn explorer_paths_are_accepted_without_a_command_line() {
         let path = r"F:\Games & more\Étoile 3\Game.EXE";
-        assert_eq!(game_path(path).unwrap(), path);
-        assert_eq!(game_path(&format!(" \"{path}\" ")).unwrap(), path);
+        assert_eq!(game_path(path, Language::English).unwrap(), path);
+        assert_eq!(
+            game_path(&format!(" \"{path}\" "), Language::English).unwrap(),
+            path
+        );
         for input in [
             "game.exe",
             r"F:Game.exe",
@@ -629,7 +671,7 @@ mod tests {
             r"F:\Games\VRChat.exe",
             r"F:\Games\start_protected_game.exe",
         ] {
-            assert!(game_path(input).is_err(), "{input:?}");
+            assert!(game_path(input, Language::English).is_err(), "{input:?}");
         }
     }
 }

@@ -7,6 +7,8 @@ use rustcap::model::{Frame, Run};
 use rustcap::overlay::host::{HostHud, HudFrame};
 use rustcap::overlay::profile::{self, Design, Profile};
 use rustcap::overlay::{Layout, Readout};
+use rustcap::rustburner::HudFeed;
+use std::time::{Duration, Instant};
 
 /// `RUSTCAP_HOST_MAX_IMAGE_SIDE` and `RUSTCAP_HOST_MAX_IMAGE_PIXELS`, the limits of [`HostHud`].
 pub(crate) const MAX_IMAGE_SIDE: u32 = 8192;
@@ -49,6 +51,67 @@ pub(crate) static READINGS: [(&str, Field); 20] = [
 struct Hud {
     renderer: HostHud,
     layout: Layout,
+    rustburner: Option<RustBurner>,
+}
+
+/// Each HUD polls on its own render calls. A failed poll replaces the entire previous sample.
+struct RustBurner {
+    gpu_index: i32,
+    sample: Box<dyn FnMut() -> Result<Readout, String> + Send>,
+    polled: Option<Instant>,
+    latest: Result<Readout, String>,
+}
+
+impl RustBurner {
+    fn new(
+        gpu_index: i32,
+        sample: impl FnMut() -> Result<Readout, String> + Send + 'static,
+    ) -> Self {
+        Self {
+            gpu_index,
+            sample: Box::new(sample),
+            polled: None,
+            latest: Err("Render the HUD to get the first RustBurner sample".into()),
+        }
+    }
+
+    fn apply(&mut self, now: Instant, host: &mut Readout) {
+        const INTERVAL: Duration = Duration::from_millis(250);
+        if self
+            .polled
+            .is_none_or(|last| now.duration_since(last) >= INTERVAL)
+        {
+            self.latest = (self.sample)();
+            self.polled = Some(now);
+        }
+
+        // Replace even absent readings. A program's sensors can refer to a different adapter.
+        // Busy times, frame statistics, the graph and the recording timer stay with the host.
+        let sensors = match &self.latest {
+            Ok(readout) => readout,
+            Err(_) => &Readout::default(),
+        };
+        host.cores.clone_from(&sensors.cores);
+        host.gpu_pct = sensors.gpu_pct;
+        host.gpu_c = sensors.gpu_c;
+        host.gpu_w = sensors.gpu_w;
+        host.gpu_mhz = sensors.gpu_mhz;
+        host.gpu_memory_mhz = sensors.gpu_memory_mhz;
+        host.gpu_hotspot_c = sensors.gpu_hotspot_c;
+        host.gpu_fan_rpm = sensors.gpu_fan_rpm;
+        host.gpu_fan_pct = sensors.gpu_fan_pct;
+        host.vram_c = sensors.vram_c;
+        host.vram_gb = sensors.vram_gb;
+        host.vram_total_gb = sensors.vram_total_gb;
+        host.vram_pct = sensors.vram_pct;
+        host.cpu_pct = sensors.cpu_pct;
+        host.cpu_c = sensors.cpu_c;
+        host.cpu_w = sensors.cpu_w;
+        host.cpu_mhz = sensors.cpu_mhz;
+        host.ram_gb = sensors.ram_gb;
+        host.ram_total_gb = sensors.ram_total_gb;
+        host.ram_pct = sensors.ram_pct;
+    }
 }
 
 pub(crate) fn create() -> Outcome<usize> {
@@ -67,6 +130,45 @@ pub(crate) fn set_layout(handle: usize, json: Option<&[u8]>) -> Outcome {
     })
 }
 
+pub(crate) fn set_rustburner(handle: usize, gpu_index: i32) -> Outcome {
+    HANDLES.with(handle, |hud: &mut Hud| {
+        if gpu_index == -1 {
+            hud.rustburner = None;
+        } else if !(0..=31).contains(&gpu_index) {
+            return Err(Failure::invalid_argument(
+                "Choose a RustBurner GPU index from 0 to 31 or -1 to disable it",
+            ));
+        } else if hud
+            .rustburner
+            .as_ref()
+            .is_none_or(|s| s.gpu_index != gpu_index)
+        {
+            let mut feed = HudFeed::new(gpu_index as u32)
+                .map_err(|error| Failure::new(Status::Unsupported, error))?;
+            hud.rustburner = Some(RustBurner::new(gpu_index, move || {
+                feed.sample().map_err(|error| error.to_string())
+            }));
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn rustburner_status(handle: usize) -> Outcome {
+    HANDLES.with(handle, |hud: &mut Hud| {
+        let Some(source) = &hud.rustburner else {
+            return Err(Failure::new(
+                Status::Failed,
+                "RustBurner is disabled for this HUD",
+            ));
+        };
+        source
+            .latest
+            .as_ref()
+            .map(|_| ())
+            .map_err(|reason| Failure::new(Status::Failed, reason))
+    })
+}
+
 /// The picture stays in the memory of the HUD, which the next call may change or free.
 pub(crate) fn render(
     handle: usize,
@@ -74,8 +176,11 @@ pub(crate) fn render(
     intervals_ms: &[f64],
     readings: &[Reading],
 ) -> Outcome<Image> {
-    let readout = collect(readout, intervals_ms, readings)?;
+    let mut readout = collect(readout, intervals_ms, readings)?;
     HANDLES.with(handle, |hud: &mut Hud| {
+        if let Some(source) = &mut hud.rustburner {
+            source.apply(Instant::now(), &mut readout);
+        }
         let frame = hud
             .renderer
             .render(&hud.layout, &readout)
@@ -248,6 +353,145 @@ mod tests {
         for ((name, field), id) in READINGS.iter().zip(1_u32..) {
             assert_eq!(*field(&mut readout), Some(f64::from(id)), "{name}");
         }
+    }
+
+    #[test]
+    fn rustburner_replaces_only_hardware_and_caches_gaps_as_well_as_samples() {
+        let passed = abi::Readout {
+            flags: RECORDING,
+            elapsed_s: 12.0,
+            ..PASSED
+        };
+        let own: Vec<_> = (1..=20).map(|id| reading(id, f64::from(id))).collect();
+        let host = collect(&passed, &[8.0; 120], &own).unwrap();
+        let timing = collect(&passed, &[8.0; 120], &own[..9]).unwrap();
+        let expected = Readout {
+            gpu_pct: Some(87.0),
+            gpu_c: Some(62.0),
+            gpu_w: Some(94.0),
+            gpu_mhz: Some(2200.0),
+            gpu_memory_mhz: Some(1200.0),
+            gpu_hotspot_c: Some(76.0),
+            gpu_fan_rpm: Some(1100.0),
+            gpu_fan_pct: Some(50.0),
+            vram_c: Some(68.0),
+            vram_gb: Some(6.0),
+            vram_total_gb: Some(12.0),
+            vram_pct: Some(50.0),
+            cpu_pct: Some(31.0),
+            cpu_c: Some(51.0),
+            cpu_w: Some(41.0),
+            cpu_mhz: Some(3800.0),
+            ram_gb: Some(8.25),
+            ram_total_gb: Some(32.0),
+            ram_pct: Some(25.78),
+            ..timing.clone()
+        };
+        // Even conflicting timing readings from the source must leave the host's timing intact.
+        let sensors = Readout {
+            fps: Some(600.0),
+            gpu_busy_ms: Some(0.5),
+            intervals_ms: Vec::new(),
+            recording: false,
+            elapsed_s: 0.0,
+            ..expected.clone()
+        };
+        let recovered = Readout {
+            gpu_c: Some(55.0),
+            ..Readout::default()
+        };
+        let mut polls = [
+            Ok(sensors.clone()),
+            Err("feed ended".into()),
+            Ok(sensors.clone()),
+            Err("stale sample".into()),
+            Ok(sensors),
+            Err("adapter changed".into()),
+            Ok(recovered),
+        ]
+        .into_iter();
+        let mut source = RustBurner::new(3, move || polls.next().expect("unexpected extra poll"));
+        let start = Instant::now();
+        let mut at = |ms| {
+            let mut out = host.clone();
+            source.apply(start + Duration::from_millis(ms), &mut out);
+            out
+        };
+        for ms in [0, 500, 1000] {
+            assert_eq!(at(ms), expected);
+            assert_eq!(at(ms + 249), expected);
+            assert_eq!(at(ms + 250), timing);
+            assert_eq!(at(ms + 499), timing);
+        }
+        assert_eq!(
+            at(1500),
+            Readout {
+                gpu_c: Some(55.0),
+                ..timing
+            }
+        );
+    }
+
+    #[test]
+    fn a_missing_feed_still_renders_and_its_status_is_per_hud() {
+        let mut first = Some(Readout {
+            gpu_c: Some(64.0),
+            ..Default::default()
+        });
+        let source = RustBurner::new(0, move || {
+            first.take().ok_or_else(|| "synthetic outage".into())
+        });
+        let handle = HANDLES
+            .insert(Hud {
+                rustburner: Some(source),
+                ..Hud::default()
+            })
+            .unwrap();
+        let other = create().unwrap();
+        let layout = exported(
+            r#"{"items":[{"metric":"fps","show":true},{"metric":"gpu_temp","show":true}]}"#,
+        );
+        for id in [handle, other] {
+            set_layout(id, Some(layout.as_bytes())).unwrap();
+        }
+        let picture = |id, celsius| {
+            let frame = render(id, &PASSED, &[10.0; 100], &[reading(11, celsius)]).unwrap();
+            // SAFETY: the test owns these handles and copies each image before the next call.
+            unsafe { std::slice::from_raw_parts(frame.pixels, frame.size).to_vec() }
+        };
+        let reason = |id| rustburner_status(id).unwrap_err().reason;
+        assert!(reason(handle).contains("first"));
+        let active = picture(handle, 38.0);
+        assert!(active == picture(other, 64.0));
+        rustburner_status(handle).unwrap();
+        // Force the second poll without sleeping.
+        HANDLES
+            .with(handle, |hud: &mut Hud| {
+                hud.rustburner.as_mut().unwrap().polled = None;
+                Ok(())
+            })
+            .unwrap();
+        let missing = picture(handle, 38.0);
+        assert!(missing != active && missing == picture(other, f64::NAN));
+        assert_eq!(reason(handle), "synthetic outage");
+        assert!(reason(other).contains("disabled"));
+        set_rustburner(handle, 0).unwrap();
+        assert_eq!(reason(handle), "synthetic outage");
+        assert_eq!(
+            set_rustburner(handle, 32).unwrap_err().status,
+            Status::InvalidArgument
+        );
+        assert_eq!(reason(handle), "synthetic outage");
+        #[cfg(windows)]
+        {
+            set_rustburner(handle, 1).unwrap();
+            assert!(reason(handle).contains("first"));
+        }
+        set_rustburner(handle, -1).unwrap();
+        assert!(reason(handle).contains("disabled"));
+        assert!(picture(handle, 38.0) == picture(other, 38.0));
+        destroy(handle).unwrap();
+        destroy(other).unwrap();
     }
 
     #[test]

@@ -336,7 +336,7 @@ fn functions(text: &'static str, marker: &str) -> BTreeSet<&'static str> {
 #[test]
 fn the_header_declares_every_exported_function_and_no_other() {
     let exported = functions(include_str!("lib.rs"), "extern \"C\" fn");
-    assert_eq!(exported.len(), 14);
+    assert_eq!(exported.len(), 16);
     assert_eq!(functions(HEADER, "RUSTCAP_HOST_CALL"), exported);
 }
 
@@ -349,6 +349,8 @@ fn a_build_without_a_hud_says_so() {
     assert_eq!(status, Status::Unsupported);
     assert!(hud.is_null());
     assert!(last_error().contains("no HUD"));
+    assert_eq!(rustcap_host_hud_set_rustburner(hud, 0), Status::Unsupported);
+    assert_eq!(rustcap_host_hud_rustburner_status(hud), Status::Unsupported);
     assert_eq!(rustcap_host_hud_destroy(hud), Status::Ok);
 }
 
@@ -391,6 +393,41 @@ mod with_a_hud {
 
     fn layout(settings: &str) -> String {
         format!(r#"{{"format": "rustcap-layout", "version": 1, "layout": {settings}}}"#)
+    }
+
+    #[test]
+    fn selecting_rustburner_is_optional_and_does_not_poll() {
+        let hud = create_hud();
+        assert_eq!(rustcap_host_hud_rustburner_status(hud), Status::Failed);
+        assert!(last_error().contains("disabled"));
+        for index in [i32::MIN, -2, 32, i32::MAX] {
+            assert_eq!(
+                rustcap_host_hud_set_rustburner(hud, index),
+                Status::InvalidArgument
+            );
+        }
+        for index in [0, 31] {
+            let status = rustcap_host_hud_set_rustburner(hud, index);
+            if cfg!(windows) {
+                assert_eq!(status, Status::Ok);
+                assert_eq!(rustcap_host_hud_rustburner_status(hud), Status::Failed);
+                assert!(last_error().contains("first"));
+            } else {
+                assert_eq!(status, Status::Unsupported);
+            }
+        }
+        assert_eq!(rustcap_host_hud_set_rustburner(hud, -1), Status::Ok);
+        assert_eq!(rustcap_host_hud_rustburner_status(hud), Status::Failed);
+        assert!(last_error().contains("disabled"));
+        assert_eq!(rustcap_host_hud_destroy(hud), Status::Ok);
+        assert_eq!(
+            rustcap_host_hud_set_rustburner(hud, -1),
+            Status::InvalidHandle
+        );
+        assert_eq!(
+            rustcap_host_hud_rustburner_status(hud),
+            Status::InvalidHandle
+        );
     }
 
     #[test]

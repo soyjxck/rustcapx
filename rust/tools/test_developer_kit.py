@@ -84,7 +84,9 @@ class PeChecks(unittest.TestCase):
     def test_export_set_follows_the_published_header(self):
         header = (kit.RUST / "host-sdk/include/rustcap_host.h").read_bytes()
         symbols = kit.expected_exports("rustcap_host", header)
-        self.assertEqual(len(symbols), 14)
+        self.assertEqual(len(symbols), 16)
+        self.assertIn("rustcap_host_hud_set_rustburner", symbols)
+        self.assertIn("rustcap_host_hud_rustburner_status", symbols)
         self.assertIn("rustcap_host_pacer_set_enabled", symbols)
         self.assertIn("rustcap_host_pacer_wait", symbols)
         self.assertIn("rustcap_host_hud_render", symbols)

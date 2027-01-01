@@ -43,10 +43,10 @@ class WindowsReviewTests(unittest.TestCase):
         manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
         locked = tomllib.loads((review.ROOT / "Cargo.lock").read_text("utf-8"))["package"]
         hashes = {f"{p['name']} {p['version']}": p["checksum"] for p in locked if p.get("source") == review.REGISTRY}
-        self.assertEqual(len(reviewed), 152)
-        self.assertEqual(sum(p["role"] == "programs" for p in reviewed.values()), 129)
-        self.assertEqual(sum(len(p["files"]) for p in reviewed.values()), 411)
-        self.assertEqual(sum(len(p.get("mit_evidence", {})) for p in reviewed.values()), 23)
+        self.assertEqual(len(reviewed), 163)
+        self.assertEqual(sum(p["role"] == "programs" for p in reviewed.values()), 137)
+        self.assertEqual(sum(len(p["files"]) for p in reviewed.values()), 434)
+        self.assertEqual(sum(len(p.get("mit_evidence", {})) for p in reviewed.values()), 24)
         for label, pin in reviewed.items():
             self.assertEqual(pin["checksum"], hashes[label])
             supplements = verify.supplements_for(label, manifest)

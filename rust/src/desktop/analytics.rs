@@ -221,6 +221,7 @@ impl Desktop {
     }
 
     pub(super) fn run_select(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         let pal = colors(ui);
         let session = self.selected().data.clone();
         let mut new = self.current;
@@ -234,7 +235,7 @@ impl Desktop {
                     for r in self.records.iter().rev() {
                         let mut label = display_name(&r.data).to_owned();
                         if r.example {
-                            label.push_str("  ·  Includes synthetic data");
+                            label.push_str(lang.text("  ·  Includes synthetic data"));
                         }
                         if ui.selectable_label(new.record == r.id, label).clicked() {
                             new = Selection {
@@ -259,17 +260,22 @@ impl Desktop {
                     }
                 });
             if self.selected().data.runs[self.current.run].is_synthetic() {
-                badge(ui, "Synthetic", pal.gold);
+                badge(ui, lang.text("Synthetic"), pal.gold);
             }
             if self.selected().unsaved {
-                badge(ui, "Unsaved", pal.alternate);
+                badge(ui, lang.text("Unsaved"), pal.alternate);
             }
             let pinned = self.pins.contains(&self.current);
             if ui
                 .add(
-                    egui::Button::new(if pinned { "Pinned" } else { "+ Compare" }).selected(pinned),
+                    egui::Button::new(if pinned {
+                        lang.text("Pinned")
+                    } else {
+                        lang.text("+ Compare")
+                    })
+                    .selected(pinned),
                 )
-                .on_hover_text("Toggle this run in Compare")
+                .on_hover_text(lang.text("Toggle this run in Compare"))
                 .clicked()
             {
                 self.pin(self.current);
@@ -279,9 +285,9 @@ impl Desktop {
         let warnings = &self.selected().data.warnings;
         if !warnings.is_empty() {
             let notes = if warnings.len() == 1 {
-                "1 import note".to_owned()
+                lang.text("1 import note").to_owned()
             } else {
-                format!("{} import notes", warnings.len())
+                lang.message("{} import notes", [warnings.len().to_string()])
             };
             egui::CollapsingHeader::new(RichText::new(notes).color(pal.gold))
                 .id_salt(("warnings", self.current.record))
@@ -333,6 +339,7 @@ impl Desktop {
     }
 
     pub(super) fn analysis_page(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         let pal = colors(ui);
         self.run_select(ui);
         let session = Arc::clone(&self.selected().data);
@@ -344,7 +351,7 @@ impl Desktop {
                 (AnalysisView::Sync, "Sync & latency"),
                 (AnalysisView::Insights, "Insights"),
             ] {
-                view_tab(ui, &mut self.charts.analysis_view, mode, label);
+                view_tab(ui, &mut self.charts.analysis_view, mode, lang.text(label));
             }
             if matches!(
                 self.charts.analysis_view,
@@ -352,7 +359,7 @@ impl Desktop {
             ) {
                 ui.separator();
                 if self.simulated_pair() {
-                    badge(ui, "Simulated · Present", pal.alternate);
+                    badge(ui, lang.text("Simulated · Present"), pal.alternate);
                 } else {
                     timing_selector(ui, &mut self.prefs.timing);
                 }
@@ -366,7 +373,10 @@ impl Desktop {
                 if ui.available_width() > 145. {
                     small(
                         ui,
-                        format!("{} rows  ·  {} s", run.frames.len(), number(duration, 2)),
+                        lang.message(
+                            "{} rows  ·  {} s",
+                            [run.frames.len().to_string(), number(duration, 2)],
+                        ),
                     );
                 }
             });
@@ -376,7 +386,7 @@ impl Desktop {
                 .charts
                 .insights
                 .get_or_insert_with(|| crate::insights::report(run));
-            match insights::show(ui, report) {
+            match insights::show(ui, report, lang) {
                 Some(insights::Open::Spike(time_s)) => {
                     self.range = Some(crate::model::Window {
                         start_s: time_s - 1.,

@@ -78,11 +78,16 @@ pub fn launch(mut paths: Vec<PathBuf>) -> eframe::Result {
     eframe::run_native(
         "RustCap",
         options(launch.opaque),
-        Box::new(move |_| {
+        Box::new(move |_creation| {
             let mut desktop = Desktop::with_paths(paths, launch.mode);
             launch.apply(&mut desktop);
             #[cfg(windows)]
-            desktop.updates.activate();
+            {
+                desktop.updates.activate();
+                if !launch.replay && !desktop.opaque {
+                    desktop.restore_game_key(&_creation.egui_ctx);
+                }
+            }
             Ok(Box::new(Host(desktop)))
         }),
     )
@@ -125,7 +130,10 @@ impl Drop for Host {
 }
 
 fn settle(app: &mut Desktop, deadline: Instant) {
+    #[cfg(windows)]
+    app.game_media.abort();
     app.hotkeys = None;
+    app.overlay_key = None;
     app.live.hud = false;
     app.designs.hide();
     app.live.stop(); // cancels countdowns before a call to poll can start one

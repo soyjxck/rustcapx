@@ -392,7 +392,7 @@ pub(super) struct ListArgs {
 }
 
 #[derive(Debug, Args)]
-#[command(group(clap::ArgGroup::new("sensor_source").multiple(true).args(["sensors", "hwinfo", "logical_cpu"])))]
+#[command(group(clap::ArgGroup::new("sensor_source").multiple(true).args(["sensors", "hwinfo", "logical_cpu", "rustburner"])))]
 pub(super) struct CaptureArgs {
     /// PresentMon 2 console executable to run
     #[arg(
@@ -422,6 +422,10 @@ pub(super) struct CaptureArgs {
     /// Read an existing HWiNFO shared memory feed. Never starts HWiNFO.
     #[arg(long)]
     pub hwinfo: bool,
+
+    /// Use the indicated RustBurner GPU and its CPU and RAM feed. Requires sharing in RustBurner.
+    #[arg(long, value_name="GPU", conflicts_with_all=["sensors", "hwinfo"], value_parser=clap::value_parser!(u32).range(0..=31))]
+    pub rustburner: Option<u32>,
 
     /// Sample up to 128 logical processors using Windows counters, at most once a second
     #[arg(long)]
@@ -881,6 +885,7 @@ mod tests {
                 && !args.sensors
                 && !args.hwinfo
                 && !args.logical_cpu
+                && args.rustburner.is_none()
                 && args.presentmon.is_none()
         );
         let Ok(Command::Capture(cpu)) = parse_capture("--native --logical-cpu --sensor-ms 1000")
@@ -888,6 +893,16 @@ mod tests {
             panic!("processor readings rejected");
         };
         assert!(cpu.logical_cpu && !cpu.hwinfo && !cpu.sensors);
+        let Ok(Command::Capture(rb)) =
+            parse_capture("--native --rustburner 2 --logical-cpu --sensor-ms 250")
+        else {
+            panic!("RustBurner-only hardware selection rejected");
+        };
+        assert_eq!(rb.rustburner, Some(2));
+        assert!(rb.logical_cpu && !rb.sensors && !rb.hwinfo);
+        assert!(parse_capture("--native --rustburner 0 --hwinfo").is_err());
+        assert!(parse_capture("--native --rustburner 0 --sensors").is_err());
+        assert!(parse_capture("--native --rustburner 32").is_err());
         assert!(parse_capture("--native --logical-cpu --sensors --hwinfo").is_ok());
         let Ok(Command::Capture(shared)) = parse_capture("--native --hwinfo --sensor-ms 500")
         else {

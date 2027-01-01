@@ -23,6 +23,51 @@ pub(super) struct EditDetails {
     gpu: String,
 }
 
+/// Keep file names aligned across the list. The unsaved state gets a
+/// dedicated label so a long imported title cannot obscure it.
+fn record_summary(ui: &mut Ui, r: &Record) -> bool {
+    let pal = colors(ui);
+    ui.spacing_mut().item_spacing.y = 3.;
+    let label = display_name(&r.data);
+    let opened = ui
+        .horizontal(|ui| {
+            if r.unsaved {
+                badge(ui, "Unsaved", pal.gold);
+            }
+            let style = RichText::new(label)
+                .font(record_title_font(ui))
+                .color(pal.text);
+            ui.add(Label::new(style).truncate().sense(egui::Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(label)
+                .clicked()
+        })
+        .inner;
+    let count = r.data.runs.len();
+    let total = r
+        .data
+        .runs
+        .iter()
+        .map(|run| run.frames.len())
+        .sum::<usize>();
+    let info = if r.prior_version {
+        "Earlier snapshot".to_owned()
+    } else if r.example {
+        "Includes synthetic data".to_owned()
+    } else if let Some(p) = &r.path {
+        format_path(p)
+    } else {
+        "In memory".to_owned()
+    };
+    let caption = format!(
+        "{count} run{}  ·  {total} frames  ·  {info}",
+        if count == 1 { "" } else { "s" }
+    );
+    ui.add(Label::new(RichText::new(&caption).color(pal.muted).size(13.)).truncate())
+        .on_hover_text(r.path.as_ref().map_or(caption, |p| p.display().to_string()));
+    opened
+}
+
 impl Desktop {
     pub(super) fn library_page(&mut self, ui: &mut Ui) {
         let pal = colors(ui);
@@ -53,128 +98,94 @@ impl Desktop {
             let mut close = None;
             let mut details = None;
             let mut toggle = None;
+            ui.separator();
             for r in self.records.iter().rev() {
-                ui.separator();
                 ui.push_id(r.id, |ui| {
-                    ui.horizontal(|ui| {
-                        let label = display_name(&r.data);
-                        let active = r.id == self.current.record;
-                        let target = Selection {
-                            record: r.id,
-                            run: if active {
-                                self.current.run
-                            } else {
-                                primary(&r.data)
-                            },
-                        };
-                        let width = ui.available_width();
-                        ui.allocate_ui_with_layout(
-                            egui::vec2((width - 338.).max(192.), 0.),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                ui.set_width((width - 338.).max(192.));
-                                ui.spacing_mut().item_spacing.y = 5.;
-                                ui.horizontal(|ui| {
-                                    dot(ui, if active { pal.good } else { pal.muted });
-                                    let style = RichText::new(label)
-                                        .size(16.)
-                                        .color(if active { pal.trace } else { pal.text })
-                                        .strong();
-                                    if ui
-                                        .add(
-                                            Label::new(style)
-                                                .truncate()
-                                                .sense(egui::Sense::click()),
+                    let active = r.id == self.current.record;
+                    let target = Selection {
+                        record: r.id,
+                        run: if active {
+                            self.current.run
+                        } else {
+                            primary(&r.data)
+                        },
+                    };
+                    let row = egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(13, 8))
+                        .corner_radius(13)
+                        .fill(if active { pal.stripe } else { pal.panel })
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let width = (ui.available_width() - 344.).max(192.);
+                                if ui
+                                    .allocate_ui_with_layout(
+                                        egui::vec2(width, 0.),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.set_width(width);
+                                            record_summary(ui, r)
+                                        },
+                                    )
+                                    .inner
+                                {
+                                    select = Some(target);
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if r.id != 1
+                                        && !r.unsaved
+                                        && ui
+                                            .button("Close")
+                                            .on_hover_text("Remove from the workspace only")
+                                            .clicked()
+                                    {
+                                        close = Some(r.id);
+                                    }
+                                    if r.unsaved
+                                        && ui
+                                            .add_enabled(
+                                                !self.jobs.writing(),
+                                                secondary("Discard…"),
+                                            )
+                                            .on_hover_text(
+                                                "Discard this unsaved workspace copy only",
+                                            )
+                                            .clicked()
+                                    {
+                                        self.discard_record = Some(r.id);
+                                    }
+                                    if ui.button("Edit").clicked() {
+                                        details = Some(EditDetails {
+                                            id: r.id,
+                                            title: r.data.title.clone(),
+                                            comment: r.data.comment.clone(),
+                                            cpu: r.data.cpu.clone(),
+                                            gpu: r.data.gpu.clone(),
+                                        });
+                                    }
+                                    let pinned = self.pins.contains(&target);
+                                    let verb = if pinned { "Pinned" } else { "Pin" };
+                                    let title = if r.data.runs.len() == 1 {
+                                        verb.to_owned()
+                                    } else {
+                                        format!("{verb} run {}", target.run + 1)
+                                    };
+                                    if option(ui, &title, pinned)
+                                        .on_hover_text(
+                                            "Toggle this run in Compare. The first pin is the baseline.",
                                         )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text(label)
                                         .clicked()
                                     {
+                                        toggle = Some(target);
+                                    }
+                                    if ui.button("View").clicked() {
                                         select = Some(target);
                                     }
                                 });
-                                let count = r.data.runs.len();
-                                let total = r
-                                    .data
-                                    .runs
-                                    .iter()
-                                    .map(|run| run.frames.len())
-                                    .sum::<usize>();
-                                let info = if r.prior_version {
-                                    "Earlier snapshot".to_owned()
-                                } else if r.example {
-                                    "Includes synthetic data".to_owned()
-                                } else if let Some(p) = &r.path {
-                                    format_path(p)
-                                } else {
-                                    "In memory".to_owned()
-                                };
-                                let state = if r.unsaved { "Unsaved  ·  " } else { "" };
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(format!(
-                                            "{state}{count} run{}  ·  {total} frames  ·  {info}",
-                                            if count == 1 { "" } else { "s" }
-                                        ))
-                                        .color(pal.muted)
-                                        .size(13.),
-                                    )
-                                    .truncate(),
-                                )
-                                .on_hover_text(
-                                    r.path
-                                        .as_ref()
-                                        .map_or_else(|| info.clone(), |p| p.display().to_string()),
-                                );
-                            },
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if r.id != 1
-                                && !r.unsaved
-                                && ui
-                                    .button("Close")
-                                    .on_hover_text("Remove from the workspace only")
-                                    .clicked()
-                            {
-                                close = Some(r.id);
-                            }
-                            if r.unsaved
-                                && ui
-                                    .add_enabled(!self.jobs.writing(), secondary("Discard…"))
-                                    .on_hover_text("Discard this unsaved workspace copy only")
-                                    .clicked()
-                            {
-                                self.discard_record = Some(r.id);
-                            }
-                            if ui.button("Edit").clicked() {
-                                details = Some(EditDetails {
-                                    id: r.id,
-                                    title: r.data.title.clone(),
-                                    comment: r.data.comment.clone(),
-                                    cpu: r.data.cpu.clone(),
-                                    gpu: r.data.gpu.clone(),
-                                });
-                            }
-                            let pinned = self.pins.contains(&target);
-                            let verb = if pinned { "Pinned" } else { "Pin" };
-                            let title = if r.data.runs.len() == 1 {
-                                verb.to_owned()
-                            } else {
-                                format!("{verb} run {}", target.run + 1)
-                            };
-                            if option(ui, &title, pinned)
-                                .on_hover_text(
-                                    "Toggle this run in Compare. The first pin is the baseline.",
-                                )
-                                .clicked()
-                            {
-                                toggle = Some(target);
-                            }
-                            if ui.button("View").clicked() {
-                                select = Some(target);
-                            }
+                            });
                         });
-                    });
+                    if active {
+                        selection_mark(ui.painter(), row.response.rect);
+                    }
                 });
             }
             if let Some(s) = toggle {

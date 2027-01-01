@@ -129,10 +129,10 @@ fn configure(ctx: &Context, theme: egui::Theme) {
     });
 }
 
-/// One line of text that ends in an ellipsis where it would leave `width`.
-fn one_line(p: &Painter, text: &str, size: f32, color: Color32, width: f32) -> Arc<Galley> {
-    let mut job = LayoutJob::simple_singleline(text.to_owned(), body(p, size), color);
-    job.wrap = TextWrapping::truncate_at_width(width);
+/// Keep the original text in the galley for assistive tools, even when it is elided.
+fn one_line(p: &Painter, text: &str, font: FontId, color: Color32, width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = TextWrapping::truncate_at_width(width.max(0.));
     p.layout_job(job)
 }
 
@@ -159,32 +159,57 @@ pub(super) fn heading(ui: &mut Ui, title: &str, size: f32) -> Response {
 }
 
 pub(super) fn panel(ui: &Ui) -> Frame {
-    panel_frame(colors(ui))
+    let frame = panel_frame(colors(ui));
+    if ui.ctx().content_rect().width() < 1080. || ui.ctx().content_rect().height() < 700. {
+        frame
+            .inner_margin(Margin::symmetric(16, 14))
+            .corner_radius(18)
+    } else {
+        frame
+    }
 }
 pub(super) fn panel_frame(pal: &Palette) -> Frame {
     Frame::new()
         .fill(pal.panel)
-        .inner_margin(Margin::symmetric(21, 17))
+        .inner_margin(Margin::symmetric(20, 17))
         .corner_radius(ROUND)
 }
 
+pub(super) fn record_title_font(ui: &Ui) -> FontId {
+    bold(ui.painter(), 16.)
+}
+
 pub(super) fn section(ui: &mut Ui, title: &str) {
-    heading(ui, title, 16.);
+    heading(ui, title, 17.);
 }
 pub(super) fn small(ui: &mut Ui, message: impl Into<String>) -> Response {
     ui.label(RichText::new(message).color(colors(ui).muted).size(13.))
 }
 pub(super) fn badge(ui: &mut Ui, title: &str, color: Color32) {
-    // Imported text can be any length. Without a limit it would run out of its panel.
-    let room = (ui.available_width() - 16.).max(160.);
-    let text = one_line(ui.painter(), title, 12.5, color, room);
-    let (rect, response) = ui.allocate_exact_size(text.size() + vec2(18., 8.), Sense::hover());
+    // A wrapping row can move an intact badge onto its next line. The fixed
+    // header must fit even a very long status into the remaining space.
+    let width = if ui.layout().main_wrap {
+        ui.max_rect().width()
+    } else {
+        ui.available_width()
+    }
+    .max(0.);
+    let inset = (width * 0.1).min(9.);
+    let text = one_line(
+        ui.painter(),
+        title,
+        body(ui.painter(), 12.5),
+        color,
+        width - inset * 2.,
+    );
+    let size = vec2((text.size().x + inset * 2.).min(width), text.size().y + 8.);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), title));
     let cut = text.elided;
     if ui.is_rect_visible(rect) {
-        let p = ui.painter();
+        let p = ui.painter_at(rect);
         p.rect_filled(rect, 12, badge_fill(color));
-        p.galley(rect.min + vec2(9., 4.), text, color);
+        p.galley(rect.min + vec2(inset, 4.), text, color);
     }
     if cut {
         response.on_hover_text(title);
@@ -283,6 +308,7 @@ pub(super) fn appearance_button(
     let center = rect.center();
     let stroke = Stroke::new(1.5_f32, ink);
     p.circle_filled(center, 17., fill);
+    p.circle_stroke(center, 16.5, Stroke::new(1.0_f32, pal.border));
     focus_ring(p, &response, rect);
     match next {
         Appearance::Light => {
@@ -335,7 +361,11 @@ impl Tone {
                 pal.on_chosen,
             ),
             Self::Plain => (background, pal.text),
-            Self::Stop => (if down || over { pal.hover } else { pal.above }, pal.red),
+            Self::Stop if down => (pal.red, pal.on_chosen),
+            Self::Stop => {
+                let base = if over { pal.above } else { pal.panel };
+                (base.blend(badge_fill(pal.red)), pal.red)
+            }
         }
     }
 }
@@ -355,29 +385,62 @@ pub(super) fn tool(glyph: Glyph, title: &str, tone: Tone) -> Tool<'_> {
 impl Widget for Tool<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let p = ui.painter();
-        let font = if self.tone == Tone::Primary {
-            bold(p, 14.)
+        let compact = ui.ctx().content_rect().width() < 1080.;
+        let (size, pad, gap) = if compact {
+            (13., 10., 5.)
         } else {
-            body(p, 14.)
+            (14., 14., 7.)
         };
-        let text = p.layout_no_wrap(self.title.to_owned(), font, Color32::PLACEHOLDER);
-        let content = 16. + 7. + text.size().x;
-        let (rect, response) = ui.allocate_exact_size(vec2(content + 28., 34.), Sense::click());
+        let font = if self.tone == Tone::Primary {
+            bold(p, size)
+        } else {
+            body(p, size)
+        };
+        let chrome = pad * 2. + 16. + gap;
+        let text = one_line(
+            p,
+            self.title,
+            font,
+            Color32::PLACEHOLDER,
+            ui.available_width() - chrome,
+        );
+        let cut = text.elided;
+        let width = (chrome + text.size().x).min(ui.available_width().max(0.));
+        let (rect, response) = ui.allocate_exact_size(vec2(width, 34.), Sense::click());
         response
             .widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), self.title));
         if ui.is_rect_visible(rect) {
+            let pal = colors(ui);
             let (fill, ink) = self.tone.colors(
-                colors(ui),
+                pal,
                 response.hovered(),
                 response.is_pointer_button_down_on(),
             );
             let p = ui.painter();
             p.rect_filled(rect, PILL, fill);
+            if self.tone == Tone::Plain {
+                let edge = if response.hovered() {
+                    pal.edge
+                } else {
+                    pal.border
+                };
+                p.rect_stroke(rect, PILL, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
+            }
             focus_ring(p, &response, rect);
-            let (left, middle) = (rect.left() + 14., rect.center().y);
-            self.glyph.paint(p, pos2(left + 8., middle), 16., ink);
-            p.galley(pos2(left + 23., middle - text.size().y / 2.), text, ink);
+            let p = ui.painter_at(rect);
+            let (left, middle) = (rect.left() + pad, rect.center().y);
+            self.glyph.paint(&p, pos2(left + 8., middle), 16., ink);
+            p.galley(
+                pos2(left + 16. + gap, middle - text.size().y / 2.),
+                text,
+                ink,
+            );
         }
+        let response = if cut {
+            response.on_hover_text(self.title)
+        } else {
+            response
+        };
         response.on_hover_cursor(CursorIcon::PointingHand)
     }
 }
@@ -392,29 +455,32 @@ pub(super) fn dot(ui: &mut Ui, color: Color32) {
     ui.painter().circle_filled(r.center(), 3.4, color);
 }
 
-/// Readings side by side on one strip, so that a row costs less height than single cards.
-/// Heading and value
-/// share their left edge, and the unit stands on the baseline of its value.
+/// Keep units on the same baseline and reserve space for them before fitting
+/// a reading. A sensor with a very long value should never push its unit out.
 pub(super) fn metric_row(ui: &mut Ui, metrics: &[(&str, String, &str, &str)]) {
     let pal = colors(ui);
-    const HEIGHT: f32 = 88.;
-    const INSET: f32 = 20.;
     if metrics.is_empty() {
         return;
     }
-    let columns = if ui.available_width() < 620. {
-        metrics.len().min(2)
+    let compact = ui.ctx().content_rect().height() < 700. || ui.available_width() < 850.;
+    let (height, inset, points) = if compact {
+        (78., 16., 30.)
     } else {
-        metrics.len()
+        (88., 20., 34.)
     };
-    let rows = metrics.len().div_ceil(columns);
-    let size = vec2(ui.available_width(), HEIGHT * rows as f32);
+    let capacity = ((ui.available_width() / 150.) as usize).max(1);
+    let rows = metrics.len().div_ceil(capacity);
+    let columns = metrics.len().div_ceil(rows);
+    let size = vec2(ui.available_width(), height * rows as f32);
     let (strip, response) = ui.allocate_exact_size(size, Sense::hover());
     let rule = Stroke::new(1.0_f32, pal.border);
-    ui.painter().rect_filled(strip, ROUND, pal.panel);
-    let size = vec2(strip.width() / columns as f32, HEIGHT);
+    ui.painter()
+        .rect_filled(strip, if compact { 18 } else { ROUND }, pal.panel);
     for (index, (heading, value, unit, hint)) in metrics.iter().enumerate() {
         let (column, row) = (index % columns, index / columns);
+        // The last row can have fewer readings. Fill the strip all the way across.
+        let count = columns.min(metrics.len() - row * columns);
+        let size = vec2(strip.width() / count as f32, height);
         let corner = strip.min + vec2(column as f32, row as f32) * size;
         let cell = Rect::from_min_size(corner, size);
         let p = ui.painter();
@@ -428,41 +494,56 @@ pub(super) fn metric_row(ui: &mut Ui, metrics: &[(&str, String, &str, &str)]) {
         if row > 0 {
             p.hline(cell.x_range(), cell.top(), rule);
         }
-        let left = cell.left() + INSET;
-
-        let room = cell.width() - 2. * INSET;
-        let title = one_line(p, heading, 14., pal.muted, room);
-        p.galley(pos2(left, cell.top() + 14.), title, pal.muted);
-        let unit = p.layout_no_wrap((*unit).to_owned(), body(p, 14.), pal.muted);
-        let room = room - unit.size().x - 6.;
-        let mut reading = p.layout_no_wrap(value.clone(), body(p, 36.), pal.text);
+        let left = cell.left() + inset;
+        let room = (cell.width() - 2. * inset).max(0.);
+        let title = one_line(p, heading, body(p, 13.5), pal.muted, room);
+        let suffix = one_line(p, unit, body(p, 13.5), pal.muted, room * 0.45);
+        let room = room - suffix.size().x - 6.;
+        let mut reading = p.layout_no_wrap(value.clone(), bold(p, points), pal.text);
         if reading.size().x > room {
-            let font = (36. * room / reading.size().x).clamp(15., 36.);
-            reading = p.layout_no_wrap(value.clone(), body(p, font), pal.text);
+            let font = (points * room / reading.size().x.max(1.)).clamp(16., points);
+            reading = one_line(p, value, bold(p, font), pal.text, room);
         }
-        let line = cell.top() + 68.;
+        let line = cell.bottom() - if compact { 16. } else { 19. };
         let end = left + reading.size().x;
         let at = pos2(left, line - baseline(&reading));
-        // Nothing may run into the next reading, however narrow the window is.
+        let cut = title.elided || reading.elided || suffix.elided;
         let p = ui.painter_at(cell);
+        p.galley(
+            pos2(left, cell.top() + if compact { 12. } else { 14. }),
+            title,
+            pal.muted,
+        );
         p.galley(at, reading, pal.text);
-        p.galley(pos2(end + 6., line - baseline(&unit)), unit, pal.muted);
+        p.galley(pos2(end + 6., line - baseline(&suffix)), suffix, pal.muted);
 
         let spot = ui.interact(cell, response.id.with(index), Sense::hover());
         spot.widget_info(|| {
             WidgetInfo::labeled(
                 WidgetType::Label,
                 ui.is_enabled(),
-                format!("{heading} {value}"),
+                format!("{heading} {value} {unit}"),
             )
         });
-        spot.on_hover_text(*hint);
+        if cut {
+            spot.on_hover_text(format!("{heading}  {value} {unit}\n{hint}"));
+        } else {
+            spot.on_hover_text(*hint);
+        }
     }
 }
 
 /// Alt shows the number of every page, which Alt also opens. AltGr is for typing.
 fn page_keys_shown(ui: &Ui) -> bool {
     ui.input(|i| i.modifiers.alt && !i.modifiers.ctrl)
+}
+
+/// A persistent selection mark distinguishes the current destination from a
+/// hovered one, including on displays where the two gray fills look alike.
+pub(super) fn selection_mark(p: &Painter, rect: Rect) {
+    let center = pos2(rect.left() + 2., rect.center().y);
+    let bar = Rect::from_center_size(center, vec2(3., (rect.height() * 0.38).min(24.)));
+    p.rect_filled(bar, 2, for_painter(p).text);
 }
 
 pub(super) fn nav_item(
@@ -475,19 +556,34 @@ pub(super) fn nav_item(
     let pal = colors(ui);
     let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let p = ui.painter();
+    let compact = height < 48.;
     let ink = if selected || res.hovered() {
         pal.text
     } else {
         pal.muted
     };
     if selected || res.hovered() {
-        p.rect_filled(rect, 17, if selected { pal.above } else { pal.pressed });
+        let fill = if res.is_pointer_button_down_on() {
+            pal.pressed
+        } else if selected {
+            pal.above
+        } else {
+            pal.stripe
+        };
+        p.rect_filled(rect, if compact { 13 } else { 17 }, fill);
+    }
+    if selected {
+        selection_mark(p, rect);
     }
     focus_ring(p, &res, rect);
     let middle = rect.center();
-    let compact = height < 48.;
-    let font = if selected { bold(p, 12.) } else { body(p, 12.) };
-    let label = p.layout_no_wrap(lang.text(page.label()).to_owned(), font, ink);
+    let size = if compact { 12. } else { 12.5 };
+    let font = if selected {
+        bold(p, size)
+    } else {
+        body(p, size)
+    };
+    let label = one_line(p, lang.text(page.label()), font, ink, rect.width() - 3.);
     let gap = if compact { 2. } else { 4. };
     let icon = if compact { 17. } else { 20. };
     let top = middle.y - (icon + gap + label.size().y) / 2.;
@@ -556,16 +652,28 @@ pub(super) fn brand(ui: &mut Ui) {
 
 pub(super) fn rail_value(ui: &mut Ui, value: &str, caption: &str, color: Color32) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::hover());
+    response.widget_info(|| {
+        WidgetInfo::labeled(
+            WidgetType::Label,
+            ui.is_enabled(),
+            format!("{caption} {value}"),
+        )
+    });
     let p = ui.painter();
-    let value = p.layout_no_wrap(value.to_owned(), bold(p, 18.0), color);
+    let pal = colors(ui);
+    p.hline(
+        (rect.left() + 8.)..=(rect.right() - 8.),
+        rect.top(),
+        Stroke::new(1.0_f32, pal.border),
+    );
+    let value = one_line(p, value, bold(p, 18.), color, rect.width());
+    let caption = one_line(p, caption, body(p, 12.), pal.muted, rect.width());
     let center = rect.center();
-    p.galley(center - value.size() / 2. - vec2(0., 8.), value, color);
-    p.text(
-        center + vec2(0., 11.),
-        Align2::CENTER_CENTER,
+    p.galley(center - value.size() / 2. - vec2(0., 6.), value, color);
+    p.galley(
+        center - caption.size() / 2. + vec2(0., 12.),
         caption,
-        body(p, 12.),
-        colors(ui).faint,
+        pal.muted,
     );
     response
 }
@@ -762,9 +870,50 @@ mod tests {
     fn a_long_imported_text_does_not_widen_its_badge_beyond_the_page() {
         let pal = &crate::palette::DARK;
         let title = "x".repeat(400);
-        let found = labels(500., |ui| badge(ui, &title, pal.neutral));
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].0, title);
-        assert!(found[0].1.right() <= 500., "{found:?}");
+        for width in [92., 156., 500.] {
+            let found = labels(width, |ui| badge(ui, &title, pal.neutral));
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].0, title);
+            assert!(found[0].1.right() <= width, "{found:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_reading_leaves_its_unit_inside_its_own_column() {
+        let value = "9".repeat(45);
+        let found = labels(300., |ui| {
+            metric_row(
+                ui,
+                &[
+                    ("Maximum", value.clone(), "ms", ""),
+                    ("Average", "95".into(), "fps", ""),
+                ],
+            );
+        });
+        let unit = found.iter().find(|(text, _)| text == "ms").unwrap().1;
+        let reading = found.iter().find(|(text, _)| text == &value).unwrap().1;
+        assert!(
+            unit.right() <= 150. && reading.right() <= unit.left(),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn translated_tools_fit_the_space_reserved_in_a_compact_header() {
+        for lang in crate::desktop::language::Language::ALL {
+            for (title, glyph, width) in [
+                ("Open record…", Glyph::Open, 156.),
+                ("Save copy", Glyph::Save, 118.),
+            ] {
+                let label = lang.text(title);
+                let found = labels(width, |ui| {
+                    let button = ui.add(tool(glyph, label, Tone::Plain));
+                    assert!(button.rect.right() <= width);
+                });
+                assert_eq!(found.len(), 1, "{label}");
+                assert_eq!(found[0].0, label);
+                assert!(found[0].1.right() <= width, "{found:?}");
+            }
+        }
     }
 }

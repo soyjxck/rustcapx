@@ -5,7 +5,7 @@
 //! would get lost: its event loop (winit) takes every message from the thread's queue and drops
 //! the ones that belong to no window.
 
-use super::{Action, Modifiers, Shortcut, Shortcuts};
+use super::{Action, Key, Modifiers, Shortcut, Shortcuts};
 use anyhow::{Context, Result};
 use std::{
     io,
@@ -37,6 +37,13 @@ pub struct Hotkeys {
     thread: Option<JoinHandle<()>>,
 }
 
+#[derive(Clone, Copy)]
+enum Bindings {
+    Capture,
+    Overlay,
+    Both,
+}
+
 impl Hotkeys {
     /// Registers both hotkeys, or none if one of them is taken.
     pub fn register() -> Result<Self> {
@@ -56,11 +63,32 @@ impl Hotkeys {
         overlay: bool,
         wake: impl Fn() + Send + 'static,
     ) -> Result<Self> {
+        let bindings = if overlay {
+            Bindings::Both
+        } else {
+            Bindings::Capture
+        };
+        Self::register_bindings(shortcuts, bindings, wake)
+    }
+
+    /// The game shortcut can operate without registering a capture key.
+    pub(crate) fn register_overlay(
+        shortcuts: Shortcuts,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<Self> {
+        Self::register_bindings(shortcuts, Bindings::Overlay, wake)
+    }
+
+    fn register_bindings(
+        shortcuts: Shortcuts,
+        bindings: Bindings,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<Self> {
         let (send_action, actions) = mpsc::sync_channel(8);
         let (send_ready, ready) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("hotkeys".to_owned())
-            .spawn(move || listen(&send_action, &send_ready, shortcuts, overlay, wake))
+            .spawn(move || listen(&send_action, &send_ready, shortcuts, bindings, wake))
             .context("could not start the hotkey thread")?;
         let thread_id = ready.recv().context("the hotkey thread ended early")??;
         Ok(Self {
@@ -95,14 +123,14 @@ fn listen(
     actions: &SyncSender<Action>,
     ready: &Sender<Result<u32>>,
     shortcuts: Shortcuts,
-    overlay: bool,
+    bindings: Bindings,
     wake: impl Fn(),
 ) {
     let mut message = MSG::default();
     // SAFETY: `message` is writable. The call creates the queue that WM_QUIT is posted to.
     unsafe { PeekMessageW(&mut message, null_mut(), WM_USER, WM_USER, PM_NOREMOVE) };
 
-    let hotkeys = match register_keys(shortcuts, overlay, Hotkey::register) {
+    let _hotkeys = match register_keys(shortcuts, bindings, Hotkey::register) {
         Ok(hotkeys) => hotkeys,
         Err(error) => {
             _ = ready.send(Err(error));
@@ -117,7 +145,7 @@ fn listen(
     // SAFETY: `message` is writable. The result is 0 for WM_QUIT and -1 for an error.
     while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
         if message.message == WM_HOTKEY
-            && let Some(action) = action_of(message.wParam, hotkeys.len())
+            && let Some(action) = action_of(message.wParam, bindings)
         {
             match actions.try_send(action) {
                 Ok(()) => wake(),
@@ -132,33 +160,41 @@ fn listen(
 /// A registration guard drops on this thread if the next key is taken.
 fn register_keys<T>(
     keys: Shortcuts,
-    overlay: bool,
+    bindings: Bindings,
     mut register: impl FnMut(i32, Shortcut) -> Result<T>,
 ) -> Result<Vec<T>> {
     keys.validate()?;
-    let mut guards = vec![register(1, keys.capture)?];
-    if overlay {
+    let mut guards = Vec::with_capacity(2);
+    if !matches!(bindings, Bindings::Overlay) {
+        guards.push(register(1, keys.capture)?);
+    }
+    if !matches!(bindings, Bindings::Capture) {
         guards.push(register(2, keys.overlay)?);
     }
     Ok(guards)
 }
 
-fn action_of(id: WPARAM, registered: usize) -> Option<Action> {
+fn action_of(id: WPARAM, bindings: Bindings) -> Option<Action> {
     match id {
-        1 => Some(Action::Capture),
-        2 if registered == 2 => Some(Action::Overlay),
+        1 if !matches!(bindings, Bindings::Overlay) => Some(Action::Capture),
+        2 if !matches!(bindings, Bindings::Capture) => Some(Action::Overlay),
         _ => None,
     }
 }
 
 fn combination(binding: Shortcut) -> (HOT_KEY_MODIFIERS, u32) {
     let modifiers = match binding.modifiers {
+        Modifiers::None => 0,
+        Modifiers::Alt => MOD_ALT,
         Modifiers::CtrlShift => MOD_CONTROL | MOD_SHIFT,
         Modifiers::CtrlAlt => MOD_CONTROL | MOD_ALT,
         Modifiers::Ctrl => MOD_CONTROL,
         Modifiers::Shift => MOD_SHIFT,
     };
-    let key = u32::from(VK_F1) + u32::from(binding.function) - 1;
+    let key = match binding.key {
+        Key::Function(n) => u32::from(VK_F1) + u32::from(n) - 1,
+        Key::Letter(c) => u32::from(c),
+    };
     (modifiers | MOD_NOREPEAT, key)
 }
 
@@ -190,14 +226,17 @@ impl Drop for Hotkey {
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F10, VK_F11, VK_F24};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F11, VK_F24};
 
     #[test]
     fn defaults_and_custom_modifiers_always_disable_repeat() {
         let keys = Shortcuts::default();
-        let default_mask = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
+        let default_mask = MOD_NOREPEAT;
         assert_eq!(combination(keys.capture), (default_mask, u32::from(VK_F11)));
-        assert_eq!(combination(keys.overlay), (default_mask, u32::from(VK_F10)));
+        assert_eq!(
+            combination(keys.overlay),
+            (MOD_ALT | MOD_NOREPEAT, u32::from('O'))
+        );
         for (modifiers, mask) in [
             (Modifiers::Ctrl, MOD_CONTROL),
             (Modifiers::Shift, MOD_SHIFT),
@@ -205,7 +244,7 @@ mod tests {
         ] {
             let last = Shortcut {
                 modifiers,
-                function: 24,
+                key: Key::Function(24),
             };
             assert_eq!(combination(last), (mask | MOD_NOREPEAT, u32::from(VK_F24)));
         }
@@ -214,16 +253,20 @@ mod tests {
     #[test]
     fn actions_remain_distinct_even_when_only_the_modifiers_differ() {
         let mut keys = Shortcuts::default();
-        keys.capture.function = keys.overlay.function;
+        keys.capture.key = keys.overlay.key;
         keys.capture.modifiers = Modifiers::Ctrl;
-        let registered = register_keys(keys, true, |id, key| Ok((id, key))).unwrap();
+        let registered = register_keys(keys, Bindings::Both, |id, key| Ok((id, key))).unwrap();
         assert_eq!(registered, [(1, keys.capture), (2, keys.overlay)]);
-        assert_eq!(action_of(1, registered.len()), Some(Action::Capture));
-        assert_eq!(action_of(2, registered.len()), Some(Action::Overlay));
-        assert_eq!(action_of(usize::MAX, registered.len()), None);
-        let opaque = register_keys(keys, false, |id, key| Ok((id, key))).unwrap();
+        assert_eq!(action_of(1, Bindings::Both), Some(Action::Capture));
+        assert_eq!(action_of(2, Bindings::Both), Some(Action::Overlay));
+        assert_eq!(action_of(usize::MAX, Bindings::Both), None);
+        let opaque = register_keys(keys, Bindings::Capture, |id, key| Ok((id, key))).unwrap();
         assert_eq!(opaque, [(1, keys.capture)]);
-        assert_eq!(action_of(2, opaque.len()), None);
+        assert_eq!(action_of(2, Bindings::Capture), None);
+        let game = register_keys(keys, Bindings::Overlay, |id, key| Ok((id, key))).unwrap();
+        assert_eq!(game, [(2, keys.overlay)]);
+        assert_eq!(action_of(1, Bindings::Overlay), None);
+        assert_eq!(action_of(2, Bindings::Overlay), Some(Action::Overlay));
     }
 
     #[test]
@@ -236,7 +279,7 @@ mod tests {
         }
         let held = Cell::new(false);
         let mut keys = Shortcuts::default();
-        let result = register_keys(keys, true, |id, _| {
+        let result = register_keys(keys, Bindings::Both, |id, _| {
             if id == 2 {
                 assert!(held.get());
                 anyhow::bail!("already taken");
@@ -246,7 +289,9 @@ mod tests {
         });
         assert!(result.is_err() && !held.get());
         keys.capture = keys.overlay;
-        assert!(register_keys::<()>(keys, true, |_, _| panic!("invalid bindings")).is_err());
+        assert!(
+            register_keys::<()>(keys, Bindings::Both, |_, _| panic!("invalid bindings")).is_err()
+        );
     }
 
     #[test]

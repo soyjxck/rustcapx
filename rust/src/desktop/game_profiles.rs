@@ -474,7 +474,7 @@ mod tests {
         }
         assert!(!String::from_utf8_lossy(&saved).contains("PresentMon.exe"));
         let mut reopened = desktop(&dir);
-        assert_eq!(reopened.prefs.duration_s, 60);
+        assert_eq!(reopened.prefs.duration_s, 20);
         assert_eq!(reopened.prefs.source, Source::Native);
         reopened.game_profile_action(Action::Apply).unwrap();
         assert_eq!(reopened.prefs.source, Source::PresentMon);
@@ -554,7 +554,7 @@ mod tests {
         second.game_profile_action(Action::Confirm).unwrap();
         let before = fs::read(&first.profile.file).unwrap();
         assert!(first.game_profile_action(Action::Confirm).is_err());
-        assert_eq!(first.prefs.game_profiles[0].duration_s, 60);
+        assert_eq!(first.prefs.game_profiles[0].duration_s, 20);
         assert_eq!(fs::read(&first.profile.file).unwrap(), before);
         first.profile.save(&first.prefs).unwrap();
         assert_eq!(desktop(&dir).prefs.game_profiles[0].duration_s, 25);

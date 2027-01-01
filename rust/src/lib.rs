@@ -15,6 +15,8 @@ pub mod desktop;
 pub mod diagnostics;
 pub mod edit;
 pub mod export;
+#[cfg(all(windows, feature = "desktop"))]
+mod game_media;
 pub mod hwinfo;
 #[cfg(feature = "desktop")]
 mod icon;
@@ -37,6 +39,7 @@ pub mod power_log;
 pub mod recording;
 #[cfg(feature = "desktop")]
 pub mod report;
+pub mod rustburner;
 pub mod sensor_export;
 pub mod sensors;
 pub mod session_json;

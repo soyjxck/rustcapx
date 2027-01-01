@@ -25,8 +25,8 @@ authenticates the publisher or grants permission to ship.
 | Check | Limit |
 | --- | --- |
 | ZIP members, sidecar and every internal checksum, plus byte comparisons of `LICENSE` and `Cargo.lock` with this checkout | Anyone replacing the ZIP could also replace the checksums. Use the separate verifier for executables and the source fingerprint. |
-| All 152 rows in [the reviewed Windows inventory](notices/windows.json), including 129 program dependencies and 23 build-only dependencies. Each name, version, role, declared license, repository and locked archive checksum must match. | The inventory covers this x64 desktop configuration. Other targets and features need their own review. Compilation alone cannot establish what the linker retained. |
-| Every one of the 411 labels must have its reviewed SHA-256 after CRLF normalization and trimming outer whitespace. Identical texts may share a block. Dropping both a TSV entry and its notice still fails. | Source ranges identify reviewed excerpts. A scan for conventional filenames cannot find every embedded work. Reinspect source and generated code on changes. |
+| All 163 rows in [the reviewed Windows inventory](notices/windows.json), including 137 program dependencies and 26 build-only dependencies. Each name, version, role, declared license, repository and locked archive checksum must match. | The inventory covers this x64 desktop configuration. Other targets and features need their own review. Compilation alone cannot establish what the linker retained. |
+| Every one of the 434 labels must have its reviewed SHA-256 after CRLF normalization and trimming outer whitespace. Identical texts may share a block. Dropping both a TSV entry and its notice still fails. | Source ranges identify reviewed excerpts. A scan for conventional filenames cannot find every embedded work. Reinspect source and generated code on changes. |
 | Pinned upstream supplements, the [Host Grotesk notice](fonts/OFL-HostGrotesk.txt), four egui font notices, EGL and WGL headers and the eframe change notice | The Rust standard library HTML gets marker checks only. Compare it with the exact compiler used. |
 | Six expected TrueType files inside `rustcap.exe`. The two Host Grotesk instances must match this checkout. Four egui fonts must match pinned SHA-256 hashes. | This checks for the expected bytes. It cannot rule out additional fonts or artwork, or tell which assets appear on screen. |
 | Recognizable text for every declared alternative and one recorded selection per required group. Unexpected terms, changed fonts and additional reported static libraries stop the check. | The checks cover the known expressions in this build. They cannot interpret arbitrary SPDX or determine compliance. |
@@ -72,7 +72,7 @@ The ZIP keeps all the offered texts. For combined terms keep the following toget
 | `unicode-ident` | Apache-2.0 and Unicode-3.0 |
 | `epaint_default_fonts` | Apache-2.0, OFL-1.1 and Ubuntu-font-1.0, plus the individual font notices below |
 
-The 23 MIT blocks without a copyright line have separate `mit_evidence` entries. Twenty
+The 24 MIT blocks without a copyright line have separate `mit_evidence` entries. Twenty-one
 include the published `Cargo.toml` authors field. This identifies package authors only.
 `pin-project-lite` and `serde_json` publish no authors field, so the package preserves
 their original manifest sections and selects Apache-2.0. The remaining block is the

@@ -266,11 +266,25 @@ static void check_hud(void)
     status = rustcap_host_hud_create(VERSION, &hud);
     if (status == RUSTCAP_HOST_ERROR_UNSUPPORTED) {
         CHECK(hud == NULL);
+        CHECK(rustcap_host_hud_set_rustburner(hud, 0) == RUSTCAP_HOST_ERROR_UNSUPPORTED);
+        CHECK(rustcap_host_hud_rustburner_status(hud) == RUSTCAP_HOST_ERROR_UNSUPPORTED);
         CHECK(rustcap_host_hud_destroy(hud) == RUSTCAP_HOST_OK);
         printf("This build has no HUD.\n");
         return;
     }
     CHECK(status == RUSTCAP_HOST_OK && hud != NULL);
+
+    /* Select a feed without polling. Disable it again before drawing any synthetic pictures. */
+    CHECK(rustcap_host_hud_rustburner_status(hud) == RUSTCAP_HOST_ERROR_FAILED);
+    CHECK(rustcap_host_hud_set_rustburner(hud, 32) == RUSTCAP_HOST_ERROR_INVALID_ARGUMENT);
+#ifdef _WIN32
+    CHECK(rustcap_host_hud_set_rustburner(hud, 0) == RUSTCAP_HOST_OK);
+    CHECK(rustcap_host_hud_rustburner_status(hud) == RUSTCAP_HOST_ERROR_FAILED);
+    CHECK(rustcap_host_last_error()[0] != '\0');
+#else
+    CHECK(rustcap_host_hud_set_rustburner(hud, 0) == RUSTCAP_HOST_ERROR_UNSUPPORTED);
+#endif
+    CHECK(rustcap_host_hud_set_rustburner(hud, -1) == RUSTCAP_HOST_OK);
 
     for (i = 0; i < 240; i++) {
         intervals[i] = 8.0;

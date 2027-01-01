@@ -1,5 +1,6 @@
 #[cfg(any(windows, test))]
 mod detection;
+mod game_key;
 mod repeat;
 mod transition;
 use super::cues::{self, Cue};
@@ -192,6 +193,7 @@ impl Preview {
 }
 
 struct Recording {
+    probe: Option<transition::NativeProbe>,
     plan: Plan,
     automatic: bool,
     began: Instant,
@@ -235,6 +237,8 @@ type FolderCheck = (
 pub(super) struct Live {
     pub sensors: bool,
     pub hwinfo: bool,
+    pub rustburner: bool,
+    pub rustburner_gpu: u32,
     pub logical_cpu: bool,
     pub obs_enabled: bool,
     pub hud: bool,
@@ -244,6 +248,9 @@ pub(super) struct Live {
     pub gpu_feed: overlay::GpuFeed,
     pub monitor_only: bool,
     pub monitor_duration_s: Option<u64>,
+    native_retry: Option<transition::ApprovedConsole>,
+    quick_pid: Option<u32>,
+    resume_game: Option<game_key::Resume>,
     pub readout: overlay::Readout,
     pub(super) playback: Option<Playback>,
     pid: String,
@@ -261,6 +268,30 @@ pub(super) struct Live {
 }
 
 impl Live {
+    pub(super) fn rustburner_choice(&mut self, ui: &mut Ui, lang: super::language::Language) {
+        if choice(
+            ui,
+            lang.text("Read RustBurner"),
+            lang.text("Reuse CPU, RAM and GPU readings. Replaces the hardware and HWiNFO readers for this session."),
+            &mut self.rustburner,
+        ) && self.rustburner
+        {
+            self.sensors = false;
+            self.hwinfo = false;
+        }
+        if self.rustburner {
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label(lang.text("RustBurner GPU"));
+                ui.add(egui::DragValue::new(&mut self.rustburner_gpu).range(0..=31))
+                    .labelled_by(label.id);
+            });
+            small(
+                ui,
+                lang.text("In RustBurner, enable sharing under Settings → Integrations."),
+            );
+        }
+    }
+
     pub fn busy(&self) -> bool {
         self.recording() || self.countdown.is_some() || self.repeat.is_some()
     }
@@ -269,7 +300,7 @@ impl Live {
     }
     #[cfg(windows)]
     pub(super) fn hud_target(&self) -> Option<[i32; 2]> {
-        if !self.follow_display {
+        if !self.follow_display && self.quick_pid.is_none() {
             return None;
         }
         self.active.as_ref()?.fullscreen_corner
@@ -331,6 +362,12 @@ impl Live {
         } else if let Some(current) = &self.active {
             if current.stopping {
                 "Finishing…".into()
+            } else if current
+                .probe
+                .as_ref()
+                .is_some_and(transition::NativeProbe::draining)
+            {
+                "Checking native events…".into()
             } else if current.plan.source == Source::PresentMon && current.recorded_s.is_none() {
                 "Waiting for PresentMon…".into()
             } else {
@@ -345,6 +382,10 @@ impl Live {
         }
     }
     pub fn stop(&mut self) {
+        self.clear_game_monitor();
+        if self.countdown.is_some() || self.handoff.is_some() {
+            self.resume_game = None;
+        }
         #[cfg(windows)]
         self.disarm_detection();
         self.cancel_handoff();
@@ -392,7 +433,7 @@ impl Live {
         let replay = prefs.source == Source::Replay;
         Plan {
             source: prefs.source,
-            path: prefs.presentmon.clone(),
+            path: self.monitor_console(prefs),
             pid,
             duration: Duration::from_secs(if self.monitor_only && !replay {
                 self.monitor_duration_s
@@ -402,11 +443,12 @@ impl Live {
                 prefs.duration_s.clamp(1, if replay { 60 } else { 3600 })
             }),
             pc_latency: prefs.pc_latency,
-            sensors: Sampling::selected(
+            sensors: Sampling::for_capture(
                 prefs.sensor_ms,
                 self.sensors && !replay,
                 self.hwinfo && !replay,
                 self.logical_cpu && !replay,
+                (self.rustburner && !replay).then_some(self.rustburner_gpu),
             ),
             obs: self.obs_enabled && !replay,
             monitor_only: self.monitor_only && !replay,
@@ -492,6 +534,7 @@ impl Live {
     fn begin(&mut self, plan: Plan) -> Result<()> {
         let mut warnings = Vec::new();
         let began = Instant::now();
+        let probe = transition::NativeProbe::new(&plan);
         let backend = Backend::start(&plan)?;
         let recorder = plan
             .sensors
@@ -516,6 +559,7 @@ impl Live {
             }
         };
         self.active = Some(Recording {
+            probe,
             automatic: self.repeat.is_some(),
             hud_requested: Some(self.hud && plan.permits_hud()),
             plan,
@@ -557,6 +601,7 @@ impl Live {
             }
             self.begin(plan)?;
         }
+        self.probe_native_monitor();
         let Some(r) = &mut self.active else {
             return Ok(None);
         };
@@ -569,7 +614,6 @@ impl Live {
         let elapsed = r.began.elapsed().as_secs_f64();
         let target = r.plan.duration.as_secs_f64();
         if let Some(result) = r.backend.finish(elapsed, target, r.stopping) {
-            self.record_from_monitor = false;
             let mut done = self.active.take().unwrap();
             if let Some(mut feed) = done.feed.take() {
                 match feed.pause() {
@@ -580,6 +624,11 @@ impl Live {
                 }
             }
             self.readout = Default::default();
+            if self.retry_monitor(&mut done, &result)? {
+                return Ok(None);
+            }
+            self.record_from_monitor = false;
+            self.clear_game_monitor();
             let mut data = result?;
             ensure!(
                 data.runs.iter().any(|r| !r.frames.is_empty()),
@@ -775,6 +824,9 @@ impl Desktop {
                 lang.text("A separate, click-through window for capture, monitoring or replay. Exclusive fullscreen may hide it."),
                 &mut self.live.hud,
             );
+            if !self.live.hud {
+                self.live.stop_game_monitor();
+            }
             #[cfg(windows)]
             if self.live.hud && !self.live.replaying() && self.prefs.source != Source::Replay {
                 ui.checkbox(&mut self.live.follow_display, lang.text("Follow a borderless game across displays"))
@@ -818,6 +870,7 @@ impl Desktop {
     pub(super) fn advance_capture(&mut self) {
         self.advance_repetitions();
         let sounds = self.live.sound_enabled();
+        self.live.revoke_unselected(&self.prefs);
         match self.live.poll() {
             Ok(None) => {
                 if let Some(r) = &self.live.active
@@ -865,8 +918,13 @@ impl Desktop {
                 if !done.automatic || self.live.repeat.is_some() {
                     self.queue_series(done.setup);
                 }
+                self.return_to_game();
             }
-            Err(e) => self.capture_failure(e, sounds),
+            Err(e) => {
+                self.live.resume_game = None;
+                self.live.clear_game_monitor();
+                self.capture_failure(e, sounds)
+            }
         }
     }
 
@@ -933,6 +991,19 @@ impl Desktop {
         let lang = self.prefs.language;
         let pal = colors(ui);
         let busy = self.live.busy();
+        #[cfg(windows)]
+        {
+            let browse = panel(ui)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    self.game_media.show(ui, !busy, &|s| lang.text(s))
+                })
+                .inner;
+            if browse {
+                let result = self.picker(platform::select_folder);
+                self.game_media.folder_picked(result);
+            }
+        }
         if busy {
             let v = &self.live.readout;
             metric_row(
@@ -1112,6 +1183,7 @@ impl Desktop {
                 #[cfg(windows)]
                 if self.prefs.source == Source::Native && self.live.monitor_only {
                     self.automatic_control(ui);
+                    self.monitor_retry_control(ui);
                 } else {
                     self.live.disarm_detection();
                 }
@@ -1223,18 +1295,23 @@ impl Desktop {
                     }
                 }
                 ui.add_enabled_ui(!busy, |ui| {
-                    choice(
+                    if choice(
                         ui,
                         lang.text("Read hardware sensors"),
                         lang.text("Include available CPU, memory and GPU data."),
                         &mut self.live.sensors,
-                    );
-                    choice(
+                    ) && self.live.sensors {
+                        self.live.rustburner = false;
+                    }
+                    if choice(
                         ui,
                         lang.text("Read HWiNFO"),
                         lang.text("Requires shared memory enabled in HWiNFO."),
                         &mut self.live.hwinfo,
-                    );
+                    ) && self.live.hwinfo {
+                        self.live.rustburner = false;
+                    }
+                    self.live.rustburner_choice(ui, lang);
                     choice(
                         ui,
                         lang.text("Logical CPU loads"),
@@ -1275,6 +1352,16 @@ impl Desktop {
 
     pub(super) fn overlay_page(&mut self, ui: &mut Ui) {
         let lang = self.prefs.language;
+        #[cfg(windows)]
+        if !self.opaque {
+            panel(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.game_key_control(ui);
+                if !self.live.busy() {
+                    self.monitor_retry_control(ui);
+                }
+            });
+        }
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             self.overlay_toggle(ui);
@@ -1550,6 +1637,8 @@ mod tests {
         let mut live = Live {
             sensors: true,
             hwinfo: true,
+            rustburner: true,
+            rustburner_gpu: 2,
             logical_cpu: true,
             obs_enabled: true,
             monitor_only: true,

@@ -1,6 +1,9 @@
 //! Boundaries between idle, temporary monitoring and a saved recording.
 use super::*;
 
+mod monitor;
+pub(super) use monitor::{ApprovedConsole, NativeProbe};
+
 #[cfg(test)]
 mod tests;
 
@@ -39,6 +42,9 @@ pub(super) fn attach(data: &mut Session, details: Session) {
 impl Live {
     pub(in crate::desktop) fn cancel_handoff(&mut self) {
         self.handoff = None;
+        if self.active.as_ref().is_none_or(|r| r.plan.monitor_only) {
+            self.resume_game = None;
+        }
     }
 
     pub(super) fn sound_enabled(&self) -> bool {
@@ -69,7 +75,9 @@ impl Desktop {
         #[cfg(windows)]
         self.live.disarm_detection();
         self.live.cancel_handoff();
+        self.live.resume_game = None;
         self.live.repeat = None;
+        self.live.record_from_monitor = false;
         if sounds {
             cues::play(Cue::Failed);
         }
@@ -87,7 +95,16 @@ impl Desktop {
         plan.monitor_only = false;
         plan.duration = Duration::from_secs(self.prefs.duration_s.clamp(1, 3600));
         let delay = Duration::from_secs(self.prefs.delay_s.min(60));
+        let resume = self.live.pin_for_return();
+        // Never carry the optional monitor fallback over to a native recording.
+        if plan.source == Source::Native {
+            plan.path = None;
+        }
         self.live.stop();
+        if let Some(resume) = resume {
+            self.live.hud = true;
+            self.live.resume_game = Some(resume);
+        }
         self.live.handoff = Some((plan, delay));
     }
 

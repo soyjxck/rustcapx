@@ -12,6 +12,14 @@ pub(crate) fn set_layout(_handle: usize, _json: Option<&[u8]>) -> Outcome {
     Err(no_hud())
 }
 
+pub(crate) fn set_rustburner(_handle: usize, _gpu_index: i32) -> Outcome {
+    Err(no_hud())
+}
+
+pub(crate) fn rustburner_status(_handle: usize) -> Outcome {
+    Err(no_hud())
+}
+
 pub(crate) fn render(
     _handle: usize,
     _readout: &Readout,

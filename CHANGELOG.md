@@ -1,5 +1,13 @@
 # RustCap changelog
 
+## 0.4.0 — Source preview
+
+- Enable **Game shortcut** once to open a temporary HUD with **Alt+O** in a focused game. Enable **Global hotkeys** for the session to record with **F11**. New profiles use 20-second recordings.
+- Optionally retry a silent native monitor with a trusted PresentMon console. Approval expires when RustCap closes.
+- Save PNG screenshots or MP4 videos of a selected window independently of frame timing.
+- Read optional RustBurner telemetry in the desktop, CLI and host SDK.
+- Refresh navigation, library rows and metric cards in both themes. Expand German, French and Spanish coverage for analysis, game launch and the companion view.
+
 ## 0.3.0 — Source preview
 
 - Analyze a recording with 15 local MCP tools, including stutters, regressions and timing coverage. Optional startup grants add library refresh, capture of a specific PID, sensor snapshots and visual preferences. See [access controls](rust/README.md#local-mcp-server).

@@ -1,6 +1,6 @@
 [package]
 name = "rustcap"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.89"
 publish = false
@@ -11,7 +11,10 @@ autobins = false
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:egui", "dep:png", "dep:base64"]
+desktop = [
+    "dep:eframe", "dep:egui", "dep:png", "dep:base64",
+    "dep:windows", "dep:windows-core",
+]
 
 [dependencies]
 anyhow = "1.0"
@@ -30,6 +33,22 @@ eframe = { version = "0.33.3", default-features = false, features = ["default_fo
 
 [target.'cfg(windows)'.dependencies]
 libloading = "0.8.9"
+windows = { version = "0.62.2", optional = true, features = [
+    "Graphics_Capture",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = { version = "0.62.2", optional = true }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Devices_Display",
     "Win32_Foundation",

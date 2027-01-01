@@ -8,7 +8,11 @@ pub(super) enum Open {
     Sensor(usize),
 }
 
-pub(super) fn show(ui: &mut Ui, report: &Report) -> Option<Open> {
+pub(super) fn show(
+    ui: &mut Ui,
+    report: &Report,
+    lang: crate::desktop::language::Language,
+) -> Option<Open> {
     let mut open = None;
     let limit = &report.limit;
     let pacing = &report.pacing;
@@ -17,37 +21,37 @@ pub(super) fn show(ui: &mut Ui, report: &Report) -> Option<Open> {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             section(ui, match limit.indication {
-                "possible_gpu_limit" => "Possible GPU limit",
-                "possible_cpu_limit" => "Possible CPU limit",
-                "insufficient" => "Too few matched CPU and GPU readings",
-                "withheld" => "Hardware limit unknown",
-                _ => "No clear CPU or GPU limit",
+                "possible_gpu_limit" => lang.text("Possible GPU limit"),
+                "possible_cpu_limit" => lang.text("Possible CPU limit"),
+                "insufficient" => lang.text("Too few matched CPU and GPU readings"),
+                "withheld" => lang.text("Hardware limit unknown"),
+                _ => lang.text("No clear CPU or GPU limit"),
             });
-            badge(ui, if report.rows == report.total_rows { "Full run" } else { "Opening segment" }, pal.trace);
-            small(ui, format!("{} rows  ·  {} s", report.rows, number(report.span_s, 2)));
+            badge(ui, if report.rows == report.total_rows { lang.text("Full run") } else { lang.text("Opening segment") }, pal.trace);
+            small(ui, lang.message("{} rows  ·  {} s",[report.rows.to_string(), number(report.span_s, 2)]));
         });
         if limit.windows > 0 {
-            small(ui, format!(
+            small(ui, lang.message(
                 "{} of {} present intervals have both busy times. {} of {} seconds have enough coverage.",
-                limit.paired_frames, limit.present_intervals, limit.covered_windows, limit.windows
+                [limit.paired_frames.to_string(), limit.present_intervals.to_string(), limit.covered_windows.to_string(), limit.windows.to_string()]
             ));
             if limit.covered_windows > 0 && limit.indication != "withheld" {
-                small(ui, format!("Seconds meeting the limit criteria  ·  CPU {}  ·  GPU {}", limit.cpu_windows, limit.gpu_windows));
+                small(ui, lang.message("Seconds meeting the limit criteria  ·  CPU {}  ·  GPU {}", [limit.cpu_windows.to_string(),limit.gpu_windows.to_string()]));
             }
         }
-        for note in &report.caveats {
-            small(ui, *note);
+        for &note in &report.caveats {
+            small(ui, lang.text(note));
         }
         if !report.recommendations.is_empty() {
             ui.add_space(6.);
-            section(ui, "What to test next");
-            for suggestion in &report.recommendations {
-                ui.label(*suggestion);
+            section(ui, lang.text("What to test next"));
+            for &suggestion in &report.recommendations {
+                ui.label(lang.text(suggestion));
             }
         }
-        ui.collapsing("How these checks work", |ui| {
-            for method in report.methods {
-                small(ui, *method);
+        ui.collapsing(lang.text("How these checks work"), |ui| {
+            for &method in report.methods {
+                small(ui, lang.text(method));
             }
         });
     });
@@ -55,49 +59,49 @@ pub(super) fn show(ui: &mut Ui, report: &Report) -> Option<Open> {
         ui,
         &[
             (
-                "CPU busy",
+                lang.text("CPU busy"),
                 number(limit.cpu_busy_pct, 1),
                 "%",
-                "CPU time divided by present time on matched rows",
+                lang.text("CPU time divided by present time on matched rows"),
             ),
             (
-                "GPU busy",
+                lang.text("GPU busy"),
                 number(limit.gpu_busy_pct, 1),
                 "%",
-                "GPU time divided by present time on matched rows",
+                lang.text("GPU time divided by present time on matched rows"),
             ),
             (
-                "Stutters",
+                lang.text("Stutters"),
                 pacing
                     .stutters
                     .map_or_else(|| "—".into(), |n| n.to_string()),
                 "",
-                "Intervals over 2.5 times the moving baseline",
+                lang.text("Intervals over 2.5 times the moving baseline"),
             ),
             (
-                "Stutter time",
+                lang.text("Stutter time"),
                 number(pacing.stutter_time_pct, 2),
                 "%",
-                "Share of measured time in stuttering intervals",
+                lang.text("Share of measured time in stuttering intervals"),
             ),
         ],
     );
     panel(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            section(ui, "Frame pacing");
-            badge(ui, timing_label(pacing.timing), pal.trace);
-            small(ui, format!("{} intervals  ·  {} ms median", pacing.valid, number(pacing.median_ms, 2)));
+            section(ui, lang.text("Frame pacing"));
+            badge(ui, lang.text(timing_label(pacing.timing)),pal.trace);
+            small(ui, lang.message("{} intervals  ·  {} ms median",[pacing.valid.to_string(),number(pacing.median_ms, 2)]));
         });
         if let Some(threshold) = pacing.step_threshold_ms {
-            small(ui, format!("{} of {} adjacent pairs changed by at least {threshold:.2} ms. Stutters exceed 2.5 times the moving baseline.", pacing.large_steps, pacing.adjacent_pairs));
+            small(ui, lang.message("{} of {} adjacent pairs changed by at least {} ms. Stutters exceed 2.5 times the moving baseline.",[pacing.large_steps.to_string(),pacing.adjacent_pairs.to_string(),format!("{threshold:.2}")]));
         } else {
-            small(ui, "Insufficient reliable intervals to assess pacing.");
+            small(ui, lang.text("Insufficient reliable intervals to assess pacing."));
         }
         if let Some(spike) = &pacing.worst {
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Longest stutter  ·  {:.2} ms at {:.3} s", spike.interval_ms, spike.time_s));
-                if ui.button("Inspect ±1 s").clicked() {
+                ui.label(lang.message("Longest stutter  ·  {} ms at {} s",[format!("{:.2}",spike.interval_ms),format!("{:.3}",spike.time_s)]));
+                if ui.button(lang.text("Inspect ±1 s")).clicked() {
                     open = Some(Open::Spike(spike.time_s));
                 }
             });
@@ -106,30 +110,30 @@ pub(super) fn show(ui: &mut Ui, report: &Report) -> Option<Open> {
     if !report.correlations.is_empty() {
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            section(ui, "Correlations with present time");
-            small(ui, "Positive values mean higher readings coincided with slower frames. Negative values mean they coincided with faster frames.");
-            small(ui, "Spearman rho requires at least 20 paired seconds covering half the timeline.");
+            section(ui, lang.text("Correlations with present time"));
+            small(ui, lang.text("Positive values mean higher readings coincided with slower frames. Negative values mean they coincided with faster frames."));
+            small(ui, lang.text("Spearman rho requires at least 20 paired seconds covering half the timeline."));
             for c in &report.correlations {
                 ui.horizontal_wrapped(|ui| {
                     if let Some(index) = c.track_index {
-                        let button = ui.small_button(format!("Track {}  ·  {}", index + 1, c.channel));
-                        if button.on_hover_text("Open the recorded track in Sensors").clicked() {
+                        let button = ui.small_button(lang.message("Track {}  ·  {}",[(index + 1).to_string(),lang.text(c.channel).to_string()]));
+                        if button.on_hover_text(lang.text("Open the recorded track in Sensors")).clicked() {
                             open = Some(Open::Sensor(index));
                         }
                     } else {
-                        ui.label(c.channel);
+                        ui.label(lang.text(c.channel));
                     }
                     if let Some(rho) = c.spearman_rho {
                         ui.monospace(format!("ρ {rho:+.2}"));
                     } else {
                         let reason = if c.status == "little_variation" {
-                            "Too little variation"
+                            lang.text("Too little variation")
                         } else {
-                            "Insufficient overlap"
+                            lang.text("Insufficient overlap")
                         };
                         small(ui, reason);
                     }
-                    small(ui, format!("{} paired seconds", c.paired_seconds));
+                    small(ui, lang.message("{} paired seconds",[c.paired_seconds.to_string()]));
                 });
             }
         });
@@ -142,6 +146,18 @@ mod tests {
     use crate::desktop::Desktop;
     use crate::model::{Frame, Run, Session};
     use egui::{CentralPanel, Context};
+
+    #[test]
+    fn desktop_translates_report_descriptions_without_changing_the_evidence() {
+        use crate::desktop::language::Language;
+        let report = crate::insights::report(&Run::default());
+        for &source in report.methods.iter().chain(&report.caveats) {
+            assert_eq!(Language::English.text(source), source);
+            for lang in [Language::German, Language::French, Language::Spanish] {
+                assert_ne!(lang.text(source), source);
+            }
+        }
+    }
 
     #[test]
     fn report_is_lazy_reused_and_invalidated_by_run_changes() {

@@ -25,16 +25,24 @@ The replay uses only frames and sensor samples up to the cursor within the selec
 | Alt+1 through Alt+7 | Library, Capture, Analysis, Compare, Sensors, Overlay, Settings |
 | Alt+8 | Frame pacer |
 | Alt+9 | Share a run |
-| Ctrl+Shift+F11 | Start or stop the selected session, if global shortcuts are enabled |
-| Ctrl+Shift+F10 | Toggle the external overlay, if global shortcuts are enabled |
+| F11 | Start or stop capture with Global hotkeys enabled |
+| Alt+O | Start or stop focused game monitoring with Game shortcut enabled, or toggle the HUD during an existing session |
 
 Use the sun or moon in the top right to switch between **Light** and **Dark**, or choose **Settings → Appearance**. Dark is the default. RustCap remembers the choice for this profile immediately, even in portable mode. This leaves unsaved capture settings, the HUD design and the Windows theme alone.
 
-Global shortcuts, hardware sampling, the floating overlay and OBS output start disabled. They have to be enabled again after quitting. **Save settings** writes preferences. **Save layout** changes the overlay layout alone. Both leave unreadable or unsupported settings files untouched. A finished real recording is saved as a new file unless you choose **Monitor only**. A failed save leaves the record open for recovery.
+Game shortcut starts off and remembers your choice. Global hotkeys for recording, hardware sampling, the floating overlay and OBS output start off each session. **Save settings** writes preferences. **Save layout** changes the overlay layout alone. Both leave unreadable or unsupported settings files untouched. A finished real recording is saved as a new file unless you choose **Monitor only**. A failed save leaves the record open for recovery.
 
 Closing the app during a save asks you to wait. After 15 seconds without progress, the exit dialog offers to discard unfinished work. This requires a separate acknowledgement. A copy already handed to a sync tool may still reach other people.
 
-In **Settings → Keyboard shortcuts**, disable Global hotkeys before editing a binding. Select a modifier combination and F1–F11 or F13–F24. The two actions must use different combinations. Save settings to keep the keys. Global registration still requires a fresh opt-in each session.
+## Monitor a game
+
+1. In **Overlay**, turn on **Game shortcut**. Leave RustCap open or minimized. This choice takes effect immediately and persists across normal launches.
+2. Focus the game window once the launcher has finished. Press **Alt+O** to monitor that process for up to four hours. Press **Alt+O** again to stop, even if another window now has focus. The preview does not save a recording. During replay or a manually started session, the shortcut only toggles the HUD.
+3. For a benchmark, first enable **Settings → Session controls → Global hotkeys** for this session, then start the shortcut monitor. **F11** starts a fresh recording of the monitored process. The default duration is 20 seconds. Press **F11** again to stop early. The HUD normally hides while recording. RustCap can resume the preview if the same game is still running and focused when recording finishes.
+
+If another app has claimed a key, quit the conflicting app or change the binding in **Settings → Keyboard shortcuts**. Turn off Game shortcut and Global hotkeys before editing. Choose F1–F11, F13–F24 or a letter with Ctrl or Alt. The actions must differ. **Save settings** keeps your choices. Existing profiles retain saved bindings and durations.
+
+If a game produces no native frames, expand **PresentMon fallback** and approve a trusted, separately installed console for this session. After four seconds without frames, a manual or shortcut monitor can retry the same process. This does not switch a saved capture or an automatic monitor. For a hidden HUD, try borderless mode or **Large view** on a second display.
 
 In **Recording preferences**, **Capture sounds** plays a short tone on the first preview frames, a different tone after a successful save and a double pulse on failure. A short capture might finish before the first preview. **Attach system details** adds available CPU, GPU, memory, Windows and display driver information to new desktop recordings. This option is independent of sensor sampling. Review it before sharing. Foreground selection, sounds, system details and showing the floating HUD during saved recordings start off.
 
@@ -177,6 +185,14 @@ The first command previews. The second writes a summary. To label it, use the sa
 
 The app creates `RustCap-Share` on the first write. Use a local, offline-available folder. Windows rejects network drives and redirected folders for the exchange itself. A third-party virtual drive may fetch files without reporting them as online-only. Summaries have a 64 KiB limit and archives 256 MiB. A failed write may still leave a temporary copy or sync history. Check both before assuming nothing was shared.
 
+## Game screenshots and video on Windows
+
+In **Capture → Game screenshots and video**, choose one visible window and a destination folder. **Save screenshot (PNG)** saves one frame at the window’s resolution. **Record video (MP4)** starts a silent H.264 clip. Choose 10, 30 or 60 seconds. The bar above the workspace shows the elapsed time and offers **Stop and save** and **Discard clip**. Keep the game window open at its original size. Closing, minimizing or resizing it discards the unfinished clip.
+
+The source can have up to 10 million pixels and 8,192 pixels per side. Clips fit within 1920 × 1080 at up to 30 fps and have an 80 MiB file limit. Windows 10 version 2004 or later, Windows Graphics Capture and a compatible D3D11 device are required. Video also requires the Windows Media Foundation H.264 encoder. Some games or protected windows may block capture or return black frames.
+
+The timing recorder, automatic monitoring, replay, shortcuts and viewport export do not start game media capture. The selected window can show private content. Review screenshots and videos before sharing and choose the destination carefully if it syncs to another device.
+
 ## Live capture on Windows
 
 **Automatic monitoring** is optional and lasts for this session only. Select **Native Windows**, **Monitor only** and **Find windows**, then choose the actual rendering window and enable **Auto-monitor**. It checks the focused process at most twice per second, even when RustCap is minimized. A matching executable path in focus for one second starts a preview. The preview uses the selected HUD setting and omits sensors, OBS output, system information, the countdown and saving. When the timer ends, the watcher waits for a new process ID, so a game restart can start another preview. Re-enable it if Windows reuses the old PID. Manual start or stop, changing the source or target, a capture error or closing RustCap disarms it.
@@ -243,7 +259,10 @@ The preview uses up to the latest 1,500 valid or missing frame rows. Each graph 
 
 ## Sensors and OBS
 
-Live sensor sources start only when selected for a recording or monitor session. Each switch is independent. Replaying a record uses only its stored measurements. CPU and Windows GPU load samples are placed at the midpoint of the interval they describe. No additional poll is requested at stop, so the end of a run can lack up to one interval of data. Check the coverage and the capture warnings before comparing runs.
+Live sensor sources start only when selected for a recording or monitor session. Replaying a record uses only its stored measurements. Windows CPU and GPU load samples are placed at the midpoint of the interval they describe. No additional poll is requested at stop, so the end of a run can lack up to one interval of data. Check the coverage and the capture warnings before comparing runs.
+
+- **Read RustBurner** uses the CPU, memory and selected GPU readings from RustBurner 0.2.0 or later. Enable **Settings → Integrations → Share sensor readings on this PC** in RustBurner. In RustCap, enable **Read RustBurner** in Capture or Settings and choose the same GPU number. The HUD's **GPU source → RustBurner** filter also works with saved recordings. The desktop choice lasts for this session. Both applications must run under the same Windows account in the same session.
+- For the CLI, add `--rustburner 0` to a capture command. Replace 0 with the desired GPU index. This replaces `--sensors` and `--hwinfo` to avoid polling hardware twice. You can still add `--logical-cpu`. RustCap reads the latest shared measurement at each poll, deduplicates cached readings and records gaps on interruption. It never starts RustBurner, changes a tune or saves readings taken before the capture.
 
 - **Logical CPU loads** reads Windows processor counters for the Processor activity dashboard and compatible heat maps. The minimum requested interval is one second, even when other sensors run faster. RustCap keeps the first 128 logical processors and up to one million samples across them. At the storage limit the oldest readings expire. Unavailable readings show `--`. Processor numbers alone cannot establish physical core types.
 - **Read hardware sensors** samples CPU, memory and GPU readings. NVIDIA data uses [NVML](https://docs.nvidia.com/deploy/nvml-api/index.html) from the installed driver when available. RAM total is the memory available to Windows. VRAM in use and total VRAM come from the same read. [NVIDIA fan target](https://docs.nvidia.com/deploy/nvml-api/620/api/group__nvmlDeviceQueries.html) is a requested percentage that can exceed 100. It cannot confirm a fan is spinning or give its measured RPM. The fallback uses Windows 3D engine and dedicated memory counters with distinct labels. These are adapter-wide measurements and can include other programs. **Settings → Read system details** runs a separate one-time query.

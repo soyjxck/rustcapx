@@ -102,6 +102,7 @@ impl Desktop {
     }
 
     pub(super) fn update_companion(&mut self, ctx: &Context) {
+        let lang = self.prefs.language;
         let Some(mut companion) = self.designs.companion.take() else {
             return;
         };
@@ -113,14 +114,18 @@ impl Desktop {
             .filter(|m| m.choice() == companion.display)
         else {
             if !self.notice.as_ref().is_some_and(|notice| notice.error) {
-                self.inform("Companion closed because the selected display disconnected.");
+                self.inform(
+                    lang.text("Companion closed because the selected display disconnected."),
+                );
             }
             ctx.request_repaint();
             return;
         };
         if ctx.embed_viewports() || companion.attempts >= 8 {
             if !self.notice.as_ref().is_some_and(|notice| notice.error) {
-                self.inform("Could not place the companion. Use Large view in this window.");
+                self.inform(
+                    lang.text("Could not place the companion. Use Large view in this window."),
+                );
             }
             ctx.request_repaint();
             return;
@@ -134,21 +139,22 @@ impl Desktop {
     }
 
     fn companion_menu(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         let label = if self.companion_open() {
-            "Companion on"
+            lang.text("Companion on")
         } else {
-            "Companion"
+            lang.text("Companion")
         };
         ui.menu_button(label, |ui| {
             ui.set_min_width(310.);
-            section(ui, "Second display");
-            if self.companion_open() && ui.button("Close companion").clicked() {
+            section(ui, lang.text("Second display"));
+            if self.companion_open() && ui.button(lang.text("Close companion")).clicked() {
                 self.designs.companion = None;
                 ui.close();
                 return;
             }
             if ui.ctx().embed_viewports() {
-                small(ui, "Use Large view in this window.");
+                small(ui, lang.text("Use Large view in this window."));
                 return;
             }
             ui.ctx().request_repaint_after(INTERVAL);
@@ -157,11 +163,11 @@ impl Desktop {
             if lines.len() < 2 {
                 small(
                     ui,
-                    "Connect a second display or use Large view in this window.",
+                    lang.text("Connect a second display or use Large view in this window."),
                 );
                 return;
             }
-            small(ui, "Choose a display away from the fullscreen game.");
+            small(ui, lang.text("Choose a display away from the fullscreen game."));
             for (line, monitor) in lines {
                 let display = monitor.choice();
                 let selected = self
@@ -178,11 +184,11 @@ impl Desktop {
             ui.separator();
             small(
                 ui,
-                "Shows monitoring, recordings and replay. Start a session separately in RustCap.",
+                lang.text("Shows monitoring, recordings and replay. Start a session separately in RustCap."),
             );
         })
         .response
-        .on_hover_text("Show readings in a separate window for exclusive fullscreen games.");
+        .on_hover_text(lang.text("Show readings in a separate window for exclusive fullscreen games."));
     }
 
     pub(super) fn large_view_available(&self) -> bool {
@@ -221,6 +227,10 @@ impl Desktop {
         let lang = self.prefs.language;
         let mut action = DashboardAction::None;
         backdrop(ctx);
+        #[cfg(windows)]
+        if !companion {
+            self.game_media.status_bar(ctx, &|s| lang.text(s));
+        }
         CentralPanel::default()
             .frame(Frame::new().inner_margin(Margin::same(18)))
             .show(ctx, |ui| {
@@ -265,7 +275,7 @@ impl Desktop {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .add(secondary(if companion {
-                                    "Close"
+                                    lang.text("Close")
                                 } else {
                                     lang.text("Back")
                                 }))
@@ -294,13 +304,19 @@ impl Desktop {
                         if self.hotkeys.is_some() {
                             heading(
                                 ui,
-                                &format!("{} to start", self.prefs.shortcuts.capture),
+                                &lang.message(
+                                    "{} to start",
+                                    [self.prefs.shortcuts.capture.to_string()],
+                                ),
                                 48.,
                             );
                             small(ui, lang.text("Waiting for the global capture shortcut"));
                         } else {
-                            heading(ui, "Ready for a session", 36.);
-                            small(ui, "Start monitoring, recording or replay in RustCap.");
+                            heading(ui, lang.text("Ready for a session"), 36.);
+                            small(
+                                ui,
+                                lang.text("Start monitoring, recording or replay in RustCap."),
+                            );
                         }
                     });
                 } else if !self.live.recording() {
@@ -320,14 +336,20 @@ fn readings(ui: &mut Ui, data: &Readout, companion: bool, lang: super::language:
     // The headline is always Present FPS. Keep the low averages and
     // their graph together on the clock selected by the capture pipeline.
     let (clock, intervals) = if data.stats_timing == Timing::Display {
-        ("Display", &data.display_intervals_ms)
+        (lang.text("Display"), &data.display_intervals_ms)
     } else {
-        ("Present", &data.intervals_ms)
+        (lang.text("Present"), &data.intervals_ms)
     };
     let metrics = [
         (lang.text("Present FPS").to_owned(), data.fps),
-        (format!("{clock} 1% low"), data.low1_fps),
-        (format!("{clock} 0.1% low"), data.low01_fps),
+        (
+            lang.message("{} 1% low", [clock.to_string()]),
+            data.low1_fps,
+        ),
+        (
+            lang.message("{} 0.1% low", [clock.to_string()]),
+            data.low01_fps,
+        ),
     ];
     let size = (ui.available_height() * 0.18).min(128.);
     ui.columns(3, |columns| {
@@ -356,24 +378,29 @@ fn readings(ui: &mut Ui, data: &Readout, companion: bool, lang: super::language:
         metric_row(
             ui,
             &[
-                ("GPU load", number(data.gpu_pct, 0), "%", "GPU utilization"),
                 (
-                    "GPU temperature",
+                    lang.text("GPU load"),
+                    number(data.gpu_pct, 0),
+                    "%",
+                    lang.text("GPU utilization"),
+                ),
+                (
+                    lang.text("GPU temperature"),
                     number(data.gpu_c, 0),
                     "°C",
-                    "GPU core temperature",
+                    lang.text("GPU core temperature"),
                 ),
                 (
                     lang.text("GPU power"),
                     number(data.gpu_w, 1),
                     "W",
-                    "Reported GPU power",
+                    lang.text("Reported GPU power"),
                 ),
                 (
-                    "CPU load",
+                    lang.text("CPU load"),
                     number(data.cpu_pct, 0),
                     "%",
-                    "Total CPU utilization",
+                    lang.text("Total CPU utilization"),
                 ),
             ],
         );
@@ -382,10 +409,13 @@ fn readings(ui: &mut Ui, data: &Readout, companion: bool, lang: super::language:
     panel(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            heading(ui, &format!("{clock} intervals"), 22.);
-            small(ui, format!("Stutter  {}%", number(data.stutter_pct, 1)));
+            heading(ui, &lang.message("{} intervals", [clock.to_string()]), 22.);
+            small(
+                ui,
+                lang.message("Stutter  {}%", [number(data.stutter_pct, 1)]),
+            );
             if let Some(ms) = data.latency_ms {
-                small(ui, format!("PC latency  {} ms", number(Some(ms), 1)));
+                small(ui, lang.message("PC latency  {} ms", [number(Some(ms), 1)]));
             }
         });
         if intervals.is_empty() {

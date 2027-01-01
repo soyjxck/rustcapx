@@ -107,11 +107,12 @@ fn attempt(args: &CaptureArgs, executable: Option<PathBuf>, probe: bool) -> Resu
     let handle = ActiveCapture::start(args.pid, args.duration, executable, args.pc_latency, false)?;
     // Native tracing already runs while the optional sensor sources start.
     let probe_started = (probe && args.duration > NATIVE_WAIT).then(Instant::now);
-    let recorder = Sampling::selected(
+    let recorder = Sampling::for_capture(
         args.sensor_ms.unwrap_or(500),
         args.sensors,
         args.hwinfo,
         args.logical_cpu,
+        args.rustburner,
     )
     .map(|sources| Readings::start(sources, false));
     let seconds = args.duration.as_secs_f64();

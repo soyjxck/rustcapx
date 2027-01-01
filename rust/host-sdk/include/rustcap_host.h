@@ -1,9 +1,9 @@
 /*
  * rustcap_host.h: the RustCap frame limiter and HUD texture for C and C++ programs.
  *
- * The library works for the program that calls it and for no other. It opens no window, file,
- * device or network connection and calls no graphics API. README.md shows where its calls go in a
- * frame.
+ * The library works for the program that calls it and for no other. It opens no window, device or
+ * network connection and calls no graphics API. Only a HUD explicitly set to use RustBurner reads
+ * its local shared memory. README.md shows where the calls go in a frame.
  *
  * The developer kit is for Windows x64 and the Microsoft compiler (MSVC). Its check compiles this
  * header as C17 and as C++17. C++ programs include it as it is, because it brings its own
@@ -71,11 +71,11 @@ enum {
     RUSTCAP_HOST_ERROR_BUSY = -3,
     /* The header is newer than the library, or a struct_size is not that of the header. */
     RUSTCAP_HOST_ERROR_ABI_MISMATCH = -4,
-    /* This build has no HUD, or a design is of a kind that the HUD cannot draw. */
+    /* This build has no HUD, the design is unsupported or RustBurner needs Windows. */
     RUSTCAP_HOST_ERROR_UNSUPPORTED = -5,
     /* Too many handles, intervals, readings or bytes of a layout. See the limits below. */
     RUSTCAP_HOST_ERROR_LIMIT = -6,
-    /* The HUD cannot be drawn, because its picture would be too large. */
+    /* The HUD picture would be too large, or the requested sensor status is unavailable. */
     RUSTCAP_HOST_ERROR_FAILED = -7,
     /* A defect in the library. The handle can only be destroyed now. */
     RUSTCAP_HOST_ERROR_INTERNAL = -8
@@ -295,7 +295,8 @@ typedef struct rustcap_host_readout {
     size_t interval_count;
     /*
      * All other readings, in any order. At most RUSTCAP_HOST_MAX_READINGS. One with an id from 1 to
-     * 5 replaces the computed one, and of several with the same id the last one counts.
+     * 5 replaces the computed one, and of several with the same id the last one counts. A HUD
+     * using RustBurner ignores values for ids 10 through 20 but still validates the array.
      */
     const rustcap_host_reading *readings;
     size_t reading_count;
@@ -337,6 +338,27 @@ rustcap_host_hud_create(uint32_t abi_version, rustcap_host_hud **hud);
  */
 RUSTCAP_HOST_API rustcap_host_status RUSTCAP_HOST_CALL
 rustcap_host_hud_set_layout(rustcap_host_hud *hud, const char *json, size_t length);
+
+/*
+ * Selects RustBurner's read-only GPU, CPU and memory readings for this HUD on Windows. Pass the
+ * GPU index in RustBurner (0 through 31), or -1 to use the program's readings again (the default).
+ * A different selection clears the cache. The same selection or a failed call changes nothing.
+ *
+ * OK accepts the selection. Only render polls the feed, once on the next picture and then at
+ * most once every 250 ms. A missing or stale feed or a change of GPU identity leaves dashes for
+ * all hardware readings. To accept a different GPU at the same index, disable and select again.
+ * All frame timing, including GPU busy time, still comes from the program.
+ */
+RUSTCAP_HOST_API rustcap_host_status RUSTCAP_HOST_CALL
+rustcap_host_hud_set_rustburner(rustcap_host_hud *hud, int32_t gpu_index);
+
+/*
+ * Reports the last poll without reading the feed. OK means a sample was received, even if some
+ * sensors were missing. ERROR_FAILED means disabled, awaiting the first render or a failed poll.
+ * rustcap_host_last_error gives the reason. Copy image.pixels before calling this function.
+ */
+RUSTCAP_HOST_API rustcap_host_status RUSTCAP_HOST_CALL
+rustcap_host_hud_rustburner_status(rustcap_host_hud *hud);
 
 /*
  * Draws the readings. This is work for the CPU, most of all the first time, and the numbers change

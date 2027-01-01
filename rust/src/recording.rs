@@ -87,6 +87,7 @@ pub(crate) struct Sampling {
     pub(crate) system: bool,
     pub(crate) hwinfo: bool,
     pub(crate) logical_cpu: bool,
+    pub(crate) rustburner: Option<u32>,
 }
 
 impl Sampling {
@@ -101,7 +102,29 @@ impl Sampling {
             system,
             hwinfo,
             logical_cpu,
+            rustburner: None,
         })
+    }
+
+    // The same GPU, RAM and aggregate CPU readings must not be polled
+    // twice. The optional per-processor counters are independent.
+    pub(crate) fn for_capture(
+        interval_ms: u64,
+        system: bool,
+        hwinfo: bool,
+        logical_cpu: bool,
+        rustburner: Option<u32>,
+    ) -> Option<Self> {
+        match rustburner {
+            None => Self::selected(interval_ms, system, hwinfo, logical_cpu),
+            Some(index) => Some(Self {
+                interval: Duration::from_millis(interval_ms.clamp(250, 5000)),
+                system: false,
+                hwinfo: false,
+                logical_cpu,
+                rustburner: Some(index),
+            }),
+        }
     }
 
     fn shared_options(self, origin: Instant, monitor_only: bool) -> Option<hwinfo::Options> {
@@ -136,6 +159,7 @@ pub(crate) struct Readings {
     system: Option<anyhow::Result<telemetry::Recorder>>,
     shared: Option<anyhow::Result<hwinfo::Recorder>>,
     logical: Option<anyhow::Result<crate::logical_cpu::Recorder>>,
+    rustburner: Option<anyhow::Result<crate::rustburner::Recorder>>,
 }
 
 impl Readings {
@@ -151,12 +175,16 @@ impl Readings {
         let logical = sources
             .logical_cpu
             .then(|| crate::logical_cpu::Recorder::start(began, sources.interval, monitor_only));
+        let rustburner = sources.rustburner.map(|index| {
+            crate::rustburner::Recorder::start(began, sources.interval, monitor_only, index)
+        });
         Self {
             began,
             clock,
             system,
             shared,
             logical,
+            rustburner,
         }
     }
     #[cfg(feature = "desktop")]
@@ -169,6 +197,9 @@ impl Readings {
             add_shared(&mut tracks, recorder.latest());
         }
         if let Some(Ok(recorder)) = &self.logical {
+            tracks.extend(recorder.latest());
+        }
+        if let Some(Ok(recorder)) = &self.rustburner {
             tracks.extend(recorder.latest());
         }
         tracks
@@ -184,6 +215,11 @@ impl Readings {
         match &self.logical {
             Some(Ok(recorder)) => notes.extend(recorder.status()),
             Some(Err(e)) => notes.push(format!("Logical CPU loads unavailable. {e}")),
+            None => {}
+        }
+        match &self.rustburner {
+            Some(Ok(recorder)) => notes.extend(recorder.status()),
+            Some(Err(e)) => notes.push(format!("RustBurner unavailable. {e}")),
             None => {}
         }
         match &self.shared {
@@ -203,6 +239,9 @@ impl Readings {
             recorder.request_stop();
         }
         if let Some(Ok(recorder)) = &self.logical {
+            recorder.request_stop();
+        }
+        if let Some(Ok(recorder)) = &self.rustburner {
             recorder.request_stop();
         }
         let mut tracks = Vec::new();
@@ -247,6 +286,18 @@ impl Readings {
                     .push(format!("Logical CPU loads unavailable. {error}")),
             }
         }
+        if let Some(source) = self.rustburner {
+            match source {
+                Ok(recorder) => {
+                    let (channels, warnings) = recorder.finish();
+                    tracks.extend(channels);
+                    session.warnings.extend(warnings);
+                }
+                Err(error) => session
+                    .warnings
+                    .push(format!("RustBurner unavailable. {error}")),
+            }
+        }
         self.clock.attach(session, tracks, elapsed);
     }
 }
@@ -278,6 +329,17 @@ mod alignment;
 mod tests {
     use super::*;
     use crate::model::{Frame, Sample};
+
+    #[test]
+    fn rustburner_is_opt_in_and_replaces_duplicate_hardware_queries() {
+        assert_eq!(Sampling::for_capture(500, false, false, false, None), None);
+        let rb = Sampling::for_capture(100, true, true, true, Some(2)).unwrap();
+        assert_eq!(rb.rustburner, Some(2));
+        assert_eq!(rb.interval, Duration::from_millis(250));
+        assert!(rb.logical_cpu && !rb.system && !rb.hwinfo);
+        let normal = Sampling::for_capture(500, true, true, false, None).unwrap();
+        assert!(normal.system && normal.hwinfo && normal.rustburner.is_none());
+    }
 
     fn run(base: f64, qpc_ms: f64) -> Run {
         Run {
@@ -573,15 +635,22 @@ mod tests {
             system: Some(Err(anyhow::anyhow!("system worker"))),
             shared: Some(Err(anyhow::anyhow!("shared worker"))),
             logical: Some(Err(anyhow::anyhow!("processor counters"))),
+            rustburner: Some(Err(anyhow::anyhow!("RustBurner feed"))),
         };
         #[cfg(feature = "desktop")]
         {
-            assert_eq!(readings.status().len(), 3);
+            assert_eq!(readings.status().len(), 4);
             assert!(readings.latest().is_empty());
         }
         readings.finish(&mut session);
         assert_eq!(session.runs, original);
-        assert_eq!(session.warnings.len(), 3);
+        assert_eq!(session.warnings.len(), 4);
+        assert!(
+            session
+                .warnings
+                .iter()
+                .any(|w| w.contains("RustBurner feed"))
+        );
     }
 
     #[test]

@@ -56,17 +56,25 @@ pub(crate) enum GpuFeed {
     Auto,
     Nvml,
     Hwinfo,
+    RustBurner,
     Windows,
 }
 
 impl GpuFeed {
-    pub(crate) const ALL: [Self; 4] = [Self::Auto, Self::Nvml, Self::Hwinfo, Self::Windows];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::Nvml,
+        Self::Hwinfo,
+        Self::RustBurner,
+        Self::Windows,
+    ];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Auto => "Automatic",
             Self::Nvml => "NVIDIA",
             Self::Hwinfo => "HWiNFO",
+            Self::RustBurner => "RustBurner",
             Self::Windows => "Windows",
         }
     }
@@ -76,6 +84,7 @@ impl GpuFeed {
             Self::Auto => return,
             Self::Nvml => "/gpu-nvidia/",
             Self::Hwinfo => "/gpu-hwinfo/",
+            Self::RustBurner => "/gpu-rustburner/",
             Self::Windows => "/gpu-windows/",
         };
         samples.retain(|track| {
@@ -401,7 +410,9 @@ impl Readout {
                 {
                     if unit == "rpm" && quantity != "fan target" {
                         out.gpu_fan_rpm.get_or_insert(val);
-                    } else if unit == "%" {
+                    } else if unit == "%"
+                        && (!key.starts_with("/gpu-rustburner/") || quantity == "fan target")
+                    {
                         out.gpu_fan_pct.get_or_insert(val);
                     }
                 } else if unit == "mhz" && val >= 0. {
@@ -418,6 +429,7 @@ impl Readout {
                 {
                     out.vram_pct.get_or_insert(val);
                 } else if memory
+                    && !quantity.contains("shared")
                     && (name.contains("used")
                         || matches!(quantity, "memory allocated" | "memory dedicated"))
                     && val >= 0.
@@ -590,6 +602,35 @@ mod tests {
             (Some(7.), Some(2580.), Some(10100.))
         );
     }
+    #[test]
+    fn rustburner_fan_speed_and_shared_memory_never_fill_target_or_vram() {
+        let track = |name: &str, kind: &str, unit: &str, val: f64| {
+            let mut t = sensor("0", name, kind, unit, Some(val));
+            t.key = format!("/gpu-rustburner/amd-1-0/{kind}/0");
+            t
+        };
+        let mut readings = vec![
+            sensor("0", "GPU Power", "Power", "W", Some(320.)),
+            track("GPU Fan Speed", "Fan", "%", 48.),
+            track("GPU Shared Memory Used", "Data", "GB", 3.),
+            track("GPU Hot Spot", "Temperature", "°C", 74.),
+            track("GPU Fan", "Fan", "RPM", 1200.),
+        ];
+        GpuFeed::RustBurner.filter(&mut readings);
+        let shown = Readout::recent(None, &readings, 1., false);
+        assert_eq!(
+            (shown.gpu_fan_pct, shown.vram_gb, shown.gpu_w),
+            (None, None, None)
+        );
+        assert_eq!(
+            (shown.gpu_hotspot_c, shown.gpu_fan_rpm),
+            (Some(74.), Some(1200.))
+        );
+        readings.push(track("GPU Fan Target", "Control", "%", 55.));
+        let shown = Readout::recent(None, &readings, 1., false);
+        assert_eq!(shown.gpu_fan_pct, Some(55.));
+    }
+
     #[test]
     fn an_explicit_gpu_feed_keeps_cpu_and_can_leave_gpu_values_missing() {
         let nvml = sensor("7", "GPU Fan Target", "Control", "%", Some(103.));

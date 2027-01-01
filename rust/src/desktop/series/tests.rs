@@ -542,7 +542,10 @@ fn a_replay_that_is_stopped_stays_open_and_does_not_count() {
         panic!("the replay is not listed");
     };
     assert!(
-        left.reason.starts_with("Frames cover 0.") && left.reason.ends_with(" of 60 s."),
+        left.reason.starts_with("Frames cover 0.")
+            && left
+                .reason
+                .ends_with(&format!(" of {} s.", app.prefs.duration_s)),
         "{}",
         left.reason
     );

@@ -35,8 +35,8 @@ The kit is made for one platform:
   fine.
 
 With `--no-default-features` the library only limits frames and contains neither egui nor its fonts. It still
-exports the same functions, but `rustcap_host_hud_create` returns `RUSTCAP_HOST_ERROR_UNSUPPORTED`. A program can go on
-without a HUD then.
+exports the same functions, but `rustcap_host_hud_create` and the two RustBurner functions return
+`RUSTCAP_HOST_ERROR_UNSUPPORTED`. A program can go on without a HUD then.
 
 ## One frame
 
@@ -217,7 +217,7 @@ does. The 1500 frames that a call takes are 25 s at 60 FPS. Pass fewer to cover 
 100 frames. A rate without the frames it needs shows as a dash. A frame that reaches back beyond the 1000 or 500 ms
 counts as a whole, so a long hitch is never left out.
 
-Everything else is a reading of the program:
+By default, your program supplies the other readings.
 
 ```c
 rustcap_host_reading readings[2] = {
@@ -229,6 +229,46 @@ readings[1].value = gpu_celsius; /* A NaN if there is none. It shows as a dash. 
 readout.readings = readings;
 readout.reading_count = 2;
 ```
+
+### RustBurner sensors in fullscreen
+
+For an application you develop, draw the HUD texture over the scene before presenting each frame, including in
+exclusive fullscreen. The application controls the draw. RustCap never attaches to a running game.
+
+On Windows, enable sharing under **Settings → Integrations** in RustBurner in the same account and desktop session.
+After creating the HUD, load a layout with hardware metrics such as the [example below](#layout) and select the GPU
+number shown in RustBurner (0 to 31). Each HUD has its own selection.
+
+```c
+/* Once, after setting the layout. */
+if (rustcap_host_hud_set_rustburner(hud, 0) != RUSTCAP_HOST_OK) {
+    fprintf(stderr, "%s\n", rustcap_host_last_error());
+}
+
+/* On each HUD update, with the program's frame intervals and timing readings in readout. */
+rustcap_host_image image = RUSTCAP_HOST_IMAGE_INIT;
+if (rustcap_host_hud_render(hud, &readout, &image) == RUSTCAP_HOST_OK) {
+    update_hud_texture(&image);  /* Copy all pixels before the next call with hud. */
+    rustcap_host_status status = rustcap_host_hud_rustburner_status(hud);
+    show_sensor_status(status == RUSTCAP_HOST_OK ? "" : rustcap_host_last_error());
+} else {
+    clear_hud_texture();
+}
+```
+
+The setter accepts a selection without opening the feed. Only a render reads local shared memory, on the first
+update and then at most once every 250 ms. The status call reports the last poll. It returns
+`RUSTCAP_HOST_ERROR_FAILED` while disabled, before the first poll or after a failed poll. A successful poll can
+still have missing sensors.
+
+RustBurner replaces **all** GPU, CPU and memory readings (IDs 10–20). Omit them from your array. The program
+still supplies frame timing, including CPU and GPU busy times, and the capture timer. If sharing stops, the data
+expires or the GPU identity changes, the next failed poll clears every hardware value. The HUD keeps drawing
+timing and retries on later updates. Missing readings show dashes, so values from different GPUs never mix.
+
+Pass `-1` to `rustcap_host_hud_set_rustburner` to resume using your program's sensors. Changing the selection clears
+the cache. To accept a replacement GPU at the same number, disable RustBurner and select that number again.
+After a switch, refresh or clear the application's texture before drawing it again.
 
 ### Layout
 
@@ -248,7 +288,12 @@ The desktop app exports a layout as JSON on its overlay page (**Export layout**)
       { "metric": "low1", "show": true },
       { "metric": "frame_time", "show": true },
       { "metric": "cpu_busy", "show": true, "color": "#FFC857" },
-      { "metric": "gpu_busy", "show": true, "color": "#FFC857" }
+      { "metric": "gpu_busy", "show": true, "color": "#FFC857" },
+      { "metric": "gpu_load", "show": true },
+      { "metric": "gpu_temp", "show": true },
+      { "metric": "gpu_fan_rpm", "show": true },
+      { "metric": "cpu_load", "show": true },
+      { "metric": "ram", "show": true }
     ],
     "graph": { "target_fps": 120.0 }
   }
@@ -259,7 +304,9 @@ The desktop app exports a layout as JSON on its overlay page (**Export layout**)
 |---|---|
 | `frame_time`, `graph` | `intervals_ms` |
 | `fps`, `p1`, `low1`, `low01`, `stuttering` | `intervals_ms`, unless there is a reading |
-| `cpu_busy`, `gpu_busy`, `latency`, `animation_error`, `gpu_load`, `gpu_temp`, `gpu_power`, `gpu_clock`, `memory_clock`, `vram`, `cpu_load`, `cpu_temp`, `cpu_power`, `cpu_clock`, `ram` | A reading |
+| `cpu_busy`, `gpu_busy`, `latency`, `animation_error` | A reading from the program |
+| `gpu_load`, `gpu_temp`, `gpu_power`, `gpu_clock`, `memory_clock`, `vram`, `cpu_load`, `cpu_temp`, `cpu_power`, `cpu_clock`, `ram` | The program by default, or RustBurner when selected |
+| `gpu_hotspot`, `vram_temp`, `gpu_fan_rpm`, `gpu_fan_percent` (target), `vram_total`, `ram_total`, `ram_load` | RustBurner, when available |
 | `capture` | `elapsed_s` and `RUSTCAP_HOST_READOUT_RECORDING` |
 | `history` | Nothing in version 1. It shows dashes. |
 
@@ -282,8 +329,8 @@ refused leaves the one before in place. If its JSON is broken or has a metric th
 - **Memory.** `image.pixels` belongs to the HUD and is valid until the next call with its handle. The library frees
   what it allocated and never touches yours after a call.
 - **Errors.** Everything but `RUSTCAP_HOST_OK` is a failure, and `rustcap_host_last_error` has the reason for your log.
-  No failure has to stop a program: present the frame without the limiter or the HUD. Take away the last picture of the
-  HUD as well, because its numbers are out of date.
+  If rendering fails, remove the old texture so its numbers do not appear current. A failed sensor poll alone still
+  gives you a fresh picture with frame timing.
 - **Defects.** A Rust panic ends in `RUSTCAP_HOST_ERROR_INTERNAL`. The handle then takes no call but its destruction.
   Running out of memory ends the process, as in every Rust program.
 - **Not checked:** whether a pointer leads to as much memory as your program says it does.

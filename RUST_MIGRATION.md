@@ -1,6 +1,6 @@
 # Migrating from CapFrameX to RustCap
 
-RustCap 0.3.0 is a Windows x64 source preview. You can keep your existing CapFrameX installation and try RustCap with copies of your recordings. The two apps have separate settings. RustCap can capture frame times, analyze runs and display a floating HUD without RTSS.
+RustCap 0.4.0 is a Windows x64 source preview. You can keep your existing CapFrameX installation and try RustCap with copies of your recordings. The two apps have separate settings. RustCap can capture frame times, analyze runs and display a floating HUD without RTSS.
 
 **The closest match is CapFrameX’s Hook-Free overlay.** The RustCap desktop draws a separate window. It cannot force a HUD into exclusive fullscreen or apply a frame cap or scanline sync to an arbitrary game.
 
@@ -39,7 +39,7 @@ The file limit is 512 MiB per input. See [storage, export and upgrade notes](rus
 
 ## Coverage and remaining differences
 
-| CapFrameX workflow | RustCap 0.3.0 |
+| CapFrameX workflow | RustCap 0.4.0 |
 | --- | --- |
 | Hook-Free HUD | **Overlay → Set up game HUD** enables a click-through window and selects **Monitor only**. Choose a display in the editor. **Large view** uses RustCap’s main window on a second display. |
 | Integrated DirectX or Vulkan overlay | Exclusive fullscreen or protected surfaces may hide the desktop HUD. A cooperating host can draw the [SDK overlay](rust/host-sdk/README.md) itself. The [Vulkan layer](rust/vulkan-pacer/README.md) provides pacing only. |
@@ -53,7 +53,9 @@ The file limit is 512 MiB per input. See [storage, export and upgrade notes](rus
 
 **Find the renderer.** Start with a windowed or borderless game. In **Capture**, choose **Native Windows → Find windows** and select the game’s rendering process. A launcher can have a different PID. Windows must permit event tracing. If access is denied, saved recordings and example replay remain available.
 
-**Separate preview and recording.** Choose **Start monitoring** for live readings. **Auto-monitor** can start a preview after the selected executable has focus for one second. The setting lasts for the current session. Stopping manually disarms it. **Start recording** discards the preview and opens a fresh trace. The floating HUD normally hides during recording. Enable **Settings → Show overlay during recordings** to keep it visible. Global shortcuts start disabled.
+**Separate preview and recording.** Choose **Start monitoring** for live readings. **Auto-monitor** can start a preview after the selected executable has focus for one second. The setting lasts for the current session. Stopping manually disarms it. **Start recording** discards the preview and opens a fresh trace. The floating HUD normally hides during recording. Enable **Settings → Show overlay during recordings** to keep it visible. The default capture length is 20 seconds.
+
+**Use the familiar shortcuts.** Turn on **Overlay → Game shortcut** once, minimize RustCap and press **Alt+O** in the focused game to monitor it. Press again to stop. To record with **F11**, enable **Settings → Session controls → Global hotkeys** before starting the shortcut monitor each session. RustCap preserves your saved key choices. If CapFrameX already owns these shortcuts, change one app’s bindings or close it first.
 
 **Check which clock you are reading.** Native capture measures when the application calls Present and, where available, how long the call takes. It cannot tell which frames appeared on screen. Avoid adding counts from different graphics APIs. Both can report the same frame.
 

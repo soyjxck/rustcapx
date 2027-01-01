@@ -16,7 +16,7 @@ mod hotkeys;
 mod shortcuts;
 #[cfg(windows)]
 mod window_list;
-pub(crate) use shortcuts::{Modifiers, Shortcut, Shortcuts};
+pub(crate) use shortcuts::{Key, Modifiers, Shortcut, Shortcuts};
 
 #[cfg(not(windows))]
 pub use fallback::{Hotkeys, open_executable, open_file, select_folder, targets};
@@ -50,8 +50,8 @@ impl Action {
     /// The key combination as shown to the user.
     pub fn shortcut(self) -> &'static str {
         match self {
-            Self::Capture => "Ctrl+Shift+F11",
-            Self::Overlay => "Ctrl+Shift+F10",
+            Self::Capture => "F11",
+            Self::Overlay => "Alt+O",
         }
     }
 }

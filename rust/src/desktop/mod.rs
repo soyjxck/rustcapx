@@ -5,6 +5,8 @@ mod cues;
 mod dashboard;
 mod designs;
 mod exchange;
+#[cfg(windows)]
+mod game_media;
 mod game_profiles;
 mod index;
 mod language;
@@ -134,11 +136,14 @@ pub struct Desktop {
     exchange: exchange::State,
     series: series::Series,
     hotkeys: Option<platform::Hotkeys>,
+    overlay_key: Option<platform::Hotkeys>,
     notice: Option<Notice>,
     export_dialog: Option<library::ExportDialog>,
     discard_record: Option<Id>,
     edit_dialog: Option<library::EditDetails>,
     screenshot: Option<screenshots::Request>,
+    #[cfg(windows)]
+    game_media: game_media::State,
     confirm_close: bool,
     allow_close: bool,
     close_wait: Option<Instant>,
@@ -188,11 +193,14 @@ impl Default for Desktop {
             exchange: exchange::State::default(),
             series: series::Series::default(),
             hotkeys: None,
+            overlay_key: None,
             notice: None,
             export_dialog: None,
             discard_record: None,
             edit_dialog: None,
             screenshot: None,
+            #[cfg(windows)]
+            game_media: game_media::State::default(),
             confirm_close: false,
             allow_close: false,
             close_wait: None,
@@ -361,9 +369,20 @@ impl Desktop {
         self.jobs
             .push(Job::Browse(self.library.start(&self.prefs.recordings)));
     }
+    fn media_busy(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.game_media.busy()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     fn picker<T>(&mut self, open: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
         anyhow::ensure!(
-            !self.live.busy(),
+            !self.live.busy() && !self.media_busy(),
             "Stop the current session before opening a system file dialog. You can still drop a recording here."
         );
         let result = open();
@@ -490,12 +509,15 @@ impl Desktop {
                 self.capture_shortcut();
             }
             platform::Action::Overlay if self.opaque => (),
-            platform::Action::Overlay if !modal || self.live.hud => self.live.hud = !self.live.hud,
+            platform::Action::Overlay => self.overlay_pressed(modal),
             _ => (),
         }
     }
     fn handle_hotkeys(&mut self, modal: bool) {
         while let Some(action) = self.hotkeys.as_ref().and_then(|keys| keys.poll()) {
+            self.global_action(action, modal);
+        }
+        while let Some(action) = self.overlay_key.as_ref().and_then(|keys| keys.poll()) {
             self.global_action(action, modal);
         }
     }
@@ -753,6 +775,22 @@ impl Desktop {
             self.fonts_active = activate_fonts(ctx);
         }
         let closing = ctx.input(|i| i.viewport().close_requested());
+        #[cfg(windows)]
+        {
+            if closing {
+                self.game_media.stop_for_exit();
+            }
+            let lang = self.prefs.language;
+            let visible = self.page == Page::Capture && !self.large_view && !self.modal();
+            if let Some(result) = self.game_media.poll(ctx, visible, &|s| lang.text(s)) {
+                self.close_wait = None;
+                self.abandon_writes = false;
+                match result {
+                    Ok(message) => self.inform(message),
+                    Err(error) => self.fail(error),
+                }
+            }
+        }
         if closing && self.live.playback.is_some() {
             self.live.stop();
         }
@@ -762,6 +800,7 @@ impl Desktop {
                 || self.jobs.writing()
                 || self.jobs.editing()
                 || self.screenshot.is_some()
+                || self.media_busy()
                 || self.records.iter().any(|r| r.unsaved)
                 || self.edit_dialog.is_some())
         {
@@ -784,7 +823,7 @@ impl Desktop {
             self.abandon_writes = false;
             self.dispatch(result);
         }
-        self.handle_hotkeys(self.modal());
+        self.handle_hotkeys(self.modal() || closing || self.allow_close);
         self.live.minimized = ctx.input(|i| i.viewport().minimized == Some(true))
             && !closing
             && !self.modal()
@@ -821,6 +860,9 @@ impl Desktop {
         let edge = f32::from(margin);
         let rail = if compact { 82. } else { 86. };
         backdrop(ctx);
+        #[cfg(windows)]
+        self.game_media
+            .status_bar(ctx, &|s| self.prefs.language.text(s));
         SidePanel::left("workspace")
             .resizable(false)
             .show_separator_line(false)
@@ -905,6 +947,7 @@ impl Desktop {
             ) {
                 self.designs.hide();
                 self.live.hud = false;
+                self.live.stop_game_monitor();
                 self.fail(error.context("Could not show the floating overlay"));
                 ctx.request_repaint();
             }
@@ -928,7 +971,8 @@ impl Desktop {
     fn exit_prompt(&mut self, ctx: &Context) {
         let pal = for_context(ctx);
         let stalled = self.write_stalled(
-            !self.live.busy() && (self.jobs.writing() || self.screenshot.is_some()),
+            !self.live.busy()
+                && (self.jobs.writing() || self.screenshot.is_some() || self.media_busy()),
             Instant::now(),
         );
         // Choices of one width below each other. Their labels differ too much for a tidy row.
@@ -945,7 +989,7 @@ impl Desktop {
                 if choose(ui, action(ui, "Stop and finish")) {
                     self.live.stop();
                 }
-            } else if self.jobs.writing() || self.screenshot.is_some() {
+            } else if self.jobs.writing() || self.screenshot.is_some() || self.media_busy() {
                 section(ui, "Finishing file operations");
                 ui.horizontal_wrapped(|ui| {
                     dot(ui, pal.gold);

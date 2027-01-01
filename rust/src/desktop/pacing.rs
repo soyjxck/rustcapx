@@ -229,10 +229,16 @@ impl Lab {
         Trial::with_policy(fps, &work, self.policy)
     }
 
-    fn controls(&mut self, ui: &mut Ui, rows: usize, fps: &mut f64) {
-        control_row(ui, "Frame limit", |ui| {
+    fn controls(
+        &mut self,
+        ui: &mut Ui,
+        rows: usize,
+        fps: &mut f64,
+        lang: super::language::Language,
+    ) {
+        control_row(ui, lang.text("Frame limit"), |ui| {
             ui.add(DragValue::new(fps).range(1.0..=1000.0).speed(0.25).max_decimals(4).suffix(" FPS"))
-                .on_hover_text("Also sets the reference for Analysis and Compare. Changes the simulation and the next local timer test.");
+                .on_hover_text(lang.text("Also sets the reference for Analysis and Compare. Changes the simulation and the next local timer test."));
             ui.add_space(4.);
             for rate in [30., 60., 90., 100., 120., 144., 165., 240., 360.] {
                 if option(ui, &format!("{rate:.0}"), (*fps - rate).abs() < 0.0001).clicked() {
@@ -240,9 +246,9 @@ impl Lab {
                 }
             }
         });
-        control_row(ui, "Policy", |ui| {
+        control_row(ui, lang.text("Policy"), |ui| {
             for policy in [Policy::Cadence, Policy::Balanced, Policy::Strict] {
-                if option(ui, policy.label(), self.policy == policy).clicked() {
+                if option(ui, lang.text(policy.label()), self.policy == policy).clicked() {
                     self.policy = policy;
                 }
             }
@@ -251,22 +257,21 @@ impl Lab {
                 ui,
                 match self.policy {
                     Policy::Cadence => {
-                        "Keep the schedule. A late frame can shorten the next interval."
+                        lang.text("Keep the schedule. A late frame can shorten the next interval.")
                     }
-                    Policy::Balanced => {
-                        "Absorb small wake delays. Reset after late work or a large delay."
-                    }
+                    Policy::Balanced => lang
+                        .text("Absorb small wake delays. Reset after late work or a large delay."),
                     Policy::Strict => {
-                        "Allow a full period each time. Late wakes reduce average FPS."
+                        lang.text("Allow a full period each time. Late wakes reduce average FPS.")
                     }
                 },
             );
         });
-        control_row(ui, "Workload", |ui| {
+        control_row(ui, lang.text("Workload"), |ui| {
             for (label, pattern) in [
-                ("Steady", Pattern::Steady),
-                ("Variable", Pattern::Variable),
-                ("Stalls", Pattern::Stalls),
+                (lang.text("Steady"), Pattern::Steady),
+                (lang.text("Variable"), Pattern::Variable),
+                (lang.text("Stalls"), Pattern::Stalls),
             ] {
                 if option(ui, label, self.column.is_none() && self.pattern == pattern).clicked() {
                     self.column = None;
@@ -274,21 +279,24 @@ impl Lab {
                 }
             }
             ui.separator();
-            small(ui, "From run");
+            small(ui, lang.text("From run"));
             for column in [Work::Gpu, Work::Cpu, Work::Present] {
-                if option(ui, column.label(), self.column == Some(column)).clicked() {
+                if option(ui, lang.text(column.label()), self.column == Some(column)).clicked() {
                     self.column = Some(column);
                 }
             }
         });
         if self.column.is_some() {
             let mut row = (self.first + 1).min(rows.max(1));
-            control_row(ui, "First row", |ui| {
+            control_row(ui, lang.text("First row"), |ui| {
                 ui.add(DragValue::new(&mut row).range(1..=rows.max(1)));
                 ui.add(egui::Slider::new(&mut row, 1..=rows.max(1)).show_value(false));
                 small(
                     ui,
-                    format!("of {rows}   ·   Up to {COLUMNS} consecutive samples"),
+                    lang.message(
+                        "of {}   ·   Up to {} consecutive samples",
+                        [rows.to_string(), COLUMNS.to_string()],
+                    ),
                 );
             });
             self.first = row - 1;
@@ -298,19 +306,23 @@ impl Lab {
 
 impl Desktop {
     pub(super) fn pacer_page(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.language;
         let pal = colors(ui);
         let mut copy = None;
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                section(ui, "Pacing setup");
-                badge(ui, "Simulation", pal.alternate);
-                small(ui, "Experiment here without changing a running game.");
+                section(ui, lang.text("Pacing setup"));
+                badge(ui, lang.text("Simulation"), pal.alternate);
+                small(
+                    ui,
+                    lang.text("Experiment here without changing a running game."),
+                );
             });
             let rows = self.selected().data.runs[self.current.run].frames.len();
-            self.pacer.controls(ui, rows, &mut self.prefs.target);
+            self.pacer.controls(ui, rows, &mut self.prefs.target, lang);
             let busy = self.live.busy() || self.pacer.timer_active();
-            self.pacer.game.draw(ui, self.prefs.target, busy);
+            self.pacer.game.draw(ui, self.prefs.target, busy, lang);
             let session = self.selected().data.clone();
             check::draw(
                 ui,

@@ -177,12 +177,13 @@ impl Updates {
 }
 
 impl Desktop {
-    fn update_idle(&mut self) -> bool {
+    pub(super) fn update_idle(&mut self) -> bool {
         !self.live.busy()
             && !self.jobs.busy()
             && !self.modal()
             && !self.allow_close
             && self.screenshot.is_none()
+            && !self.game_media.busy()
             && !self.pacer.timer_active()
     }
 
