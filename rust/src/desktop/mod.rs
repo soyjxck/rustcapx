@@ -775,6 +775,9 @@ impl Desktop {
             self.fonts_active = activate_fonts(ctx);
         }
         let closing = ctx.input(|i| i.viewport().close_requested());
+        // Polling consumes a completed job, including its error. If the user
+        // asked to close while it was pending, show the result before exiting.
+        let closing_media = closing && self.media_busy();
         #[cfg(windows)]
         {
             if closing {
@@ -800,7 +803,7 @@ impl Desktop {
                 || self.jobs.writing()
                 || self.jobs.editing()
                 || self.screenshot.is_some()
-                || self.media_busy()
+                || closing_media
                 || self.records.iter().any(|r| r.unsaved)
                 || self.edit_dialog.is_some())
         {

@@ -100,13 +100,20 @@ fn start(folder: &Path, action: Action, feed: Feed) -> Result<(Job, Arc<AtomicBo
 impl Job {
     /// For desktop lifecycle tests, keep a still waiting or a clip recording.
     pub(crate) fn synthetic(folder: &Path, action: Action) -> Result<Self> {
-        let (feed, ready) = match action {
-            Action::Screenshot => (Feed::Silent, Phase::Waiting),
-            Action::Video { .. } => (Feed::Moving, Phase::Recording),
+        // Recording begins when the first frame enters the queue. The encoder
+        // buffers that frame until a second timestamp arrives. Exercise closing
+        // an ongoing video, independent of how fast the first UI frame runs.
+        let (feed, ready, min_frames) = match action {
+            Action::Screenshot => (Feed::Silent, Phase::Waiting, 0),
+            Action::Video { .. } => (Feed::Moving, Phase::Recording, 4),
         };
         let (mut job, _) = start(folder, action, feed)?;
         let deadline = Instant::now() + Duration::from_secs(5);
-        while job.status().phase != ready {
+        loop {
+            let status = job.status();
+            if status.phase == ready && status.frames >= min_frames {
+                return Ok(job);
+            }
             if let Some(result) = job.poll() {
                 result?;
                 anyhow::bail!("Synthetic capture completed before it could be stopped.");
@@ -114,6 +121,19 @@ impl Job {
             ensure!(
                 Instant::now() < deadline,
                 "Synthetic capture did not start."
+            );
+            thread::sleep(Duration::from_millis(4));
+        }
+    }
+
+    /// Return an unpolled error that is already waiting on the next UI frame.
+    pub(crate) fn failed_video(folder: &Path) -> Result<Self> {
+        let (job, _) = start(folder, Action::Video { seconds: 1 }, Feed::StartFailure)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !job.worker.as_ref().unwrap().is_finished() {
+            ensure!(
+                Instant::now() < deadline,
+                "Synthetic failure did not finish."
             );
             thread::sleep(Duration::from_millis(4));
         }
@@ -238,6 +258,24 @@ fn deadline_does_not_depend_on_ui_polling_or_new_frames() -> Result<()> {
     let decoded = movie::tests::decode(&saved.path, Size::checked(160, 96)?)?;
     assert_eq!(decoded.len(), 1);
     assert_eq!((decoded[0].0, decoded[0].1), (0, 10_000_000));
+    Ok(())
+}
+
+#[test]
+fn stopping_after_the_first_queued_frame_produces_a_decodable_clip() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let (mut job, _) = start(folder.path(), Action::Video { seconds: 10 }, Feed::Static)?;
+    let saved = wait(&mut job, |job| {
+        if job.status().frames == 1 {
+            job.stop();
+        }
+    })?
+    .expect("the first queued frame must be finalized");
+    assert_eq!(saved.frames, 1);
+    let decoded = movie::tests::decode(&saved.path, Size::checked(160, 96)?)?;
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].0, 0);
+    assert!(decoded[0].1 > 0);
     Ok(())
 }
 

@@ -372,17 +372,46 @@ mod tests {
                 thread::sleep(Duration::from_millis(10));
                 let _ = ctx.run(egui::RawInput::default(), |ctx| app.draw(ctx));
             }
+            assert!(app.confirm_close && !app.allow_close);
+            let feedback = &app.game_media.feedback;
+            assert!(
+                matches!(feedback, Some((false, _))),
+                "{action:?}: {feedback:?}"
+            );
             app.confirm_close = false;
             assert!(app.update_idle());
             let files = fs::read_dir(folder.path())?.collect::<std::io::Result<Vec<_>>>()?;
             match action {
                 Action::Screenshot => assert!(files.is_empty()),
                 Action::Video { .. } => {
-                    assert_eq!(files.len(), 1);
+                    assert_eq!(
+                        files.len(),
+                        1,
+                        "video completion: {:?}",
+                        app.game_media.feedback
+                    );
                     assert_eq!(files[0].path().extension().unwrap(), "mp4");
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn close_does_not_hide_a_video_error_delivered_in_the_same_frame() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let mut app = Desktop::default();
+        let ctx = Context::default();
+        app.game_media.job = Some(Job::failed_video(folder.path())?);
+        let mut input = egui::RawInput::default();
+        let root = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+        root.events.push(egui::ViewportEvent::Close);
+        let _ = ctx.run(input, |ctx| app.draw(ctx));
+        assert!(!app.media_busy());
+        assert!(app.notice.as_ref().is_some_and(|notice| notice.error));
+        assert!(app.confirm_close && !app.allow_close);
+        assert!(!app.update_idle());
+        assert_eq!(fs::read_dir(folder.path())?.count(), 0);
         Ok(())
     }
 
