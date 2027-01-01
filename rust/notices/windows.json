@@ -517,7 +517,8 @@
       "component/aheasing-NOTICE.txt": "6f8b8dc825bb4688f76a74ceaf5377b77af580e0c19c7d46ffd089f45a69f117",
       "repo/egui-LICENSE-APACHE.txt": "7e1b38c60796dd9949d6f26bd124e353a4a709b70e90810e2608f30195454da0",
       "repo/egui-LICENSE-MIT.txt": "f04d9aa6bc099b9e78c6abb00ac458db5f8c8646d7c11f67f2fbf149a6a39b51",
-      "src/easing.rs#L7-L7": "89c9539a6437d5ae4a781dd02a6076e4980bbd8e40404914446892a354d251aa"
+      "src/easing.rs#L7-L7": "89c9539a6437d5ae4a781dd02a6076e4980bbd8e40404914446892a354d251aa",
+      "src/ordered_float.rs#L131-L132": "e02a8c64c9177fb0c3f7f6092d9d83e89da0e08c1d7973d18785ae077f0289a4"
     }
   },
   "encoding_rs 0.8.44": {
@@ -540,12 +541,14 @@
     "repository": "https://github.com/emilk/egui/tree/main/crates/epaint",
     "checksum": "009d0dd3c2163823a0abdb899451ecbc78798dec545ee91b43aff1fa790bab62",
     "files": {
+      "component/cosmic-text-LICENSE-MIT.txt": "1c8b217734abe576483d567419abdbe342a8da0fa08b243ff17ed9d38787a34b",
       "component/lyon-LICENSE-MIT.txt": "af6e2a74133b16af9b4e72c48ddb2d88269038d438f26b7207b3f2f6e240ec6a",
       "repo/egui-LICENSE-APACHE.txt": "7e1b38c60796dd9949d6f26bd124e353a4a709b70e90810e2608f30195454da0",
       "repo/egui-LICENSE-MIT.txt": "f04d9aa6bc099b9e78c6abb00ac458db5f8c8646d7c11f67f2fbf149a6a39b51",
       "src/shapes/bezier_shape.rs#L175-L178": "262f04ac3b44a313d8dca99fef656f936be28f955d9ea2f58f8cfdcbc2064541",
       "src/shapes/bezier_shape.rs#L567-L568": "11bcfb040e3993bf4724febbce51a6d77ffb343a5873ade3028fb0031719ba0b",
-      "src/shapes/bezier_shape.rs#L602-L603": "65ddc422927fb9d38a0bc289d36bd3d4940b2d00b6940e73408ed247d74e14bd"
+      "src/shapes/bezier_shape.rs#L602-L603": "65ddc422927fb9d38a0bc289d36bd3d4940b2d00b6940e73408ed247d74e14bd",
+      "src/text/font.rs#L60-L61": "d829edaa4f9b9599831ac09bc012f8075a15b67b98557ef450c91cb2cf4cc35f"
     }
   },
   "epaint_default_fonts 0.33.3": {
@@ -1470,7 +1473,8 @@
     "files": {
       "LICENSE-APACHE": "954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76",
       "LICENSE-MIT": "7bdd5c5e8ad0c973e00ae0cc281ad93c5991cae17dcee281198a625475beb3dc",
-      "src/dir/mod.rs#L1-L7": "34f74f6b1b41d7b43d5d4cff3e6f73f6ac35246f09be6f5f3b4920bd71746df5"
+      "src/dir/mod.rs#L1-L7": "34f74f6b1b41d7b43d5d4cff3e6f73f6ac35246f09be6f5f3b4920bd71746df5",
+      "src/spooled.rs#L219-L219": "46138efd74c640ea32a5d7d81beb2e9f9fac8a4c137096f94a60a92e6baefa02"
     }
   },
   "tinystr 0.8.5": {
@@ -1526,7 +1530,9 @@
     "files": {
       "LICENSE": "db11fec9946737df39ca3898d9cd8c10ec6f6c3a884a6802b0ad0b81b4e8f23a",
       "LICENSE-APACHE": "65dc2a869ff7fe71d6c062f9f0977b0274e109e0a407fa4eea2570063902c2e7",
-      "LICENSE-MIT": "87ebb37988efc3285a41635c6a9fd38147e1e581b5f0556a284d5ab8fa5cdd4c"
+      "LICENSE-MIT": "87ebb37988efc3285a41635c6a9fd38147e1e581b5f0556a284d5ab8fa5cdd4c",
+      "src/type_operators.rs#L105-L105": "d11efd7e0555f642addb416827e70a5b3b45db6e4f7719d5e1d07d22fdad342c",
+      "src/type_operators.rs#L146-L146": "d11efd7e0555f642addb416827e70a5b3b45db6e4f7719d5e1d07d22fdad342c"
     }
   },
   "unicode-ident 1.0.27": {

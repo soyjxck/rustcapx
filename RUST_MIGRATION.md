@@ -1,6 +1,6 @@
 # Migrating from CapFrameX to RustCap
 
-RustCap 0.4.0 is a Windows x64 source preview. You can keep your existing CapFrameX installation and try RustCap with copies of your recordings. The two apps have separate settings. RustCap can capture frame times, analyze runs and display a floating HUD without RTSS.
+RustCap 0.4.1 is a Windows x64 source preview. You can keep your existing CapFrameX installation and try RustCap with copies of your recordings. The two apps have separate settings. RustCap can capture frame times, analyze runs and display a floating HUD without RTSS.
 
 **The closest match is CapFrameX’s Hook-Free overlay.** The RustCap desktop draws a separate window. It cannot force a HUD into exclusive fullscreen or apply a frame cap or scanline sync to an arbitrary game.
 
@@ -39,13 +39,13 @@ The file limit is 512 MiB per input. See [storage, export and upgrade notes](rus
 
 ## Coverage and remaining differences
 
-| CapFrameX workflow | RustCap 0.4.0 |
+| CapFrameX workflow | RustCap 0.4.1 |
 | --- | --- |
 | Hook-Free HUD | **Overlay → Set up game HUD** enables a click-through window and selects **Monitor only**. Choose a display in the editor. **Large view** uses RustCap’s main window on a second display. |
 | Integrated DirectX or Vulkan overlay | Exclusive fullscreen or protected surfaces may hide the desktop HUD. A cooperating host can draw the [SDK overlay](rust/host-sdk/README.md) itself. The [Vulkan layer](rust/vulkan-pacer/README.md) provides pacing only. |
 | RTSS frame limit | [Compatible games](rust/README.md#limit-a-compatible-game) can receive a launch option for Source, Godot or DXVK. Other games need their own limiter or a driver setting. The sidebar **Ref. FPS** sets the analysis budget. |
 | Capture without an overlay | Leave **External overlay** off. [Native Windows](rust/README.md#live-capture-on-windows) listens for Direct3D 9 and DXGI Present calls. For other graphics paths, try a separately installed, trusted PresentMon 2 console and verify that it reports the required data. |
-| Benchmark series | Start each repetition manually. RustCap uses the largest stream by frame count and keeps every original. Check the selected stream before comparing results. |
+| Benchmark series | Start each run manually or choose **Repeat automatically** to schedule the next recording after a successful save. You control the game and reset the scene. RustCap uses the largest stream by frame count and keeps every original. Check the selected stream before comparing results. |
 | Sensors and stream output | [Opt-in sensors and OBS](rust/README.md#sensors-and-obs) can use Windows counters, NVML or an existing HWiNFO feed. Attaching system details is a separate choice. A power log can be aligned after recording. |
 | Accounts and automation | Use [folder sharing](rust/README.md#sharing-between-pcs), the [CLI](rust/README.md#command-line) or [local MCP server](rust/README.md#local-mcp-server) with explicit grants for live capture and visual edits. The portable package supports [automatic updates](rust/README.md#updates-and-recovery). There is no hosted account service or remote capture control. |
 

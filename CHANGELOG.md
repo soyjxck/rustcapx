@@ -1,5 +1,11 @@
 # RustCap changelog
 
+## 0.4.1 — Source preview
+
+- Verify a Windows beta against its reviewed source archive and RustCap project signature. See [the beta checks](rust/PACKAGING.md#check-a-project-signed-beta).
+- Include the font positioning algorithm attribution and check more LLVM-MinGW runtime inputs.
+- Keep private compatibility fixtures out of the public history checks and clarify automatic benchmark repetitions.
+
 ## 0.4.0 — Source preview
 
 - Enable **Game shortcut** once to open a temporary HUD with **Alt+O** in a focused game. Enable **Global hotkeys** for the session to record with **F11**. New profiles use 20-second recordings.

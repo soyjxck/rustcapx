@@ -26,7 +26,7 @@ authenticates the publisher or grants permission to ship.
 | --- | --- |
 | ZIP members, sidecar and every internal checksum, plus byte comparisons of `LICENSE` and `Cargo.lock` with this checkout | Anyone replacing the ZIP could also replace the checksums. Use the separate verifier for executables and the source fingerprint. |
 | All 163 rows in [the reviewed Windows inventory](notices/windows.json), including 137 program dependencies and 26 build-only dependencies. Each name, version, role, declared license, repository and locked archive checksum must match. | The inventory covers this x64 desktop configuration. Other targets and features need their own review. Compilation alone cannot establish what the linker retained. |
-| Every one of the 434 labels must have its reviewed SHA-256 after CRLF normalization and trimming outer whitespace. Identical texts may share a block. Dropping both a TSV entry and its notice still fails. | Source ranges identify reviewed excerpts. A scan for conventional filenames cannot find every embedded work. Reinspect source and generated code on changes. |
+| Every one of the 440 labels must have its reviewed SHA-256 after CRLF normalization and trimming outer whitespace. Identical texts may share a block. Dropping both a TSV entry and its notice still fails. | Source ranges identify reviewed excerpts. A scan for conventional filenames cannot find every embedded work. Reinspect source and generated code on changes. |
 | Pinned upstream supplements, the [Host Grotesk notice](fonts/OFL-HostGrotesk.txt), four egui font notices, EGL and WGL headers and the eframe change notice | The Rust standard library HTML gets marker checks only. Compare it with the exact compiler used. |
 | Six expected TrueType files inside `rustcap.exe`. The two Host Grotesk instances must match this checkout. Four egui fonts must match pinned SHA-256 hashes. | This checks for the expected bytes. It cannot rule out additional fonts or artwork, or tell which assets appear on screen. |
 | Recognizable text for every declared alternative and one recorded selection per required group. Unexpected terms, changed fonts and additional reported static libraries stop the check. | The checks cover the known expressions in this build. They cannot interpret arbitrary SPDX or determine compliance. |
@@ -88,6 +88,13 @@ crate selections. In particular, keep the following evidence with the ZIP.
   Guillaume Gomez. Its source excerpt travels with the [doc-comment MIT text](notices/doc-comment-LICENSE.txt)
   even though the macro is for documentation. Recheck the JPEG module's separate
   notice if enabling that codec. This Windows build uses the PNG feature.
+- The subpixel binning code in `epaint 0.33.3` credits
+  [cosmic-text](https://github.com/pop-os/cosmic-text/blob/974ddaed96b334f560b606ebe5d2ca2d2f9f23ef/src/glyph_cache.rs).
+  The ZIP includes the reference at `src/text/font.rs` lines 60–61 and
+  [System76’s MIT notice](notices/cosmic-text-LICENSE-MIT.txt). The inventory also
+  preserves `emath`’s reference to the signed-zero trick in `ordered-float`,
+  `tempfile`’s standard library credit and both `typenum` references to `num::pow::pow`.
+  These last two crates do not identify exact revisions for those references.
 - `zmij` carries its original MIT text, its README reference to the C++ port's source,
   and [Victor Zverovich's MIT notice](notices/zmij-cpp-LICENSE.txt) from the cited revision.
 - `winit` and `cursor-icon` carry the W3C license, short notices and original document
@@ -137,7 +144,10 @@ Both inventories use the same Cargo lockfile. The two commands above check each 
 separately. Reviewing a ZIP selects its matching inventory automatically.
 
 The [LLVM-MinGW build](PACKAGING.md#build-the-zip) uses the Windows Universal CRT via
-system imports. It still needs startup objects and compiler runtime code. The package includes
+system imports. It still needs startup objects and compiler runtime code. The packager
+pins the three startup objects, MinGW support libraries, compiler builtins, unwind library
+and both UCRT import archives. In this toolchain the `libmsvcrt.a` and `libucrt.a` files
+are identical and include statically linked `libucrt_extra` helpers. The package includes
 [the toolchain notices](notices/llvm-mingw-NOTICE.txt) with pinned source references. Review
 any new toolchain release, CRT variant or statically linked component before changing the pins.
 Check each private link map and the imported DLLs, including the absence of a bundled VC runtime,

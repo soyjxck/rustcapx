@@ -46,10 +46,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: ${{ inputs.check_public_history && '0' || '1' }}
+          fetch-depth: ${{ (github.event_name == 'push' || inputs.check_public_history) && '0' || '1' }}
 
       - name: Audit public history
-        if: inputs.check_public_history
+        if: github.event_name == 'push' || inputs.check_public_history
         run: python -B -X utf8 rust/tools/check_public_history.py
 
       - name: Reproduce the synthetic recordings

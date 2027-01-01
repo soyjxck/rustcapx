@@ -45,7 +45,7 @@ class WindowsReviewTests(unittest.TestCase):
         hashes = {f"{p['name']} {p['version']}": p["checksum"] for p in locked if p.get("source") == review.REGISTRY}
         self.assertEqual(len(reviewed), 163)
         self.assertEqual(sum(p["role"] == "programs" for p in reviewed.values()), 137)
-        self.assertEqual(sum(len(p["files"]) for p in reviewed.values()), 434)
+        self.assertEqual(sum(len(p["files"]) for p in reviewed.values()), 440)
         self.assertEqual(sum(len(p.get("mit_evidence", {})) for p in reviewed.values()), 24)
         for label, pin in reviewed.items():
             self.assertEqual(pin["checksum"], hashes[label])
@@ -59,6 +59,10 @@ class WindowsReviewTests(unittest.TestCase):
                     self.assertIn(item["evidence"], pin["files"])
                     self.assertIn(item["selected"], review.MARKERS)
         for label, paths in {
+            "epaint 0.33.3": ["src/text/font.rs#L60-L61", "component/cosmic-text-LICENSE-MIT.txt"],
+            "emath 0.33.3": ["src/ordered_float.rs#L131-L132"],
+            "tempfile 3.27.0": ["src/spooled.rs#L219-L219"],
+            "typenum 1.20.1": ["src/type_operators.rs#L105-L105", "src/type_operators.rs#L146-L146"],
             "image 0.25.10": ["src/lib.rs#L293-L298", "component/doc-comment-LICENSE.txt"],
             "serde_json 1.0.157": ["src/lexical/mod.rs#L1-L9"],
             "tracing-core 0.1.37": ["src/spin/LICENSE"],

@@ -9,6 +9,10 @@ RustCap-backup-*/
 .rustcap-update-*/
 portable/
 review/
+# Local legacy compatibility data. Only synthetic examples belong in public history.
+/fixtures/recordings/
+/fixtures/overlay-templates/
+/fixtures/starter-designs/
 logs/
 *.log
 *.etl

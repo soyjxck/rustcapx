@@ -1,8 +1,9 @@
 """Prepare and check local RustCap candidates without building, signing or publishing.
 
 Use the unsigned ZIP from rust/package.ps1 -Offline. Only assemble-signed asks Windows
-to check signatures and revocation online. The separate offline release check still needs
-a pinned record of Windows verification. See rust/PACKAGING.md for the review requirements.
+to check signatures and revocation online. The offline release command needs a pinned
+record of Windows publisher verification. The beta commands verify the project signature
+without Authenticode. See rust/PACKAGING.md for the review requirements.
 """
 import argparse
 import csv
@@ -79,7 +80,7 @@ def inspect(folder, preparing=False, *, manifest_sha256=None):
         pinned, digest, _, _ = review_licenses.read_package(portable)
         require(digest == hashes[portable.name] and pinned == programs, "Preview changed during verification")
     print(f"{sha(manifest)}  {MANIFEST}")
-    return portable, programs, build
+    return portable, programs, build, hashes[portable.name]
 
 
 def new_folder(prefix):
@@ -164,7 +165,7 @@ def assemble(portable, preview, folder, publisher):
 
 def signing_handoff(args):
     local_folder(args.folder)
-    portable, preview, _ = inspect(args.folder, manifest_sha256=args.manifest_sha256)
+    portable, preview, _, _ = inspect(args.folder, manifest_sha256=args.manifest_sha256)
     if args.command == "export-signing":
         path = new_folder("signing-inputs-")
         for name in package.BINARIES:
@@ -176,9 +177,65 @@ def signing_handoff(args):
     print(path)
 
 
+def beta_files(path, digest):
+    """Read only the three expected local handoff files, with the updater's size limits."""
+    local_folder(path.parent)
+    limits = {path.name: 64 * 1024**2, path.name + ".sig": 64, path.name + ".sha256": 256}
+    require({p.name for p in path.parent.iterdir()} == limits.keys(),
+            "Expected only the beta ZIP, .zip.sha256 and .zip.sig in a separate folder")
+    files = {}
+    for name, limit in limits.items():
+        file = path.parent / name
+        require(not source.is_folder(file) and file.stat().st_nlink == 1,
+                f"Expected a regular, unlinked file for {name}")
+        with file.open("rb") as stream:
+            data = stream.read(limit + 1)
+        require(0 < len(data) <= limit, f"Unexpected size for {name}")
+        files[name] = data
+    require(len(files[path.name + ".sig"]) == 64, "Expected a 64-byte project signature")
+    require(sha(files[path.name]) == digest, "Beta ZIP differs from the pinned candidate")
+    require(files[path.name + ".sha256"] == source.sidecar(path.name, files[path.name]),
+            "Beta ZIP sidecar mismatch")
+    return files
+
+
+def check_beta(args):
+    """Verify an exact unsigned candidate with the updater's pinned project key."""
+    local_folder(args.folder)
+    portable, _, _, digest = inspect(args.folder, manifest_sha256=args.manifest_sha256)
+    archive = args.package
+    require(archive.name == portable.name, "Expected the unsigned preview ZIP of the same version")
+    files = beta_files(archive, digest)
+    # Check one snapshot, even if something changes the release files between tools.
+    target = ROOT / "target"
+    target.mkdir(exist_ok=True)
+    local_folder(target)
+    with tempfile.TemporaryDirectory(prefix="check-beta-", dir=target) as temp:
+        snapshot = Path(temp) / archive.name
+        for name, data in files.items():
+            source.write_new(snapshot.parent / name, data)
+        result = package.run_powershell(ROOT / "rust/tools/sign_update.ps1",
+                                        "-Verify", "-Package", snapshot)
+        expected = f"RustCap project signature verified for {digest}  {archive.name}"
+        require(result.returncode == 0 and not result.stderr.strip()
+                and result.stdout.splitlines() == [expected.encode()],
+                "Project signature verification did not confirm the pinned ZIP")
+        review_licenses.review(snapshot)
+        require(beta_files(snapshot, digest) == files, "Beta snapshot changed during verification")
+    require(beta_files(archive, digest) == files, "Beta files changed during verification")
+    print(f"{digest}  {archive.name}")
+    print(f"{sha(files[archive.name + '.sig'])}  {archive.name}.sig")
+    print("Project signature verified. The Windows programs have no Authenticode publisher.")
+    if args.command == "release-beta":
+        print("License review, evidence review and release permission were declared by the caller.")
+    else:
+        print("Technical check only. Distribution has not been approved.")
+    print("Nothing was signed or published.")
+
+
 def check_release(args):
     """Use a trusted external receipt. package.verify(..., publisher) would go online."""
-    portable, preview, build = inspect(args.folder, manifest_sha256=args.manifest_sha256)
+    portable, preview, build, _ = inspect(args.folder, manifest_sha256=args.manifest_sha256)
     signed = args.signed
     require(signed.name == portable.name.replace("-unsigned-preview", "-signed-preview"),
             "Expected a separate signed preview ZIP of the same version")
@@ -232,7 +289,11 @@ def main(arguments=None):
                                  help="Check externally signed programs with Windows online and make a local ZIP")
     release = commands.add_parser("release", allow_abbrev=False,
                                   help="Check a signed ZIP against a candidate and trusted evidence")
-    for command in (export, signed, release):
+    beta = commands.add_parser("check-beta", allow_abbrev=False,
+                               help="Check a project-signed beta ZIP offline without release approval")
+    beta_release = commands.add_parser("release-beta", allow_abbrev=False,
+                                       help="Repeat the project-signed beta check with review declarations")
+    for command in (export, signed, release, beta, beta_release):
         command.add_argument("folder", type=Path)
         command.add_argument("--manifest-sha256", required=True, metavar="SHA256",
                              help="Independent SHA-256 pin for the reviewed CANDIDATE.json")
@@ -244,16 +305,21 @@ def main(arguments=None):
                          help="Successful signed verify_package.py stdout from a trusted Windows PC")
     release.add_argument("--verification-sha256", required=True, metavar="SHA256",
                          help="Independent SHA-256 pin for the trusted verification report")
-    release.add_argument("--licenses-reviewed", action="store_true", required=True,
-                         help="Confirm review of redistribution rights for both archives")
-    release.add_argument("--evidence-reviewed", action="store_true", required=True,
-                         help="Confirm review of test, hardware and reproducibility evidence")
-    release.add_argument("--permission-to-release", action="store_true", required=True,
-                         help="Confirm explicit permission for this release")
+    for command in (beta, beta_release):
+        command.add_argument("package", type=Path, help="Unsigned preview ZIP beside its .sha256 and .sig")
+    for command in (release, beta_release):
+        command.add_argument("--licenses-reviewed", action="store_true", required=True,
+                             help="Confirm review of redistribution rights for both archives")
+        command.add_argument("--evidence-reviewed", action="store_true", required=True,
+                             help="Confirm review of test, hardware and reproducibility evidence")
+        command.add_argument("--permission-to-release", action="store_true", required=True,
+                             help="Confirm explicit permission for this release")
     args = parser.parse_args(arguments)
     try:
         if args.command == "release":
             check_release(args)
+        elif args.command in ("check-beta", "release-beta"):
+            check_beta(args)
         elif args.command in ("export-signing", "assemble-signed"):
             signing_handoff(args)
         else:

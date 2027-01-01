@@ -14,7 +14,7 @@ Record frame times, compare runs and watch a live HUD on Windows. No RTSS, drive
 &nbsp;
 <a href="https://ko-fi.com/soyjack"><img src="docs/media/kofi.svg" height="42" alt="Support RustCap on Ko-fi"></a>
 
-[![Source preview 0.4.0](https://img.shields.io/badge/source%20preview-0.4.0-ff8974?labelColor=282C34)](CHANGELOG.md)
+[![Source preview 0.4.1](https://img.shields.io/badge/source%20preview-0.4.1-ff8974?labelColor=282C34)](CHANGELOG.md)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D6?labelColor=282C34)](#get-started)
 [![Rust and egui](https://img.shields.io/badge/Rust-egui-b75e31?labelColor=282C34)](rust/Cargo.toml)
 [![License MIT](https://img.shields.io/badge/license-MIT-298168?labelColor=282C34)](LICENSE)
@@ -34,7 +34,7 @@ The example above averages **125.4 FPS**, yet the longest frame interval takes *
 
 **New in 0.4.0** · Start monitoring a game with **Alt+O**, save a screenshot or video of a selected window, or show sensor readings shared by RustBurner. The [MCP server](rust/README.md#local-mcp-server) still requires separate permission for live access.
 
-**0.4.0 is a source preview.** There’s no public Windows download yet. Build from this repository. The `rustcap` package on crates.io is an unrelated network library.
+**0.4.1 is a source preview.** There’s no public Windows download yet. Build from this repository. The `rustcap` package on crates.io is an unrelated network library.
 
 On Windows x64, install stable [Rust](https://rustup.rs/) with the MSVC toolchain, the Visual Studio C++ build tools and a Windows SDK. The desktop needs OpenGL. Open PowerShell at the root of the extracted source or checkout and run the following command.
 

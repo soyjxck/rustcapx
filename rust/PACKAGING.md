@@ -3,8 +3,9 @@
 RustCap is a standalone Rust rewrite of CapFrameX. `rust/package.ps1` builds its three
 programs and packs them into a portable ZIP. By default the ZIP is an unsigned preview for your own PCs. If
 you have a code signing certificate, the script can [sign the programs](#sign-the-programs).
-[Signing an update](#preparing-an-in-app-update) uses a separate free project key. The licenses
-have not been cleared for redistribution in either case, see [Before you share it](#before-you-share-it).
+[Signing an update](#preparing-an-in-app-update) uses a separate free project key. A
+[project-signed beta](#check-a-project-signed-beta) can use that key alone. Both routes
+require a [redistribution review](#before-you-share-it) and explicit permission before publication.
 
 ## Build the ZIP
 
@@ -101,10 +102,47 @@ Both commands compare the build fingerprint with the inputs in the source archiv
 checkout without bytecode or nested build output under `rust/` and keep using `python -B`.
 These commands never build, execute packaged programs, contact a server, sign or upload anything.
 
-**An unsigned candidate is for local testing only.** Keep the manifest hash with your review
+**Keep the candidate private.** Keep the manifest hash with your review
 notes outside the folder. Review the license inventory, [distribution questions](#before-you-share-it),
 [Windows evidence](WINDOWS_VALIDATION.md) and [independent build comparison](#compare-two-builds).
 The license report and checksums cannot grant permission to distribute.
+
+### Check a project-signed beta
+
+Use this route for a Windows beta whose ZIP carries the RustCap project signature and whose three
+programs lack Authenticode signatures. Windows can still warn about an unknown publisher or block
+the programs. If the executables have Authenticode signatures, follow the
+[publisher verification route](#compare-an-independently-verified-signed-build) instead.
+
+Start from the trusted checkout used to build the candidate. Use the SHA-256 recorded for
+`CANDIDATE.json` at review time as `$manifestHash`. Obtain it independently of the files under
+test. Keep the five candidate files unchanged. In a separate local folder place exactly the
+original `rustcap-X.Y.Z-x64-unsigned-preview.zip`, its `.zip.sha256` and its
+[`.zip.sig`](#sign-a-reviewed-zip). Set `$zip` to the full path of that copy of the ZIP.
+
+On Windows, run the offline technical check before making any release declaration.
+
+```powershell
+python -B -X utf8 rust/tools/release_candidate.py check-beta $candidate $zip --manifest-sha256 $manifestHash
+```
+
+The checker verifies the candidate, its source and the exact ZIP bytes. It checks a temporary
+copy under `target/` with `sign_update.ps1 -Verify` and the offline license inventory tool.
+It then checks the handoff files again. The verifier uses the embedded public key and needs
+no private key. It does not run the packaged programs. Record the ZIP and signature digests.
+Passing the check establishes neither publisher trust nor permission to distribute.
+
+Only after reviewing both archives, the Windows test evidence and reproducibility, and receiving
+explicit permission for this beta, repeat the same checks with the three declarations.
+
+```powershell
+python -B -X utf8 rust/tools/release_candidate.py release-beta $candidate $zip --manifest-sha256 $manifestHash `
+  --licenses-reviewed --evidence-reviewed --permission-to-release
+```
+
+These flags record what the caller asserts in the command output. Both commands leave publication
+to the maintainer. A GitHub prerelease is suitable for manual beta downloads. The updater ignores
+prereleases and only selects newer versions from regular releases.
 
 ### Sign the verified executables elsewhere
 
@@ -414,9 +452,10 @@ The build provides a technical inventory. Distribution still requires review.
 2. **Name and logo.** The programs are called RustCap and have an icon of their own, so that nobody takes
    them for CapFrameX. The MIT license covers the code of CapFrameX and does not mention its name or logo.
    Whether the name RustCap is free is a separate question. Nothing here checks it.
-3. **Signature.** SmartScreen and Smart App Control may warn about unsigned programs on other PCs or
-   block them. [Sign the programs](#sign-the-programs), check the finished ZIP, and publish the thumbprint
-   in another place than the ZIP. A signature settles none of the other points.
+3. **Signature.** [Verify the project-signed beta](#check-a-project-signed-beta) and disclose that
+   Windows can warn about or block its unsigned programs. For an Authenticode release,
+   [sign the programs](#sign-the-programs), check the finished ZIP, and publish the thumbprint
+   independently. In-app updates require the separate project signature for either build.
 4. **Review.** Someone has to read the inventory of the exact build and decide. The script collects the
    licenses and judges none of them.
 

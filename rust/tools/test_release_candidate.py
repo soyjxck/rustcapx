@@ -2,6 +2,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -237,6 +238,119 @@ class Candidates(unittest.TestCase):
         self.review.assert_called_once_with(Path(args[2]))
         self.assertIn("No fresh trust check", self.output.getvalue())
         self.assertEqual(tree.contents(self.root), before)
+
+    def beta(self):
+        folder = self.root / "beta"
+        path = folder / self.preview.name
+        tree.write(folder, {
+            path.name: (self.folder / path.name).read_bytes(),
+            path.name + ".sha256": (self.folder / (path.name + ".sha256")).read_bytes(),
+            path.name + ".sig": b"s" * 64,
+        })
+        pin = package.sha((self.folder / candidate.MANIFEST).read_bytes())
+        return ["check-beta", str(self.folder), str(path), "--manifest-sha256", pin]
+
+    def verified(self):
+        digest = package.sha(self.preview.read_bytes())
+        output = f"RustCap project signature verified for {digest}  {self.preview.name}\r\n"
+        return subprocess.CompletedProcess([], 0, output.encode(), b"")
+
+    def test_project_beta_checks_the_exact_zip_offline_without_declaring_approval(self):
+        args = self.beta()
+        before = tree.contents(self.root)
+
+        def verify(script, flag, parameter, snapshot):
+            self.assertEqual(script, self.root / "rust/tools/sign_update.ps1")
+            self.assertEqual((flag, parameter), ("-Verify", "-Package"))
+            self.assertEqual(snapshot.parent.parent, self.root / "target")
+            self.assertEqual(tree.contents(snapshot.parent), tree.contents(Path(args[2]).parent))
+            return self.verified()
+
+        with mock.patch.object(package, "run_powershell", side_effect=verify) as verifier:
+            candidate.main(args)
+            verifier.assert_called_once()
+        self.review.assert_called_once_with(verifier.call_args.args[-1])
+        self.assertIn("Technical check only. Distribution has not been approved", self.output.getvalue())
+        self.assertIn("no Authenticode publisher", self.output.getvalue())
+        self.assertIn(f"{package.sha(b's' * 64)}  {self.preview.name}.sig", self.output.getvalue())
+        self.assertEqual(tree.contents(self.root), before)
+
+    def test_beta_release_requires_the_pin_and_all_review_declarations(self):
+        check = self.beta()
+        release = ["release-beta", *check[1:], "--licenses-reviewed", "--evidence-reviewed",
+                   "--permission-to-release"]
+        for cmd in (check[:3], check[:3] + ["--manifest", check[4]], check + ["--licenses-reviewed"],
+                    release[:3] + release[5:], release[:5] + release[6:], release[:6] + release[7:],
+                    release[:7], release[:7] + ["--permission"]):
+            with self.subTest(cmd), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as end:
+                candidate.main(cmd)
+            self.assertEqual(end.exception.code, 2)
+        with mock.patch.object(package, "run_powershell", return_value=self.verified()) as verifier:
+            candidate.main(release)
+            verifier.assert_called_once()
+        self.assertIn("declared by the caller", self.output.getvalue())
+        self.review.side_effect = ValueError("Notice omitted")
+        with mock.patch.object(package, "run_powershell", return_value=self.verified()):
+            self.refuse("Notice omitted", *release)
+
+    def test_beta_requires_all_and_only_the_candidate_assets_with_a_trusted_pin(self):
+        args = self.beta()
+        path = Path(args[2])
+        self.refuse("independently pinned", *args[:4], "f" * 64)
+        self.refuse("unsigned preview ZIP", *args[:2], self.release()[2], *args[3:])
+        for file in list(path.parent.iterdir()):
+            data = file.read_bytes()
+            file.unlink()
+            self.refuse("Expected only the beta ZIP", *args)
+            file.write_bytes(data)
+        (path.parent / "extra").write_bytes(b"private")
+        self.refuse("Expected only the beta ZIP", *args)
+        self.review.assert_not_called()
+
+    def test_beta_rejects_a_changed_zip_with_a_fresh_sidecar_and_stale_signatures(self):
+        args = self.beta()
+        path = Path(args[2])
+        signature = Path(f"{path}.sig")
+        for size in (0, 63, 65):
+            signature.write_bytes(b"s" * size)
+            self.refuse("size|64-byte", *args)
+        signature.write_bytes(b"s" * 64)
+        sidecar = Path(f"{path}.sha256")
+        sidecar.write_bytes(b"stale")
+        self.refuse("sidecar mismatch", *args)
+        path.write_bytes(path.read_bytes() + b"different ZIP")
+        sidecar.write_bytes(source.sidecar(path.name, path.read_bytes()))
+        self.refuse("differs from the pinned candidate", *args)
+        self.review.assert_not_called()
+
+    def test_beta_rejects_links_and_verifier_failure_or_unrelated_success(self):
+        args = self.beta()
+        valid = self.verified().stdout
+        for result in (subprocess.CompletedProcess([], 1, valid, b""),
+                       subprocess.CompletedProcess([], 0, b"", b""),
+                       subprocess.CompletedProcess([], 0, b"stale", b""),
+                       subprocess.CompletedProcess([], 0, valid + valid, b""),
+                       subprocess.CompletedProcess([], 0, valid, b"failure")):
+            with mock.patch.object(package, "run_powershell", return_value=result):
+                self.refuse("Project signature verification", *args)
+        signature = Path(args[2] + ".sig")
+        (self.root / "linked").hardlink_to(signature)
+        self.refuse("regular, unlinked", *args)
+        link = self.root / "folder-link"
+        tree.link_folder(signature.parent, link)
+        self.refuse("link or a special file", *args[:2], link / self.preview.name, *args[3:])
+        self.review.assert_not_called()
+
+    def test_beta_refuses_signature_replacement_during_review(self):
+        args = self.beta()
+
+        def replace(snapshot):
+            Path(args[2] + ".sig").write_bytes(b"x" * 64)
+            self.assertEqual(Path(f"{snapshot}.sig").read_bytes(), b"s" * 64)
+
+        self.review.side_effect = replace
+        with mock.patch.object(package, "run_powershell", return_value=self.verified()):
+            self.refuse("Beta files changed during verification", *args)
 
     def test_release_rejects_a_new_source_zip_even_when_the_build_is_unchanged(self):
         args = self.release()
