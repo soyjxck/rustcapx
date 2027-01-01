@@ -3,4 +3,5 @@
 LICENSE -text
 fixtures/** -text
 *.ttf binary
+*.woff2 binary
 *.png binary

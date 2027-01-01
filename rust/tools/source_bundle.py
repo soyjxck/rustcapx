@@ -37,18 +37,24 @@ SCREENSHOTS = {
     "docs/media/analysis-dark.png": "3aa3235b33d431b71db5005ba9a4663ab8ab27ab33fa9a52044d27ac75860985",
     "docs/media/analysis-light.png": "31a66bb1348d5b9f0d808f1bd149372ac5b452a8232e5ec1bca8b2f146e0274a",
 }
+WEB_FONTS = {
+    "docs/site/HostGrotesk-Text.woff2": "d7d7d707402eb4ca5e407ffd885e8f61f211331aa620d93ae00a7de3782252b4",
+    "docs/site/HostGrotesk-Semibold.woff2": "6a66913165e0f5ae1d13e71f4629385ae0661664a4ef35f08ebd045b3d7d22af",
+}
 ROOT_FILES = {
     "Cargo.toml", "Cargo.lock", "LICENSE", "README.md", "RUST_MIGRATION.md",
     "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md",
     "docs/media/header.svg", "docs/media/start.svg", "docs/media/portable.svg", "docs/media/kofi.svg",
     ".gitignore", ".gitattributes", ".github/workflows/rust.yml", ".github/ISSUE_TEMPLATE/bug_report.yml",
     ".github/ISSUE_TEMPLATE/feature_request.yml", ".github/PULL_REQUEST_TEMPLATE.md",
-    *SCREENSHOTS,
+    "docs/.nojekyll", "docs/index.html", "docs/site/style.css", "docs/site/site.js",
+    "docs/site/mark.svg", "docs/site/OFL-HostGrotesk.txt", *WEB_FONTS, *SCREENSHOTS,
 }
 TOOLCHAIN = "rust-toolchain.toml"  # Optional.
 
-# Only the two fonts and two reviewed sample renders may be binary.
+# Only the desktop and web fonts and two reviewed sample renders may be binary.
 FONTS = {
+    **WEB_FONTS,
     "rust/fonts/HostGrotesk-Text.ttf": "e2bb8cf7f7177fd64fc2149ffd7740840e552a7d0290e825d5103dd2ce1004d9",
     "rust/fonts/HostGrotesk-Semibold.ttf": "4b935e982eb327aedf779451e823b4262fd150f8bbb7a150c073c666eb051cc1",
 }

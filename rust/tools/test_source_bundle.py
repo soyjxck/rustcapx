@@ -93,6 +93,7 @@ class Rules(unittest.TestCase):
 
     def test_only_known_names_are_expected(self):
         for name in ("README.md", "Cargo.toml", "rust-toolchain.toml", bundle.MANIFEST, "rust/src/cli/pace.rs",
+                     "docs/index.html", "docs/.nojekyll", "docs/site/site.js", "docs/site/HostGrotesk-Text.woff2",
                      "rust/DEVELOPER_KIT.md", "rust/notices/gl-rs-LICENSE.txt",
                      "rust/host-sdk/Cargo.toml", "rust/host-sdk/Cargo.lock",
                      "rust/host-sdk/include/rustcapx_host.h", "rust/host-sdk/examples/host.c",
@@ -105,6 +106,7 @@ class Rules(unittest.TestCase):
                      "fixtures/recordings/ShortFile.csv", "fixtures/synthetic/recordings/Personal.csv",
                      ".github/workflows/upload.yml", "PRIVATE.md", "CLAUDE.md", ".git/HEAD", ".cargo/config.toml",
                      "review/REVIEW.md", "external/CapFrameX.OSD-prebuilt/README.md",
+                     "docs/site/other.woff2", "docs/site/draft.html", "docs/media/private.png",
                      "rust", "rust/", "rust/capture.json", "rust/host-sdk/capture.json",
                      "rust/tests/run.csv", "rust/notes.txt", "rust/src/shot.png", "rust/fonts/Other.ttf",
                      "rust/rustcapx-cli.exe", "rust/host-sdk/host.dll", "rust/host-sdk/host.obj",

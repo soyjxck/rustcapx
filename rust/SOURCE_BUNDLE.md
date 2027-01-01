@@ -58,6 +58,7 @@ extracted copy on it.
 | Root | `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `RUST_MIGRATION.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md` `.gitignore`, `.gitattributes` and optional `rust-toolchain.toml` |
 | `.github/` | Windows CI workflow and bug report form |
 | `rust/` | Rust, C and C++ source, Cargo files, Markdown, Python and PowerShell scripts, the application manifest, the license notices and the manifest of the Vulkan layer |
+| `docs/index.html`, `docs/.nojekyll`, `docs/site/` | The static GitHub Pages site and its individually listed styles, script, icon, web fonts and license. |
 | `docs/media/` | The README banner, three action buttons and two sample Analysis views. No other files from this directory are collected. |
 | Fixtures | Nine synthetic recordings, four overlay layouts and four starter designs under `fixtures/synthetic/`. The strip layout embeds an original two-pixel PNG for the decoder test. |
 | `SOURCE-FILES.sha256` | The SHA-256 of every other file, readable for `sha256sum -c` |
@@ -88,7 +89,7 @@ If a fixture changes, review both versions before revising the historical fixtur
 - any other file in `rust/` or a fixture folder, such as a recording, a program or a log. It lists the names
   and does not read the files.
 - a symbolic link or a junction in any of these paths, also as `target`
-- any binary file except the two built-in Host Grotesk faces and the two reviewed Analysis PNGs. Both sets are checked by exact name and SHA-256. The source archive includes their SIL Open Font License.
+- any binary file except the two Host Grotesk faces in TTF and WOFF2 formats and the two reviewed Analysis PNGs. Each is checked by exact name and SHA-256. Both the site and the source archive include the fonts’ SIL Open Font License.
 - a text with the path of the checkout or of your user folder
 - a crate that is neither in the bundle nor from crates.io, and a `Cargo.lock` that does not fit the packages
   in `rust/`

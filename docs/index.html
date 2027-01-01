@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RustCapX — Frame time analysis for Windows</title>
+    <meta
+      name="description"
+      content="Spot stutters that average FPS hides. RustCapX is a free, open-source Windows app for recording frame times, comparing runs and monitoring games."
+    />
+    <meta name="theme-color" content="#fafbff" />
+    <script>
+      // Apply the saved preference before the stylesheet paints the page.
+      const themeKey = "rustcapx.site.theme";
+      const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+      function applyAppearance(choice) {
+        const mode = choice === "light" || choice === "dark" ? choice : "system";
+        const dark = mode === "dark" || (mode === "system" && systemTheme.matches);
+        document.documentElement.dataset.appearance = mode;
+        document.documentElement.dataset.color = dark ? "dark" : "light";
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#090c17" : "#fafbff";
+      }
+      let initialMode;
+      try {
+        initialMode = localStorage.getItem(themeKey);
+      } catch {
+        // Storage is optional. The system setting still works.
+      }
+      applyAppearance(initialMode);
+    </script>
+    <link rel="icon" href="site/mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="site/style.css" />
+    <script src="site/site.js" defer></script>
+  </head>
+  <body id="top">
+    <svg
+      width="0"
+      height="0"
+      style="position: absolute"
+      aria-hidden="true"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <symbol id="logo" viewBox="0 0 120 140">
+        <path
+          fill="currentColor"
+          d="M0 0h90v20H0zM0 30h30v20H0zM70 30h40v20H70zM0 60h90v20H0zM0 90h30v20H0zM0 120h30v20H0z"
+        />
+        <path fill="#4b57ec" d="M50 90h40v20H50zM80 120h40v20H80z" />
+      </symbol>
+      <symbol id="arrow" viewBox="0 0 20 20">
+        <path
+          d="M4 16 16 4M5.5 4H16v10.5"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          fill="none"
+        />
+      </symbol>
+      <symbol id="sun" viewBox="0 0 20 20">
+        <circle cx="10" cy="10" r="4" />
+        <path d="M10 1v2m0 14v2M1 10h2m14 0h2M3.6 3.6 5 5m10 10 1.4 1.4m0-12.8L15 5M5 15l-1.4 1.4" />
+      </symbol>
+      <symbol id="moon" viewBox="0 0 20 20">
+        <path d="M17 12A7.6 7.6 0 0 1 8 3a7.4 7.4 0 1 0 9 9Z" />
+      </symbol>
+    </svg>
+    <a class="skip" href="#main">Skip to content</a>
+    <header>
+      <a href="#top" class="brand"
+        ><svg aria-hidden="true"><use href="#logo" /></svg>RustCapX</a
+      >
+      <nav aria-label="Main">
+        <a href="#analysis">Analysis</a>
+        <a href="#support">Game support</a>
+        <a href="https://github.com/soyjxck/rustcapx/blob/main/rust/README.md">User guide</a>
+        <a href="https://github.com/soyjxck/rustcapx/blob/main/CHANGELOG.md">Changelog</a>
+      </nav>
+      <div class="utilities">
+        <div class="appearance" role="group" aria-label="Website theme" hidden>
+          <button data-mode="system" aria-label="Use system theme" title="Use system theme">
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <rect x="1.5" y="3" width="17" height="11.5" rx="2" />
+              <path d="M7 17.5h6M10 14.5v3" />
+            </svg>
+          </button>
+          <button data-mode="light" aria-label="Use light theme" title="Use light theme">
+            <svg aria-hidden="true"><use href="#sun" /></svg>
+          </button>
+          <button data-mode="dark" aria-label="Use dark theme" title="Use dark theme">
+            <svg aria-hidden="true"><use href="#moon" /></svg>
+          </button>
+        </div>
+        <a class="repo" href="https://github.com/soyjxck/rustcapx" aria-label="GitHub repository">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path
+              d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.59.11.8-.25.8-.56v-2.18c-3.27.72-3.95-1.4-3.95-1.4-.53-1.36-1.3-1.72-1.3-1.72-1.06-.73.08-.72.08-.72 1.18.09 1.8 1.22 1.8 1.22 1.04 1.8 2.74 1.28 3.41.98.11-.77.41-1.28.75-1.58-2.6-.29-5.34-1.3-5.34-5.79 0-1.28.46-2.32 1.21-3.14-.12-.29-.52-1.48.11-3.1 0 0 .99-.32 3.23 1.2a11.3 11.3 0 0 1 5.89 0c2.24-1.52 3.22-1.2 3.22-1.2.64 1.62.24 2.81.12 3.1.76.82 1.21 1.86 1.21 3.14 0 4.5-2.75 5.5-5.36 5.79.42.36.8 1.08.8 2.18v3.22c0 .31.22.68.8.56A11.7 11.7 0 0 0 12 .6Z"
+            />
+          </svg>
+          <span>GitHub</span> <svg width="12" height="12" aria-hidden="true"><use href="#arrow" /></svg>
+        </a>
+      </div>
+    </header>
+    <main id="main">
+      <section class="intro" aria-labelledby="headline">
+        <div class="aurora" aria-hidden="true">
+          <svg
+            class="sky"
+            viewBox="0 0 1440 900"
+            preserveAspectRatio="none"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <defs>
+              <linearGradient id="blue" x1="0" y1="0" x2="0" y2="1">
+                <stop stop-color="#51dcff" />
+                <stop offset=".3" stop-color="#457fff" />
+                <stop offset="1" stop-color="#d8efff" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient id="purple" x1="0" y1="0" x2="0" y2="1">
+                <stop stop-color="#d4a4ff" />
+                <stop offset=".35" stop-color="#8275fa" />
+                <stop offset="1" stop-color="#c995ff" stop-opacity="0" />
+              </linearGradient>
+              <filter id="haze" x="-25%" y="-30%" width="150%" height="160%">
+                <feGaussianBlur stdDeviation="18" />
+              </filter>
+              <linearGradient id="trace">
+                <stop stop-color="#267cff" />
+                <stop offset=".36" stop-color="#477dff" stop-opacity="0" />
+                <stop offset=".64" stop-color="#8468ff" stop-opacity="0" />
+                <stop offset="1" stop-color="#8054f5" />
+              </linearGradient>
+            </defs>
+            <g filter="url(#haze)">
+              <path
+                d="M-120 165C110 189 140 534 478 477S631 501 720 435L720 840H-120Z"
+                fill="url(#blue)"
+                opacity=".71"
+              />
+              <path
+                d="M1550 110C1369 151 1358 447 1060 448S705 573 610 522L610 835H1550Z"
+                fill="url(#purple)"
+                opacity=".83"
+              />
+              <path
+                d="M-150 324Q16 506 247 405T604 520M1580 330C1399 209 1281 571 880 434"
+                fill="none"
+                stroke="#fff"
+                stroke-width="36"
+                opacity=".65"
+              />
+            </g>
+            <g id="waves" fill="none" stroke="#fff" stroke-width=".95"></g>
+            <path
+              d="M-20 308 3 310 12 307 21 312 29 310 37 312 47 308 55 310 58 290 61 308 68 311 76 309 84 310 96 308 103 311 116 308 120 312 127 309 131 314 137 307 142 218 147 311 156 314 164 309 175 307 187 311 199 308 214 309 226 307 235 311 245 310 255 282 260 308 265 309 273 307 279 311 287 307 297 310 308 308 323 310 332 303 345 310 365 308 377 310 388 306 399 312 409 309 490 309M960 309 1020 309 1040 306 1060 311 1070 307 1085 312 1093 309 1102 307 1118 310 1130 309 1137 290 1140 309 1150 311 1158 307 1165 309 1176 308 1190 310 1198 307 1213 310 1225 308 1239 311 1245 307 1250 309 1256 190 1261 309 1271 311 1281 308 1295 309 1303 306 1311 310 1329 308 1337 311 1345 307 1350 310 1361 309 1372 301 1381 307 1389 309 1394 275 1399 310 1404 307 1415 311 1426 309 1437 310 1450 307"
+              fill="none"
+              stroke="url(#trace)"
+              stroke-width="1.6"
+              stroke-linejoin="round"
+              opacity=".75"
+            />
+            <g fill="#3984ff" transform="translate(142 218)">
+              <circle r="12" opacity=".15" />
+              <circle r="5" stroke="#fff" stroke-width="2" />
+            </g>
+            <g fill="#8457f6" transform="translate(1256 190)">
+              <circle r="12" opacity=".16" />
+              <circle r="5" stroke="#fff" stroke-width="2" />
+            </g>
+          </svg>
+        </div>
+        <a class="release" href="https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1"
+          ><strong>v0.5.1 beta</strong><span></span>Release notes
+          <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+            <path
+              d="m6 4 4 4-4 4"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            /></svg
+        ></a>
+        <h1 id="headline">
+          Find the <em>stutter</em><br />your average<br class="mobile-break" />
+          FPS hides.
+        </h1>
+        <p class="lead">
+          Track frame times as you play and compare recorded runs.<br />
+          Free and open source. No RTSS or extra drivers required.
+        </p>
+        <div class="actions">
+          <a
+            class="button primary"
+            href="https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1"
+            aria-label="Download for Windows x64, RustCapX 0.5.1 beta on GitHub"
+          >
+            <svg width="17" height="17" viewBox="0 0 17 17" fill="currentColor" aria-hidden="true">
+              <path d="M0 0h8v8H0zm9 0h8v8H9zM0 9h8v8H0zm9 0h8v8H9z" />
+            </svg>
+            Download for Windows x64
+          </a>
+          <a class="button light guide" href="#start"
+            >Quick start <svg width="14" height="14" aria-hidden="true"><use href="#arrow" /></svg
+          ></a>
+        </div>
+        <figure class="preview" id="analysis">
+          <a
+            href="media/analysis-dark.png"
+            class="glass screen"
+            aria-label="Open the full-size RustCapX Analysis screenshot"
+          >
+            <span class="window"
+              ><img
+                src="media/analysis-dark.png"
+                width="1625"
+                height="1065"
+                fetchpriority="high"
+                alt="RustCapX Analysis shows six frame time spikes in the Harbor flythrough sample, which averaged 125.4 FPS."
+            /></span>
+          </a>
+          <figcaption>
+            <div class="preview-note">
+              <strong>Frame analysis</strong>
+              <span>Try the built-in Harbor flythrough sample without opening a game.</span>
+            </div>
+            <div class="themes" role="group" aria-label="App screenshot theme" hidden>
+              <button aria-pressed="true" data-theme="dark">
+                <svg width="16" height="16" aria-hidden="true"><use href="#moon" /></svg>Dark
+              </button>
+              <button aria-pressed="false" data-theme="light">
+                <svg width="16" height="16" aria-hidden="true"><use href="#sun" /></svg>Light
+              </button>
+            </div>
+          </figcaption>
+        </figure>
+      </section>
+
+      <section hidden class="wrap example" aria-labelledby="example-heading">
+        <div>
+          <p class="eyebrow">Harbor flythrough · Simulated run</p>
+          <h2 id="example-heading">125.4 FPS. <br />Six hitches.</h2>
+          <p class="copy">
+            At 120 FPS, each frame has 8.33 ms. In this one-minute sample, six frames took more than 30 ms
+            each. Select a spike to see its frame time.
+          </p>
+        </div>
+        <div class="inspect">
+          <div class="readout">
+            <div role="status" aria-atomic="true">
+              <b id="interval">35.67 ms</b> <span id="when">at 47.60 s</span>
+            </div>
+            <div class="picker">
+              <button aria-label="Previous spike">
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="m10 3-5 5 5 5" />
+                </svg>
+              </button>
+              <span id="position">5 / 6</span>
+              <button aria-label="Next spike">
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="m6 3 5 5-5 5" />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="plot" aria-hidden="true">
+            <div class="y-axis">
+              <span>40 ms</span><span>30</span><span>20</span><span>10</span><span>0</span>
+            </div>
+            <svg id="trace-plot" viewBox="0 0 600 200" preserveAspectRatio="none">
+              <path
+                d="M0 0H600M0 50H600M0 100H600M0 150H600M0 200H600"
+                stroke="#dce2f4"
+                vector-effect="non-scaling-stroke"
+              />
+              <path
+                id="curve"
+                fill="none"
+                stroke="#727feb"
+                stroke-width="1.4"
+                vector-effect="non-scaling-stroke"
+              />
+              <path
+                id="selected"
+                fill="none"
+                stroke="#3b3bc7"
+                stroke-width="2"
+                vector-effect="non-scaling-stroke"
+              />
+            </svg>
+            <span id="pin"></span>
+            <div class="x-axis">
+              <span>0 s</span><span>10</span><span>20</span><span>30</span><span>40</span><span>50</span
+              ><span>60 s</span>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="wrap split" id="start" aria-labelledby="start-heading">
+        <div>
+          <p class="eyebrow">Quick start</p>
+          <h2 id="start-heading">Your first recording.</h2>
+          <a class="link" href="https://github.com/soyjxck/rustcapx/blob/main/rust/README.md"
+            >Read the guide <svg aria-hidden="true"><use href="#arrow" /></svg
+          ></a>
+        </div>
+        <ol class="steps">
+          <li>
+            <h3>Open RustCapX</h3>
+            <p>
+              <a href="https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1"
+                >Download the Windows x64 ZIP</a
+              >
+              and follow the verification steps on GitHub. Extract the entire archive to a folder you can
+              write to, then run <code>rustcapx.exe</code>. Windows may warn you about an unknown publisher.
+            </p>
+          </li>
+          <li>
+            <h3>Set up the shortcuts</h3>
+            <p>
+              Turn on <strong>Overlay → Game shortcut</strong> once. Each time you open RustCapX, enable
+              <strong>Settings → Session controls → Global hotkeys</strong> for recording.
+            </p>
+          </li>
+          <li>
+            <h3>
+              Show the overlay <span><kbd>Alt</kbd> + <kbd>O</kbd></span>
+            </h3>
+            <p>
+              Leave RustCapX open or minimized. Switch to a windowed or borderless game and press Alt+O to
+              start monitoring. Press it again to stop. Monitoring alone doesn’t save a file.
+            </p>
+          </li>
+          <li>
+            <h3>Record a run <kbd>F11</kbd></h3>
+            <p>
+              Press F11 to start recording. By default, RustCapX hides the overlay and records for 20 seconds.
+              Press F11 again to stop early. Open the run in <strong>Library</strong> to inspect your frame
+              times.
+            </p>
+          </li>
+        </ol>
+      </section>
+
+      <section class="wrap split" id="support" aria-labelledby="faq-heading">
+        <div>
+          <p class="eyebrow">Game support</p>
+          <h2 id="faq-heading">Common questions.</h2>
+        </div>
+        <div class="questions">
+          <details>
+            <summary>Will it work with my game?</summary>
+            <p>
+              RustCapX can record Direct3D 9 games and games that use DXGI, including many Direct3D 11 and 12
+              titles. Native capture is experimental and needs permission to trace Windows events. For Vulkan
+              and OpenGL, you may need to install the
+              <a href="https://github.com/soyjxck/rustcapx/blob/main/rust/README.md#live-capture-on-windows"
+                >PresentMon 2 console</a
+              >
+              separately. Check your game’s rules and leave its protections enabled.
+            </p>
+          </details>
+          <details>
+            <summary>Do I need RTSS or an extra driver?</summary>
+            <p>
+              No. RustCapX displays the overlay in a separate window that passes clicks through to your game.
+              Use windowed or borderless mode. Exclusive fullscreen or protected content can hide it. RustCapX
+              doesn’t inject code into your game or install a driver.
+            </p>
+          </details>
+          <details>
+            <summary>Can I open my CapFrameX recordings?</summary>
+            <p>
+              Yes. Drag a CapFrameX JSON recording or a supported CSV file into RustCapX. See the
+              <a href="https://github.com/soyjxck/rustcapx/blob/main/RUST_MIGRATION.md">migration guide</a>
+              for more details.
+            </p>
+          </details>
+          <details>
+            <summary>Does changing the target FPS limit my game?</summary>
+            <p>
+              No. The target in Analysis sets a reference line on the chart. RustCapX can request a frame rate
+              limit when launching some Source, Godot and DXVK games. See
+              <a href="https://github.com/soyjxck/rustcapx/blob/main/rust/README.md#limit-a-compatible-game"
+                >supported launch options</a
+              >.
+            </p>
+          </details>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <a href="#top" class="brand"
+        ><svg aria-hidden="true"><use href="#logo" /></svg>RustCapX</a
+      >
+      <a href="#support">Game support</a>
+      <a href="https://github.com/soyjxck/rustcapx/blob/main/rust/README.md">User guide</a>
+      <a href="https://github.com/soyjxck/rustcapx/blob/main/LICENSE">MIT license</a>
+      <a href="https://github.com/soyjxck/rustcapx/issues/new/choose">Report an issue</a>
+      <a href="site/OFL-HostGrotesk.txt">Font license</a>
+    </footer>
+  </body>
+</html>

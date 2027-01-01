@@ -1,4 +1,4 @@
-"""Check the root README against the public source bundle, including on Windows."""
+"""Check the README and GitHub Pages site against the public source bundle."""
 from html.parser import HTMLParser
 import posixpath
 import re
@@ -60,6 +60,29 @@ def broken_links(files):
 class ReadmeTests(unittest.TestCase):
     def test_public_links_and_media(self):
         self.assertEqual(list(broken_links(source_bundle.collect(source_bundle.ROOT))), [])
+
+    def test_pages_assets_and_anchors_work_below_a_project_path(self):
+        files = source_bundle.collect(source_bundle.ROOT)
+        page = files["docs/index.html"].decode()
+        html = HeaderLinks()
+        html.feed(page)
+        html.close()
+        ids = set(re.findall(r'\bid="([^"]+)"', page))
+        for url in html.links + html.media:
+            link = urlsplit(url)
+            if link.scheme or link.netloc:
+                continue
+            if link.path:
+                self.assertIn("docs/" + link.path, files)
+            else:
+                self.assertIn(link.fragment, ids)
+        # These paths are resolved by the browser from CSS and the preview toggle.
+        styles = files["docs/site/style.css"].decode()
+        for asset in re.findall(r'url\("([^"]+)"\)', styles):
+            self.assertIn("docs/site/" + asset, files)
+        for theme in re.findall(r'data-theme="([^"]+)"', page):
+            self.assertIn(f"docs/media/analysis-{theme}.png", files)
+        self.assertEqual(files["docs/site/OFL-HostGrotesk.txt"], files["rust/fonts/OFL-HostGrotesk.txt"])
 
     def test_missing_media_wrong_case_and_stale_headings(self):
         files = {
