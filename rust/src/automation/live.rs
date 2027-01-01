@@ -8,10 +8,10 @@ use crate::{analysis, telemetry};
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
 
-const START: &str = "rustcap_start_capture";
-const STOP: &str = "rustcap_stop_capture";
-const STATUS: &str = "rustcap_get_capture_status";
-const SNAPSHOT: &str = "rustcap_get_live_sensor_snapshot";
+const START: &str = "rustcapx_start_capture";
+const STOP: &str = "rustcapx_stop_capture";
+const STATUS: &str = "rustcapx_get_capture_status";
+const SNAPSHOT: &str = "rustcapx_get_live_sensor_snapshot";
 const MAX_SECONDS: u64 = 300;
 const MAX_SENSORS: usize = 256;
 
@@ -64,20 +64,20 @@ impl Live {
                 "Start a native frame capture",
                 "Record DXGI and Direct3D 9 Present calls for the process running at grant time. \
                  The timer stops the capture even without further requests. Poll \
-                 rustcap_get_capture_status for completion before starting another capture.",
+                 rustcapx_get_capture_status for completion before starting another capture.",
             ));
             tools.push(tool(
                 STOP,
                 "Stop the current frame capture",
                 "Request an early stop. Delivery of the last events can take a few seconds. \
-                 Poll rustcap_get_capture_status until completed or failed.",
+                 Poll rustcapx_get_capture_status until completed or failed.",
             ));
             tools.push(tool(
                 STATUS,
                 "Check frame capture progress",
                 "Return idle, recording, stopping, completed or failed. The preview covers \
                  recent frames of one active swap chain, with times in seconds and Present FPS. \
-                 Completion makes the recording available in memory through rustcap_list_sessions \
+                 Completion makes the recording available in memory through rustcapx_list_sessions \
                  and reports event losses and the reason the capture ended.",
             ));
         }
@@ -114,7 +114,7 @@ impl Live {
 
     fn start(&mut self, pid: u32, duration: Duration) -> Result<Value, String> {
         if self.recording.is_some() || self.completed.is_some() {
-            return Err("Check rustcap_get_capture_status before starting another capture".into());
+            return Err("Check rustcapx_get_capture_status before starting another capture".into());
         }
         if self.target_alive.as_ref().is_none_or(|alive| !alive()) {
             let message = "The granted process was unavailable at startup or has exited. \

@@ -2,7 +2,7 @@
 
 The validation scripts and migration notes are in the [source bundle](SOURCE_BUNDLE.md). If you have the portable desktop ZIP, extract the matching source archive and run the commands from its root.
 
-`rust/tools/qualify_windows.py` reads finished recordings of the native DXGI and Direct3D 9 collector and of PresentMon. It shows side by side what they can and cannot prove. It works offline through `rustcap-cli import` and `rustcap-cli analyze`. It never starts a recording, a game or a sensor, and it changes no setting.
+`rust/tools/qualify_windows.py` reads finished recordings of the native DXGI and Direct3D 9 collector and of PresentMon. It shows side by side what they can and cannot prove. It works offline through `rustcapx-cli import` and `rustcapx-cli analyze`. It never starts a recording, a game or a sensor, and it changes no setting.
 
 For a game with the floating overlay off and on, use the separate [HUD comparison](#compare-hud-off-and-on) and [game compatibility worksheet](#game-compatibility-worksheet).
 
@@ -13,7 +13,7 @@ For a game with the floating overlay off and on, use the separate [HUD compariso
 From the repository root, with Python 3.10 or later and the Rust toolchain:
 
 ```powershell
-cargo build --locked --no-default-features -j 1 --bin rustcap-cli
+cargo build --locked --no-default-features -j 1 --bin rustcapx-cli
 python -B rust/tools/test_qualify_windows.py --example
 ```
 
@@ -29,22 +29,22 @@ The second command writes a synthetic pair below `target\` and prints the comman
 
 ## Record later, when you decide to
 
-> These commands start live traces. Use them only when the PC is ready for a live test and the game permits it. Windows requires trace rights, which an elevated session or a member of Performance Log Users has. rustcap-cli never asks for elevation and changes no permissions.
+> These commands start live traces. Use them only when the PC is ready for a live test and the game permits it. Windows requires trace rights, which an elevated session or a member of Performance Log Users has. rustcapx-cli never asks for elevation and changes no permissions.
 
 For a pair, start both within a few seconds. Task Manager shows the process ID under **Details**.
 
 ```powershell
 # First console
-.\rustcap-cli.exe capture --native --pid 4242 --duration 60 --output native.json
+.\rustcapx-cli.exe capture --native --pid 4242 --duration 60 --output native.json
 # Second console
-.\rustcap-cli.exe capture --presentmon C:\Tools\PresentMon.exe --pid 4242 --duration 60 --output presentmon.json
+.\rustcapx-cli.exe capture --presentmon C:\Tools\PresentMon.exe --pid 4242 --duration 60 --output presentmon.json
 ```
 
 - **Length.** 30 to 120 seconds are enough. P0.1, the 0.1% low and P99.9 need 1,000 intervals.
-- **Originals.** Keep the files as rustcap-cli saved them. A trimmed, merged or raw export file loses its recorder, its loss counts or the meaning of its clock, and cannot be paired. The tool finds the common window by itself.
+- **Originals.** Keep the files as rustcapx-cli saved them. A trimmed, merged or raw export file loses its recorder, its loss counts or the meaning of its clock, and cannot be paired. The tool finds the common window by itself.
 - **Overhead.** Two collectors cost more than one. A pair checks the collectors. It is no performance measurement.
 - **Your own PresentMon CSV.** Record it with `--qpc_time_ms`, or it lacks the performance counter. Add `--track_frame_type` for the labels and a `--session_name` of its own.
-- **Separate recordings.** Keep scene, settings, limiter, driver and frame generation the same, and write them down, since the files do not hold them. Make at least three runs of each. `rustcap-cli compare` shows how far runs of one collector differ. A difference between collectors within that range means nothing.
+- **Separate recordings.** Keep scene, settings, limiter, driver and frame generation the same, and write them down, since the files do not hold them. Make at least three runs of each. `rustcapx-cli compare` shows how far runs of one collector differ. A difference between collectors within that range means nothing.
 
 ## Analyze
 
@@ -63,7 +63,7 @@ This prints the report and saves the same data as JSON. Name only one recording 
 | `--output FILE` | Also saves the JSON. An existing file is never replaced. |
 | `--include-labels` | Adds names, IDs, dates and import notes. See [Privacy](#privacy). |
 | `--require-paired-evidence` | Ends with exit code 3 unless every condition is met. |
-| `--cli FILE` | Uses another rustcap-cli, such as `target\release\rustcap-cli.exe`. The default is the debug build. |
+| `--cli FILE` | Uses another rustcapx-cli, such as `target\release\rustcapx-cli.exe`. The default is the debug build. |
 
 Exit codes: 0 report, 1 no report, 2 wrong command line, 3 unmet requirement.
 
@@ -97,7 +97,7 @@ Paired evidence requires known recorders, original files, `--origin recorded`, s
 
 **Sensor warnings** remain visible even if the capture has readings from another source. The report flags interrupted feeds, a fallback that lacks NVIDIA metrics, discarded sample history and HWiNFO reads without a shared lock. These issues affect the interpretation of sensor measurements independently of the Present timing comparison.
 
-**Repeat a figure.** `Its range` gives the common window on the axis of each file. `rustcap-cli analyze native.json --run 1 --range START..END` shows the same figures.
+**Repeat a figure.** `Its range` gives the common window on the axis of each file. `rustcapx-cli analyze native.json --run 1 --range START..END` shows the same figures.
 
 ## What no report proves
 
@@ -108,17 +108,17 @@ Paired evidence requires known recorders, original files, `--origin recorded`, s
 
 ## Privacy
 
-A report has no names, paths, dates, process IDs, swap chain addresses, sensor names or absolute counter times. It has the SHA-256 and size of each input, so that it can be tied to the files later. `--include-labels` adds names. Comments stay out even then. If rustcap-cli cannot read a file, the tool does not quote the reason, because it can contain names. Run `rustcap-cli analyze FILE` to see it.
+A report has no names, paths, dates, process IDs, swap chain addresses, sensor names or absolute counter times. It has the SHA-256 and size of each input, so that it can be tied to the files later. `--include-labels` adds names. Comments stay out even then. If rustcapx-cli cannot read a file, the tool does not quote the reason, because it can contain names. Run `rustcapx-cli analyze FILE` to see it.
 
 The tool works on copies in `target\windows-evidence-*` and deletes them at the end. If it is killed, delete that folder yourself.
 
 ## Bounds
 
-256 MiB per input, 128 MiB as an archive, 300,000 rows per run and 180 seconds per rustcap-cli call. Larger recordings are refused.
+256 MiB per input, 128 MiB as an archive, 300,000 rows per run and 180 seconds per rustcapx-cli call. Larger recordings are refused.
 
 ## For other programs
 
-Without `--include-labels`, the same files, options and rustcap-cli version give the same bytes. A later run can therefore confirm a report.
+Without `--include-labels`, the same files, options and rustcapx-cli version give the same bytes. A later run can therefore confirm a report.
 
 | Field | Content |
 |---|---|
@@ -153,8 +153,8 @@ python -B rust/tools/compare_hud.py --origin recorded --same-scene --mode border
 
 - Always list **off first, on second** within each `--pair`, even when the on recording was made first. One pair is enough to inspect the numbers. For a repeated comparison, plan at least three neighboring pairs per build. Alternate which condition goes first to reduce warm-up and order bias. Four pairs give each order two repetitions.
 - To compare **two builds** in one report, add `--before old-off1.json old-on1.json` for each earlier pair to the same command. The `--pair` files are the newer build. The build assignment, recorded origin, unchanged scene and mode are your declarations. No file proves them.
-- Use `--source presentmon` for RustCap recordings made with the PresentMon console. Native Windows capture (DXGI or D3D9) is the default. Mixed-runtime results remain descriptive. Match the API as well as PID and swap chain. Never sum rates across runtimes. Choose a stream separately in any multi-stream recording, for example `--pair "off.json#2" "on.json#1"`. Stream numbers start at 1. Check the game stream in Analysis first.
-- Use `--cli FILE` to select another local rustcap-cli, `--json` to print JSON, or `--require-evidence` to return 3 for a descriptive-only report. Invalid input returns 1 and a command-line error returns 2. The tool never overwrites an output. It uses the same input bounds as the collector check, works on one private copy at a time under `target/hud-comparison-*`, and omits identifying labels, paths and absolute clocks. JSON includes the input hashes, stream numbers, coverage, counters and individual measurements.
+- Use `--source presentmon` for RustCapX recordings made with the PresentMon console. Native Windows capture (DXGI or D3D9) is the default. Mixed-runtime results remain descriptive. Match the API as well as PID and swap chain. Never sum rates across runtimes. Choose a stream separately in any multi-stream recording, for example `--pair "off.json#2" "on.json#1"`. Stream numbers start at 1. Check the game stream in Analysis first.
+- Use `--cli FILE` to select another local rustcapx-cli, `--json` to print JSON, or `--require-evidence` to return 3 for a descriptive-only report. Invalid input returns 1 and a command-line error returns 2. The tool never overwrites an output. It uses the same input bounds as the collector check, works on one private copy at a time under `target/hud-comparison-*`, and omits identifying labels, paths and absolute clocks. JSON includes the input hashes, stream numbers, coverage, counters and individual measurements.
 
 ### Repeat a planned check
 
@@ -199,13 +199,13 @@ The budget accepts 0 to 100 inclusive. `fps_loss_budget.after_pairs_over_limit` 
 - An incomplete trace or a trace or selected stream whose duration differs from the request by over 10%. Each stream needs at least 100 valid intervals, no gaps after the first row, ordered timestamps and interval totals within 2% of the stream span. Average Present FPS must agree with 1,000 divided by the mean interval in milliseconds.
 - Reported losses, unreadable rows, failed or invisible native Presents or reconstructed intervals.
 
-**What remains uncertain?** Older desktop files and CLI captures lack `metadata.rustcap_desktop`. Their off/on labels come solely from argument order and remain unverified. Missing trace loss counters, unknown DXGI results or over 1% of calls without results, sensor failures or truncation, evidence of generated frames or bursts, insufficient repetitions, fixed order and missing declarations also limit the report to descriptive results.
+**What remains uncertain?** Older desktop files and CLI captures lack `metadata.rustcapx_desktop`. Their off/on labels come solely from argument order and remain unverified. Missing trace loss counters, unknown DXGI results or over 1% of calls without results, sensor failures or truncation, evidence of generated frames or bursts, insufficient repetitions, fixed order and missing declarations also limit the report to descriptive results.
 
 A recorded HUD request cannot establish visibility. Present timing cannot establish displayed FPS, input latency, game compatibility or causation. A limiter may hide an FPS cost. The [in-memory HUD example](README.md#measure-hud-work-on-a-saved-recording) measures a different part of the work.
 
 ## Game compatibility worksheet
 
-Keep a separate row and report for each game, graphics API, display mode and frame-generation setting. Record the game and RustCap builds, Windows and driver versions, GPU, scene, resolution, refresh rate, scaling, VSync/VRR, limiter, HUD layout and sampling settings alongside the originals. Keep OBS and telemetry fixed. Note the actual order, warm-up and any interruptions. For saved desktop runs check the opt-in that permits the floating HUD during recording. Confirm that it was visible throughout **on** and absent throughout **off**. A replay or the editor preview cannot establish this.
+Keep a separate row and report for each game, graphics API, display mode and frame-generation setting. Record the game and RustCapX builds, Windows and driver versions, GPU, scene, resolution, refresh rate, scaling, VSync/VRR, limiter, HUD layout and sampling settings alongside the originals. Keep OBS and telemetry fixed. Note the actual order, warm-up and any interruptions. For saved desktop runs check the opt-in that permits the floating HUD during recording. Confirm that it was visible throughout **on** and absent throughout **off**. A replay or the editor preview cannot establish this.
 
 | Game / API | Mode (`--mode`) | Game frames in saved file | HUD visible, updates, correct monitor | Click-through, focus, Alt+Tab, clean close | Off/on report and observations |
 |---|---|---|---|---|---|
@@ -225,7 +225,7 @@ The rows below cover game qualification. The Windows smoke test described in `RU
 | The same with DLSS frame generation | Paired, agrees, bursts, display intervals present | Not run |
 | Ctrl+C in both consoles during a recording | End `stopped`, files saved | Not run |
 | Close the game during a recording | End `process exited`, files saved | Not run |
-| A second pair right after the first | Paired, agrees. `logman query -ets` lists no `RustCap-` session afterwards | Not run |
+| A second pair right after the first | Paired, agrees. `logman query -ets` lists no `RustCapX-` session afterwards | Not run |
 | Both with `--sensors` | GPU readings from NVML, coverage near 100% | Not run |
 | A capture using only `--logical-cpu` | Individual processor tracks, no GPU reads, and a heat map on replay | Not run |
 | `--hwinfo` with an existing feed, then with sharing unavailable | Distinct readings when available, gaps and warnings otherwise | Not run |
@@ -240,4 +240,4 @@ python -B rust/tools/test_qualify_windows.py
 python -B rust/tools/test_compare_hud.py
 ```
 
-The collector tests run every scenario against a stand-in and, if the debug build exists, against rustcap-cli itself. A skipped `WithCfx` means that only the stand-in was tested. Pass `--cli FILE` to require a certain rustcap-cli. The HUD comparison tests use synthetic recordings and the Python stand-in only.
+The collector tests run every scenario against a stand-in and, if the debug build exists, against rustcapx-cli itself. A skipped `WithCfx` means that only the stand-in was tested. Pass `--cli FILE` to require a certain rustcapx-cli. The HUD comparison tests use synthetic recordings and the Python stand-in only.

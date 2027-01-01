@@ -18,7 +18,7 @@ use windows_sys::Win32::System::{
     SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW,
 };
 
-const FEED: &str = "https://api.github.com/repos/soyjxck/rustcap/releases?per_page=30";
+const FEED: &str = "https://api.github.com/repos/soyjxck/rustcapx/releases?per_page=30";
 const FETCH: &str = include_str!("fetch.ps1");
 const VERIFY: &str = include_str!("verify.ps1");
 
@@ -55,28 +55,28 @@ fn run(script: &'static str, work: &Path, job: Job<'_>, cancel: &AtomicBool) -> 
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .env("RUSTCAP_UPDATE_WORK", work)
-        .env_remove("RUSTCAP_UPDATE_SIZE");
+        .env("RUSTCAPX_UPDATE_WORK", work)
+        .env_remove("RUSTCAPX_UPDATE_SIZE");
     match job {
-        Job::Feed => command.env("RUSTCAP_UPDATE_URL", FEED),
+        Job::Feed => command.env("RUSTCAPX_UPDATE_URL", FEED),
         Job::Signature(asset) => command
-            .env("RUSTCAP_UPDATE_URL", asset.signature_url())
-            .env("RUSTCAP_UPDATE_SIZE", "64"),
+            .env("RUSTCAPX_UPDATE_URL", asset.signature_url())
+            .env("RUSTCAPX_UPDATE_SIZE", "64"),
         Job::Archive(asset) => command
-            .env("RUSTCAP_UPDATE_URL", asset.download_url())
-            .env("RUSTCAP_UPDATE_SIZE", asset.size.to_string()),
+            .env("RUSTCAPX_UPDATE_URL", asset.download_url())
+            .env("RUSTCAPX_UPDATE_SIZE", asset.size.to_string()),
         Job::Verify(asset, current) => command
-            .env("RUSTCAP_UPDATE_CURRENT", current)
-            .env("RUSTCAP_UPDATE_VERSION", &asset.version)
+            .env("RUSTCAPX_UPDATE_CURRENT", current)
+            .env("RUSTCAPX_UPDATE_VERSION", &asset.version)
             .env(
-                "RUSTCAP_UPDATE_KIND",
+                "RUSTCAPX_UPDATE_KIND",
                 if asset.authenticode {
                     "signed"
                 } else {
                     "unsigned"
                 },
             )
-            .env("RUSTCAP_UPDATE_SHA256", &asset.sha256),
+            .env("RUSTCAPX_UPDATE_SHA256", &asset.sha256),
     };
     ensure!(!cancel.load(Ordering::Relaxed), "Update canceled.");
     let mut child = command
@@ -107,10 +107,10 @@ fn run(script: &'static str, work: &Path, job: Job<'_>, cancel: &AtomicBool) -> 
     match status.code() {
         Some(0) => {}
         _ if verifying => bail!(
-            "RustCap could not verify the project signature or package. Run without elevation and check for a new release."
+            "RustCapX could not verify the project signature or package. Run without elevation and check for a new release."
         ),
         Some(44) if matches!(job, Job::Feed) => bail!(
-            "The public RustCap release feed is unavailable. The repository may still be private."
+            "The public RustCapX release feed is unavailable. The repository may still be private."
         ),
         Some(44) => bail!("This release is no longer available. Check again."),
         Some(43) => bail!("GitHub has limited requests. Try again later."),
@@ -124,7 +124,9 @@ fn run(script: &'static str, work: &Path, job: Job<'_>, cancel: &AtomicBool) -> 
 }
 
 pub(super) fn check(cancel: &AtomicBool) -> Result<Option<Release>> {
-    let temp = tempfile::Builder::new().prefix("rustcap-feed-").tempdir()?;
+    let temp = tempfile::Builder::new()
+        .prefix("rustcapx-feed-")
+        .tempdir()?;
     run(FETCH, temp.path(), Job::Feed, cancel)?;
     let mut bytes = Vec::new();
     std::fs::File::open(temp.path().join("feed.json"))?
@@ -140,9 +142,9 @@ pub(super) fn check(cancel: &AtomicBool) -> Result<Option<Release>> {
 pub(super) fn prepare(current: &Path, release: &Release, cancel: &AtomicBool) -> Result<Prepared> {
     install::eligible(current)?;
     let work = tempfile::Builder::new()
-        .prefix(".rustcap-update-")
+        .prefix(".rustcapx-update-")
         .tempdir_in(current.parent().context("No program folder.")?)
-        .context("RustCap needs a writable program folder.")?;
+        .context("RustCapX needs a writable program folder.")?;
     run(FETCH, work.path(), Job::Signature(release), cancel)?;
     run(FETCH, work.path(), Job::Archive(release), cancel)?;
     let manifest = run(VERIFY, work.path(), Job::Verify(release, current), cancel)?;
@@ -161,7 +163,7 @@ mod tests {
     fn windows_helper_passes_paths_as_data_and_receives_only_the_receipt() {
         let path = Path::new(r"C:\test & ' example\雪");
         let reply = run(
-            "[Console]::WriteLine($env:RUSTCAP_UPDATE_WORK.Length); [Console]::WriteLine('A1B2')",
+            "[Console]::WriteLine($env:RUSTCAPX_UPDATE_WORK.Length); [Console]::WriteLine('A1B2')",
             path,
             Job::Feed,
             &AtomicBool::new(false),
@@ -178,7 +180,7 @@ mod tests {
     #[test]
     fn a_missing_project_signature_cannot_stage_an_update() {
         let root = tempfile::tempdir().unwrap();
-        let current = root.path().join("rustcap.exe");
+        let current = root.path().join("rustcapx.exe");
         std::fs::write(&current, b"unsigned fixture").unwrap();
         std::fs::write(root.path().join("payload.zip"), b"unused").unwrap();
         let release = Release {

@@ -91,7 +91,7 @@ class ReviewTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes((rust / name).read_bytes())
         (self.root / "rust/notices/manifest.json").write_text(json.dumps(pins), "utf-8")
-        lock = '[[package]]\nname = "rustcap"\nversion = "0.2.0"\ndependencies = ["egui"]\n'
+        lock = '[[package]]\nname = "rustcapx"\nversion = "0.2.0"\ndependencies = ["egui"]\n'
         for name in ("egui", "epaint_default_fonts", "helper", "unused_target"):
             lock += (f'[[package]]\nname = "{name}"\nversion = "0.33.3"\n'
                      f'source = "{review.REGISTRY}"\nchecksum = "{"a" * 64}"\n')
@@ -125,7 +125,7 @@ class ReviewTests(unittest.TestCase):
             "helper\t0.33.3\tbuild only\tMIT/Apache-2.0\thttps://example.org\tLICENSE-MIT LICENSE-APACHE",
         ]
         host = (rust / "fonts/OFL-HostGrotesk.txt").read_text("utf-8").strip()
-        sections = [f"Third-party licenses of RustCap 0.2.0\n{verify.EFRAME_CHANGE}\n\n{review.MISSING}\nnone",
+        sections = [f"Third-party licenses of RustCapX 0.2.0\n{verify.EFRAME_CHANGE}\n\n{review.MISSING}\nnone",
                     f"{review.HOST}\n\n{host}"]
         for p in pins:
             labels = [f"{name} 0.33.3, {p['source']}" for name in ("egui", "epaint_default_fonts")]
@@ -151,7 +151,7 @@ class ReviewTests(unittest.TestCase):
                                         checksum="a" * 64, files=digests)
         self.pins.write_text(json.dumps(self.reviewed), "utf-8")
         self.files = {name: b"inert" for name in review.FILES}
-        self.files["rustcap.exe"] = (b"".join((rust / path).read_bytes() for path in host_files)
+        self.files["rustcapx.exe"] = (b"".join((rust / path).read_bytes() for path in host_files)
                                      + b"".join(assets.values()))
         self.files["Cargo.lock"] = lock.encode()
         self.files["LICENSE"] = license_text
@@ -159,9 +159,9 @@ class ReviewTests(unittest.TestCase):
             b"<html>Rust Standard Library, Apache License, Version 2.0, MIT, Out-of-tree dependencies</html>")
 
     def package(self, kind="unsigned", target=verify.MSVC_TARGET, **changes):
-        path = self.root / f"rustcap-0.2.0-x64-{kind}-preview.zip"
+        path = self.root / f"rustcapx-0.2.0-x64-{kind}-preview.zip"
         data = self.files.copy()
-        data["BUILD-INFO.txt"] = (f"RustCap 0.2.0, {kind} preview\n"
+        data["BUILD-INFO.txt"] = (f"RustCapX 0.2.0, {kind} preview\n"
                                   f"{target}\n"
                                   f"{verify.EFRAME_CHANGE}\n"
                                   "Other C libraries linked statically: none\n").encode()
@@ -201,7 +201,7 @@ class ReviewTests(unittest.TestCase):
     def test_llvm_signed_and_unsigned_packages_use_the_same_reviewed_credits(self):
         self.llvm_fixture()
         inventory = list(csv.DictReader(self.rows, delimiter="\t"))
-        verify.check_asset_inventory(inventory, self.notices, self.files["rustcap.exe"], llvm_mingw=True)
+        verify.check_asset_inventory(inventory, self.notices, self.files["rustcapx.exe"], llvm_mingw=True)
         self.notices = self.notices.replace("\n", "\r\n")
         for kind in ("signed", "unsigned"):
             with redirect_stdout(io.StringIO()) as output:
@@ -220,7 +220,7 @@ class ReviewTests(unittest.TestCase):
                 review.review(self.package(target=verify.GNULLVM_TARGET,
                                            **{"THIRD-PARTY-LICENSES.txt": changed.encode()}))
             with self.assertRaisesRegex(ValueError, "LLVM-MinGW notice"):
-                verify.check_asset_inventory(inventory, changed, self.files["rustcap.exe"], llvm_mingw=True)
+                verify.check_asset_inventory(inventory, changed, self.files["rustcapx.exe"], llvm_mingw=True)
 
     def test_target_is_unique_and_cannot_disagree_with_the_reviewed_inventory(self):
         self.llvm_fixture()
@@ -236,7 +236,7 @@ class ReviewTests(unittest.TestCase):
             review.review(self.package(target=verify.GNULLVM_TARGET))
         with self.assertRaisesRegex(ValueError, "Unreviewed.*msvc"):
             verify.check_asset_inventory(list(csv.DictReader(self.rows, delimiter="\t")),
-                                         self.notices, self.files["rustcap.exe"], llvm_mingw=True)
+                                         self.notices, self.files["rustcapx.exe"], llvm_mingw=True)
         self.pins.with_name("gnullvm.json").write_text(json.dumps(self.reviewed), "utf-8")
         with self.assertRaisesRegex(ValueError, "import library substitution"):
             verify.windows_inventory(self.root, llvm_mingw=True)
@@ -292,18 +292,18 @@ class ReviewTests(unittest.TestCase):
                 review.review(self.package(**{"THIRD-PARTY-LICENSES.txt": text.encode()}))
 
     def test_embedded_font_bytes_must_match_even_with_valid_notices(self):
-        desktop = self.files["rustcap.exe"]
+        desktop = self.files["rustcapx.exe"]
         for name in verify.EGUI_FONTS:
             # Preserve the identifying prefix, change the last byte.
             bad = desktop.replace(name.encode(), name[:-1].encode() + b"?")
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
-                review.review(self.package(**{"rustcap.exe": bad}))
+                review.review(self.package(**{"rustcapx.exe": bad}))
         with self.assertRaisesRegex(ValueError, "HostGrotesk-Text"):
-            review.review(self.package(**{"rustcap.exe": desktop[1:]}))
+            review.review(self.package(**{"rustcapx.exe": desktop[1:]}))
 
     def test_verifier_checks_credits_even_if_the_font_row_is_removed(self):
         inventory = list(csv.DictReader(self.rows, delimiter="\t"))
-        desktop = self.files["rustcap.exe"]
+        desktop = self.files["rustcapx.exe"]
         verify.check_asset_inventory(inventory, self.notices, desktop)
         for credit, path in [("Copyright 2013 Google Inc.", "fonts/OFL.txt"),
                              ("Copyright 2011 Canonical Ltd.", "fonts/UFL.txt")]:
@@ -322,7 +322,7 @@ class ReviewTests(unittest.TestCase):
                         + "\n\n" + text + "\n")
         inventory = list(csv.DictReader(self.rows, delimiter="\t"))
         inventory.append({"name": "glutin_egl_sys"})
-        desktop = self.files["rustcap.exe"]
+        desktop = self.files["rustcapx.exe"]
         with self.assertRaisesRegex(ValueError, "khronos_api inventory"):
             verify.check_asset_inventory(inventory, notices, desktop)
         inventory.append({"name": "khronos_api", "version": "3.1.0", "used in": "build only",
@@ -351,7 +351,7 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("sidecar mismatch", output.getvalue())
 
     def test_new_static_library_needs_review(self):
-        info = (b"RustCap 0.2.0, signed preview\n"
+        info = (b"RustCapX 0.2.0, signed preview\n"
                 b"Target: x86_64-pc-windows-msvc, release profile, static C runtime\n"
                 + verify.EFRAME_CHANGE.encode() + b"\n"
                 b"Other C libraries linked statically: static=thirdparty\n")
@@ -365,7 +365,7 @@ class ReviewTests(unittest.TestCase):
             review.review(self.package())
         with self.assertRaisesRegex(ValueError, "Missing reviewed dependencies.*helper"):
             verify.check_asset_inventory(list(csv.DictReader(self.rows, delimiter="\t")),
-                                         self.notices, self.files["rustcap.exe"])
+                                         self.notices, self.files["rustcapx.exe"])
 
     def test_altered_role_repository_selection_or_checksum_requires_review(self):
         helper = self.reviewed["helper 0.33.3"]

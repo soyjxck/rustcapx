@@ -114,7 +114,7 @@ impl Desktop {
             |name| format!("Auto-monitor {name} this session"),
         );
         if ui.add_enabled(name.is_some(), egui::Checkbox::new(&mut enabled, label))
-            .on_hover_text("Choose a game with Find windows. While idle, RustCap checks foreground focus twice a second, even when minimized.")
+            .on_hover_text("Choose a game with Find windows. While idle, RustCapX checks foreground focus twice a second, even when minimized.")
             .changed()
         {
             if enabled {

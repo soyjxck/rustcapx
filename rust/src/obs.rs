@@ -164,7 +164,7 @@ impl Feed {
             return Err(io::Error::other("another program changed it"));
         }
         let mut staged = Builder::new()
-            .prefix(".rustcap-obs-")
+            .prefix(".rustcapx-obs-")
             .suffix(".tmp")
             .tempfile_in(&self.directory)?;
         staged.write_all(text.as_bytes())?;
@@ -183,7 +183,7 @@ impl Drop for Feed {
 /// The time in the name shows which file is the newest, its random part keeps it unique. An existing
 /// file is never opened.
 fn create_file(directory: &Path) -> io::Result<PathBuf> {
-    let prefix = format!("RustCap-OBS-{}-", Local::now().format("%Y%m%d-%H%M%S"));
+    let prefix = format!("RustCapX-OBS-{}-", Local::now().format("%Y%m%d-%H%M%S"));
     let mut file = Builder::new()
         .prefix(&prefix)
         .suffix(".txt")
@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn creates_a_new_neutral_file_beside_existing_ones() {
         let dir = tempfile::tempdir().unwrap();
-        let existing = dir.path().join("RustCap-OBS.txt");
+        let existing = dir.path().join("RustCapX-OBS.txt");
         fs::write(&existing, "mine").unwrap();
 
         let first = Feed::create(dir.path()).unwrap();

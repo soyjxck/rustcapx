@@ -22,7 +22,7 @@ pub(super) fn play(cue: Cue) {
     if let Some(sender) = AUDIO.get_or_init(|| {
         let (tx, rx) = sync_channel(3);
         thread::Builder::new()
-            .name("rustcap-cues".into())
+            .name("rustcapx-cues".into())
             .spawn(move || {
                 for cue in rx {
                     let wav = sound(cue);

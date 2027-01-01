@@ -268,7 +268,7 @@ impl StatusLine {
     }
 }
 
-/// Counts Ctrl+C during a recording. The third one ends rustcap-cli at once, as Ctrl+C usually does.
+/// Counts Ctrl+C during a recording. The third one ends rustcapx-cli at once, as Ctrl+C usually does.
 #[cfg(windows)]
 mod interrupt {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

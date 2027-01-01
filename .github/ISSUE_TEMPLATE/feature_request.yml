@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest an improvement to a RustCap workflow.
+description: Suggest an improvement to a RustCapX workflow.
 body:
   - type: markdown
     attributes:

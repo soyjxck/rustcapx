@@ -5,7 +5,7 @@
 # locally with rust/package.ps1. A test that needs a device or a running game has to be #[ignore]d:
 # nothing here runs ignored tests. A manual run also checks an unsigned package on the runner.
 
-name: RustCap CI
+name: RustCapX CI
 
 # Branches and pull requests only: a tag never starts this workflow.
 on:
@@ -42,7 +42,7 @@ jobs:
       CARGO_TERM_COLOR: always
 
     steps:
-      - name: Check out RustCap and its synthetic examples
+      - name: Check out RustCapX and its synthetic examples
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -114,7 +114,7 @@ jobs:
 
       - name: Cross-check the CLI against the CSV fixtures
         run: |
-          cargo build --bin rustcap-cli --frozen
+          cargo build --bin rustcapx-cli --frozen
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B -X utf8 rust/tools/verify_metrics.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -1,4 +1,4 @@
-"""Compare the RustCap CLI to independent calculations from the project's CSV fixtures.
+"""Compare the RustCapX CLI to independent calculations from the project's CSV fixtures.
 
 Only Python's standard library and the built CLI are required. No tracing or hardware calls.
 """
@@ -148,7 +148,7 @@ def verify(cli, fixtures=FIXTURES):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cli", type=Path, default=ROOT / "target" / "debug" / ("rustcap-cli.exe" if os.name == "nt" else "rustcap-cli"))
+    parser.add_argument("--cli", type=Path, default=ROOT / "target" / "debug" / ("rustcapx-cli.exe" if os.name == "nt" else "rustcapx-cli"))
     parser.add_argument("--fixtures", type=Path, default=FIXTURES,
                         help="Read CSVs in this directory instead of the bundled synthetic examples")
     args = parser.parse_args()

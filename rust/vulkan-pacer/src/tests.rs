@@ -491,7 +491,7 @@ fn a_rate_is_a_number_or_a_fraction_from_1_to_1000() {
 #[test]
 fn policy_defaults_to_cadence_and_accepts_strict_without_changing_the_environment() {
     use crate::limit::requested_policy;
-    use rustcap::pacer::Policy;
+    use rustcapx::pacer::Policy;
     assert_eq!(requested_policy(None), Ok(Policy::Cadence));
     assert_eq!(
         requested_policy(Some(OsStr::new("cadence"))),
@@ -512,7 +512,7 @@ fn policy_defaults_to_cadence_and_accepts_strict_without_changing_the_environmen
 
 #[test]
 fn loader_settings_alone_cannot_activate_a_limit() {
-    let other = [c"VK_LAYER_RUSTCAP_frame_pacer_extra".as_ptr()];
+    let other = [c"VK_LAYER_RUSTCAPX_frame_pacer_extra".as_ptr()];
     for names in [&[][..], &other[..]] {
         let world = World::new();
         let info = vk::InstanceCreateInfo {
@@ -567,7 +567,7 @@ fn strict_still_waits_a_full_period_after_a_late_present() {
 
 #[test]
 fn the_manifest_describes_this_layer_and_keeps_it_explicit() {
-    let manifest = include_str!("../rustcap_vulkan_pacer.json");
+    let manifest = include_str!("../rustcapx_vulkan_pacer.json");
     let major = vk::api_version_major(API_VERSION);
     let minor = vk::api_version_minor(API_VERSION);
     let patch = vk::api_version_patch(API_VERSION);
@@ -576,7 +576,7 @@ fn the_manifest_describes_this_layer_and_keeps_it_explicit() {
         format!(r#""description": "{}""#, DESCRIPTION.to_str().unwrap()),
         format!(r#""api_version": "{major}.{minor}.{patch}""#),
         format!(r#""implementation_version": "{IMPLEMENTATION_VERSION}""#),
-        r#""library_path": ".\\rustcap_vulkan_pacer.dll""#.to_owned(),
+        r#""library_path": ".\\rustcapx_vulkan_pacer.dll""#.to_owned(),
     ] {
         assert!(manifest.contains(&line), "{line}");
     }

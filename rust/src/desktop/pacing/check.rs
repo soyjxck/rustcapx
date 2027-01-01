@@ -110,7 +110,7 @@ pub(super) fn draw(
             }
         }
         small(ui, "Each block ends at the first complete interval reaching one second. Gaps reset the block. Short bursts may average out. A slower game can stay under target even without a limiter.");
-        small(ui, "For other games on NVIDIA, choose the game under Manage 3D settings → Program Settings → Max Frame Rate in NVIDIA Control Panel. Use one limiter at a time. RustCap leaves driver settings unchanged.");
+        small(ui, "For other games on NVIDIA, choose the game under Manage 3D settings → Program Settings → Max Frame Rate in NVIDIA Control Panel. Use one limiter at a time. RustCapX leaves driver settings unchanged.");
     });
 }
 

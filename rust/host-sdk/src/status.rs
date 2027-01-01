@@ -7,7 +7,7 @@ use std::fmt::Display;
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-/// `rustcap_host_status`. The header says what each one means.
+/// `rustcapx_host_status`. The header says what each one means.
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -31,7 +31,7 @@ pub(crate) struct Failure {
 
 impl Failure {
     pub fn new(status: Status, reason: impl Display) -> Self {
-        // The alternate form of an error from rustcap includes its causes.
+        // The alternate form of an error from rustcapx includes its causes.
         let reason = format!("{reason:#}");
         Self { status, reason }
     }
@@ -53,7 +53,7 @@ pub(crate) fn guard(body: impl FnOnce() -> Outcome) -> Status {
         Ok(Err(failure)) => failure,
         Err(payload) => {
             let reason = format!(
-                "Defect in rustcap_host: {}",
+                "Defect in rustcapx_host: {}",
                 panic_message(payload.as_ref())
             );
             // Dropping a payload of an unknown type could panic again, and here nothing catches it.
@@ -139,9 +139,9 @@ mod tests {
     fn a_panic_becomes_a_status() {
         let slots = 0;
         assert_eq!(guard(|| panic!("{slots} slots")), Status::Internal);
-        assert_eq!(text(), "Defect in rustcap_host: 0 slots");
+        assert_eq!(text(), "Defect in rustcapx_host: 0 slots");
         assert_eq!(guard(|| panic!("no slots")), Status::Internal);
-        assert_eq!(text(), "Defect in rustcap_host: no slots");
+        assert_eq!(text(), "Defect in rustcapx_host: no slots");
         assert_eq!(guard(|| std::panic::panic_any(7)), Status::Internal);
         assert!(text().ends_with("a panic without a message"));
     }

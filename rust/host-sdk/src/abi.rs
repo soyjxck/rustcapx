@@ -1,4 +1,4 @@
-//! What crosses the interface: the structures of `rustcap_host.h`, and the checks of everything a
+//! What crosses the interface: the structures of `rustcapx_host.h`, and the checks of everything a
 //! program passes by pointer. The header has the comments on the fields.
 
 use crate::status::{Failure, Outcome, Status};
@@ -6,7 +6,7 @@ use std::mem::offset_of;
 use std::ptr;
 use std::slice;
 
-/// `RUSTCAP_HOST_ABI_VERSION`.
+/// `RUSTCAPX_HOST_ABI_VERSION`.
 ///
 /// What a version has stays as it is. Something new is a function, an id or a larger structure of
 /// the next version, and the library goes on serving programs of all versions before. Until the
@@ -18,25 +18,25 @@ pub(crate) fn check_version(version: u32) -> Outcome {
         return Ok(());
     }
     let reason = format!(
-        "The program was built with version {version} of rustcap_host.h. This library knows the \
+        "The program was built with version {version} of rustcapx_host.h. This library knows the \
          versions up to {VERSION}"
     );
     Err(Failure::new(Status::AbiMismatch, reason))
 }
 
-/// `rustcap_host_pacer`. None exists: a pointer to one is a number of [`crate::handles`].
+/// `rustcapx_host_pacer`. None exists: a pointer to one is a number of [`crate::handles`].
 #[repr(C)]
 pub struct PacerHandle {
     _private: [u8; 0],
 }
 
-/// `rustcap_host_hud`. The same goes for it.
+/// `rustcapx_host_hud`. The same goes for it.
 #[repr(C)]
 pub struct HudHandle {
     _private: [u8; 0],
 }
 
-/// `rustcap_host_pace_sample`.
+/// `rustcapx_host_pace_sample`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaceSample {
@@ -59,7 +59,7 @@ impl PaceSample {
     };
 }
 
-/// `rustcap_host_reading`.
+/// `rustcapx_host_reading`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Reading {
@@ -68,7 +68,7 @@ pub struct Reading {
     pub value: f64,
 }
 
-/// `rustcap_host_readout`.
+/// `rustcapx_host_readout`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Readout {
@@ -94,7 +94,7 @@ impl Readout {
     };
 }
 
-/// `rustcap_host_image`.
+/// `rustcapx_host_image`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Image {

@@ -7,18 +7,18 @@ $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $scriptPath = Join-Path $root 'rust\src\desktop\updates\verify.ps1'
 $code = [IO.File]::ReadAllText($scriptPath)
 if ($code.Length -gt 14500 -or $code -cmatch '[^\x00-\x7f]' -or
-    $code -cnotmatch '\nConfirm-RustCapUpdate\s*\z') { throw 'Unexpected embedded script' }
-. ([scriptblock]::Create(($code -creplace '\nConfirm-RustCapUpdate\s*\z', '')))
+    $code -cnotmatch '\nConfirm-RustCapXUpdate\s*\z') { throw 'Unexpected embedded script' }
+. ([scriptblock]::Create(($code -creplace '\nConfirm-RustCapXUpdate\s*\z', '')))
 
 # Use a disposable CNG key for the test fixtures, never the release key.
 $testSigner = [Security.Cryptography.ECDsaCng]::new(256)
 $testSigner.HashAlgorithm = [Security.Cryptography.CngAlgorithm]::Sha256
 $format = [Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob
-$pin = [Security.Cryptography.CngKey]::Import([Convert]::FromBase64String($rustCapPublicKey), $format)
+$pin = [Security.Cryptography.CngKey]::Import([Convert]::FromBase64String($rustCapXPublicKey), $format)
 try {
     if ($pin.Algorithm.Algorithm -cne 'ECDSA_P256') { throw 'Expected P-256 project pin' }
 } finally { $pin.Dispose() }
-$rustCapPublicKey = [Convert]::ToBase64String($testSigner.Key.Export($format))
+$rustCapXPublicKey = [Convert]::ToBase64String($testSigner.Key.Export($format))
 
 function Test-UpdateElevation { return $case -eq 'administrator' }
 
@@ -32,8 +32,8 @@ function Get-UpdateSignature([string]$Path) {
     $name = [IO.Path]::GetFileName($Path)
     $calls.Add($Path)
     if (($installed -and $Case -in 'free', 'opt-in-windows', 'mixed-free') -or
-        (!$installed -and $env:RUSTCAP_UPDATE_KIND -ceq 'unsigned' -and
-         !($Case -eq 'mixed-free' -and $name -ceq 'rustcap-cli.exe'))) {
+        (!$installed -and $env:RUSTCAPX_UPDATE_KIND -ceq 'unsigned' -and
+         !($Case -eq 'mixed-free' -and $name -ceq 'rustcapx-cli.exe'))) {
         return @{ Status = 'NotSigned'; SignerCertificate = $null }
     }
     $cert = @{ Thumbprint = 'A' * 40; RawData = [byte[]](1, 2, 3) }
@@ -48,7 +48,7 @@ function Get-UpdateSignature([string]$Path) {
             'untimed-installed' { $sig.TimeStamperCertificate = $null }
         }
     } else {
-        if ($name -ceq 'rustcap-mcp.exe') {
+        if ($name -ceq 'rustcapx-mcp.exe') {
             switch ($case) {
                 'unsigned' { $sig.Status = 'NotSigned' }
                 'catalog' { $sig.SignatureType = 'Catalog' }
@@ -66,14 +66,14 @@ function Get-UpdateVersionInfo([string]$Path) {
     $v = if ($Path -ceq $current) { '0.2.9' } else { '0.2.10' }
     $patch = ([version]$v).Build
     $fields = @{
-        OriginalFilename = $name; ProductName = 'RustCap'; FileVersion = $v; ProductVersion = $v
+        OriginalFilename = $name; ProductName = 'RustCapX'; FileVersion = $v; ProductVersion = $v
         ProductMajorPart = 0; ProductMinorPart = 2; ProductBuildPart = $patch; ProductPrivatePart = 0
         FileMajorPart = 0; FileMinorPart = 2; FileBuildPart = $patch; FilePrivatePart = 0
     }
-    if ($name -ceq 'rustcap-cli.exe') {
+    if ($name -ceq 'rustcapx-cli.exe') {
         switch ($case) {
             'product' { $fields.ProductName = 'Other' }
-            'filename' { $fields.OriginalFilename = 'rustcap.exe' }
+            'filename' { $fields.OriginalFilename = 'rustcapx.exe' }
             'version-text' { $fields.ProductVersion = '0.2.11' }
             'version-number' { $fields.FileBuildPart = 9 }
             'mixed-release' {
@@ -93,12 +93,12 @@ function Get-SampleHash([byte[]]$Data) {
 }
 
 function New-UpdateSample([string]$ZipPath) {
-    $prefix = 'rustcap-0.2.10-x64-' + $env:RUSTCAP_UPDATE_KIND + '-preview/'
-    if ($case -eq 'wrong-root') { $prefix = 'rustcap-0.2.10-x64-unsigned-preview/' }
-    $id = if ($env:RUSTCAP_UPDATE_KIND -ceq 'unsigned') { 'none' } else { 'A' * 40 }
+    $prefix = 'rustcapx-0.2.10-x64-' + $env:RUSTCAPX_UPDATE_KIND + '-preview/'
+    if ($case -eq 'wrong-root') { $prefix = 'rustcapx-0.2.10-x64-unsigned-preview/' }
+    $id = if ($env:RUSTCAPX_UPDATE_KIND -ceq 'unsigned') { 'none' } else { 'A' * 40 }
     if ($case -eq 'publisher') { $id = 'B' * 40 }
     $lf = [char]10
-    $info = 'RustCap 0.2.10, ' + $env:RUSTCAP_UPDATE_KIND + ' preview' + $lf + $lf + 'Authenticode publisher: ' + $id + $lf
+    $info = 'RustCapX 0.2.10, ' + $env:RUSTCAPX_UPDATE_KIND + ' preview' + $lf + $lf + 'Authenticode publisher: ' + $id + $lf
     if ($case -eq 'duplicate-publisher') { $info += 'Authenticode publisher: ' + $id + $lf }
     if ($case -eq 'unsigned-title') { $info = $info.Replace('signed preview', 'unsigned preview') }
     if ($case -eq 'huge-info') { $info += 'X' * 65537 }
@@ -111,7 +111,7 @@ function New-UpdateSample([string]$ZipPath) {
         $manifest += (Get-SampleHash $files[$name]) + '  ' + $name + $lf
     }
     switch ($case) {
-        'edited' { $files['rustcap.exe'] = [byte[]](88, 89) }
+        'edited' { $files['rustcapx.exe'] = [byte[]](88, 89) }
         'partial' { $manifest = $manifest.Split([char]10)[0] + $lf }
         'extra-line' { $manifest += $manifest.Split([char]10)[0] + $lf }
         'missing' { $files.Remove('LICENSE') }
@@ -166,7 +166,7 @@ function Test-UpdateCase([string]$Case, [string]$Problem) {
     [void][IO.Directory]::CreateDirectory($work)
     $next = Join-Path $work 'next'
     $payload = Join-Path $work 'payload.zip'
-    $env:RUSTCAP_UPDATE_KIND = if ($Case -in 'free', 'mixed-free', 'drop-windows') { 'unsigned' } else { 'signed' }
+    $env:RUSTCAPX_UPDATE_KIND = if ($Case -in 'free', 'mixed-free', 'drop-windows') { 'unsigned' } else { 'signed' }
     $expected = New-UpdateSample $payload
     $bytes = [IO.File]::ReadAllBytes($payload)
     $signature = $testSigner.SignData($bytes)
@@ -185,26 +185,26 @@ function Test-UpdateCase([string]$Case, [string]$Problem) {
         }
     }
     if ($case -ne 'no-sig') { [IO.File]::WriteAllBytes((Join-Path $work 'payload.sig'), $signature) }
-    $env:RUSTCAP_UPDATE_WORK = $work
-    $env:RUSTCAP_UPDATE_CURRENT = $current
-    $env:RUSTCAP_UPDATE_VERSION = '0.2.10'
-    $env:RUSTCAP_UPDATE_SHA256 = Get-SampleHash ([IO.File]::ReadAllBytes($payload))
+    $env:RUSTCAPX_UPDATE_WORK = $work
+    $env:RUSTCAPX_UPDATE_CURRENT = $current
+    $env:RUSTCAPX_UPDATE_VERSION = '0.2.10'
+    $env:RUSTCAPX_UPDATE_SHA256 = Get-SampleHash ([IO.File]::ReadAllBytes($payload))
     switch ($Case) {
         'tiny' { [IO.File]::WriteAllBytes($payload, [byte[]](1, 2, 3)) }
-        'wrong-digest' { $env:RUSTCAP_UPDATE_SHA256 = '0' * 64 }
-        'bad-digest' { $env:RUSTCAP_UPDATE_SHA256 = 'A' * 64 }
-        'older' { $env:RUSTCAP_UPDATE_VERSION = '0.2.8' }
-        'same' { $env:RUSTCAP_UPDATE_VERSION = '0.2.9' }
-        'noncanonical' { $env:RUSTCAP_UPDATE_VERSION = '0.2.010' }
-        'overflow' { $env:RUSTCAP_UPDATE_VERSION = '0.2.65536' }
-        'bad-kind' { $env:RUSTCAP_UPDATE_KIND = 'other' }
-        'relative' { $env:RUSTCAP_UPDATE_CURRENT = 'rustcap.exe' }
+        'wrong-digest' { $env:RUSTCAPX_UPDATE_SHA256 = '0' * 64 }
+        'bad-digest' { $env:RUSTCAPX_UPDATE_SHA256 = 'A' * 64 }
+        'older' { $env:RUSTCAPX_UPDATE_VERSION = '0.2.8' }
+        'same' { $env:RUSTCAPX_UPDATE_VERSION = '0.2.9' }
+        'noncanonical' { $env:RUSTCAPX_UPDATE_VERSION = '0.2.010' }
+        'overflow' { $env:RUSTCAPX_UPDATE_VERSION = '0.2.65536' }
+        'bad-kind' { $env:RUSTCAPX_UPDATE_KIND = 'other' }
+        'relative' { $env:RUSTCAPX_UPDATE_CURRENT = 'rustcapx.exe' }
         'existing' { [void][IO.Directory]::CreateDirectory($next) }
     }
     $calls = [Collections.Generic.List[string]]::new()
     $output = [Collections.Generic.List[string]]::new()
     $reason = ''
-    try { Confirm-RustCapUpdate | ForEach-Object { $output.Add($_) } }
+    try { Confirm-RustCapXUpdate | ForEach-Object { $output.Add($_) } }
     catch { $reason = $_.Exception.Message }
     if ($Problem) {
         if (!$reason -or !$reason.Contains($Problem) -or $output.Count) {
@@ -219,9 +219,9 @@ function Test-UpdateCase([string]$Case, [string]$Problem) {
         }
         $checked = @($current)
         if ($case -notin 'free', 'opt-in-windows') { $checked += 'chain' }
-        foreach ($exe in 'rustcap.exe', 'rustcap-cli.exe', 'rustcap-mcp.exe') {
+        foreach ($exe in 'rustcapx.exe', 'rustcapx-cli.exe', 'rustcapx-mcp.exe') {
             $checked += Join-Path $next $exe
-            if ($case -ceq 'opt-in-windows' -and $exe -ceq 'rustcap.exe') { $checked += 'chain' }
+            if ($case -ceq 'opt-in-windows' -and $exe -ceq 'rustcapx.exe') { $checked += 'chain' }
         }
         if (($calls -join '|') -cne ($checked -join '|') -or [IO.Directory]::GetFiles($next).Length -ne 15) {
             throw 'Unexpected publisher checks or staged contents'
@@ -235,7 +235,7 @@ function Test-UpdateCase([string]$Case, [string]$Problem) {
 # Independent ordinal list of the fourteen files covered by SHA256SUMS.txt.
 $sorted = @('BUILD-INFO.txt', 'Cargo.lock', 'DEPENDENCIES.tsv', 'DEVELOPER_KIT.md',
     'LICENSE', 'PACKAGING.md', 'README.md', 'RUST-STD-COPYRIGHT.html', 'SOURCE_BUNDLE.md',
-    'THIRD-PARTY-LICENSES.txt', 'WINDOWS_VALIDATION.md', 'rustcap-cli.exe', 'rustcap-mcp.exe', 'rustcap.exe')
+    'THIRD-PARTY-LICENSES.txt', 'WINDOWS_VALIDATION.md', 'rustcapx-cli.exe', 'rustcapx-mcp.exe', 'rustcapx.exe')
 $cases = [ordered]@{
     valid = ''; unix = ''; free = ''; 'opt-in-windows' = ''
     'bad-kind' = 'signing mode'; 'drop-windows' = 'embedded signature'; 'mixed-free' = 'embedded signature'
@@ -268,15 +268,15 @@ $fixture = [IO.Path]::Combine($target, ('update-test-' + [guid]::NewGuid().ToStr
 $previous = @{}
 try {
     foreach ($key in 'CURRENT', 'WORK', 'VERSION', 'SHA256', 'KIND') {
-        $name = 'RUSTCAP_UPDATE_' + $key
+        $name = 'RUSTCAPX_UPDATE_' + $key
         $previous[$name] = [Environment]::GetEnvironmentVariable($name)
     }
     $installed = [IO.Path]::Combine($fixture, 'installed [sample]')
     [void][IO.Directory]::CreateDirectory($installed)
-    $current = [IO.Path]::Combine($installed, 'rustcap.exe')
+    $current = [IO.Path]::Combine($installed, 'rustcapx.exe')
     [IO.File]::WriteAllText($current, 'installed')
     foreach ($pair in $cases.GetEnumerator()) { Test-UpdateCase $pair.Key $pair.Value }
-    Write-Output ('Passed {0} offline RustCap update checks' -f $cases.Count)
+    Write-Output ('Passed {0} offline RustCapX update checks' -f $cases.Count)
 } finally {
     $testSigner.Dispose()
     foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name]) }

@@ -174,7 +174,7 @@ impl GameCap {
             small(ui, lang.text("For other games, look for a gameplay FPS limit in Video or Graphics. Menu and background limits can be separate."));
         });
         let response = ui.collapsing(lang.text("Game frame limit at launch"), |ui| {
-            small(ui, lang.text("Prefer the game's built-in FPS limit. Use one limiter at a time. Simulation policies apply only to RustCap."));
+            small(ui, lang.text("Prefer the game's built-in FPS limit. Use one limiter at a time. Simulation policies apply only to RustCapX."));
             for &(group, recipes) in GROUPS {
                 ui.horizontal_wrapped(|ui| {
                     small(ui,lang.text(group));
@@ -297,7 +297,8 @@ fn game_path(input: &str, lang: Language) -> anyhow::Result<&str> {
         cscript wscript mshta rundll32 regsvr32 msiexec reg schtasks taskkill taskmgr explorer mmc
         runas control msconfig robocopy sc net netsh diskpart shutdown cmdkey certutil curl wget
         node py pyw perl ruby java javaw dotnet msbuild cargo rustup rustc git notepad
-        setup install uninstall launcher steam epicgameslauncher rustcap rustcap-cli rustcap-mcp";
+        setup install uninstall launcher steam epicgameslauncher
+        rustcap rustcap-cli rustcap-mcp rustcapx rustcapx-cli rustcapx-mcp";
     ensure!(
         !TOOLS.split_ascii_whitespace().any(|tool| tool == stem)
             && !["python", "presentmon", "cx-presentmon"]
@@ -433,7 +434,7 @@ mod windows {
                 ui.label(egui::RichText::new(review.exe.display().to_string()).monospace());
                 small(
                     ui,
-                    lang.text("Only run a game you trust. It inherits RustCap’s permissions. The game may ignore the limit."),
+                    lang.text("Only run a game you trust. It inherits RustCapX’s permissions. The game may ignore the limit."),
                 );
                 ui.horizontal_wrapped(|ui| {
                     if ui.add(secondary(lang.text("Cancel"))).clicked() {
@@ -447,7 +448,7 @@ mod windows {
             } else {
                 small(
                     ui,
-                    lang.text("For direct launch, run RustCap as a normal user and paste a trusted game executable that supports standalone play."),
+                    lang.text("For direct launch, run RustCapX as a normal user and paste a trusted game executable that supports standalone play."),
                 );
                 ui.horizontal_wrapped(|ui| {
                     if ui
@@ -663,6 +664,7 @@ mod tests {
             r"F:\rundll32.exe",
             r"F:\PresentMon-2.4.exe",
             r"F:\rustcap.exe",
+            r"F:\rustcapx.exe",
             r"F:\Steam.exe",
             r"F:\Games\r5Apex.exe",
             r"F:\Games\r5apex_dx12.exe",

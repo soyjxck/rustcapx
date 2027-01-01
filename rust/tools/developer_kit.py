@@ -30,7 +30,7 @@ TARGET = ROOT / "target"
 RUST = ROOT / "rust"
 # Everything in a payload is either a checked-in source, a compiled artifact or
 # a notice from the corresponding build. No recursive copy of target/release.
-DLLS = {"rustcap_host": "host-sdk", "rustcap_vulkan_pacer": "vulkan-pacer"}
+DLLS = {"rustcapx_host": "host-sdk", "rustcapx_vulkan_pacer": "vulkan-pacer"}
 NOTICES = ("LICENSE", "Cargo.lock", "RUST-STD-COPYRIGHT.html", "THIRD-PARTY-LICENSES.txt",
            "DEPENDENCIES.tsv")
 MAX_BYTES = 128 * 1024**2
@@ -90,8 +90,8 @@ def windows_library(name, data):
     table = file_offset(names, 4 * count)
     symbols = {text_at(unpack("I", table + i * 4)[0]) for i in range(count)}
     require(len(symbols) == count, "Duplicate exports")
-    if name == "rustcap_host":
-        require(all(s.startswith("rustcap_host_") for s in symbols)
+    if name == "rustcapx_host":
+        require(all(s.startswith("rustcapx_host_") for s in symbols)
                 and any("pacer" in s for s in symbols) and any("hud" in s for s in symbols),
                 "Missing host interface or unexpected exports")
     else:
@@ -115,18 +115,18 @@ def windows_library(name, data):
 
 def source_files():
     files = {"README.md": (RUST / "DEVELOPER_KIT.md").read_bytes()}
-    for name in ("host-sdk/include/rustcap_host.h", "host-sdk/README.md",
+    for name in ("host-sdk/include/rustcapx_host.h", "host-sdk/README.md",
                  "host-sdk/examples/host_loop.c", "host-sdk/tests/abi.c",
-                 "vulkan-pacer/README.md", "vulkan-pacer/rustcap_vulkan_pacer.json"):
+                 "vulkan-pacer/README.md", "vulkan-pacer/rustcapx_vulkan_pacer.json"):
         path = RUST / name
         require(path.resolve(strict=True) == path and path.is_file(), f"Missing or linked kit source {name}")
         files[name] = path.read_bytes()
     manifests = [p for p in files if p.startswith("vulkan-pacer/") and p.endswith(".json")]
     require(len(manifests) == 1 and manifests[0].count("/") == 1, "Expected one layer manifest")
     layer = json.loads(files[manifests[0]])["layer"]
-    require(layer["name"] == "VK_LAYER_RUSTCAP_frame_pacer" and layer["library_arch"] == "64"
-            and layer["library_path"].replace("\\", "/") in ("rustcap_vulkan_pacer.dll",
-                                                             "./rustcap_vulkan_pacer.dll")
+    require(layer["name"] == "VK_LAYER_RUSTCAPX_frame_pacer" and layer["library_arch"] == "64"
+            and layer["library_path"].replace("\\", "/") in ("rustcapx_vulkan_pacer.dll",
+                                                             "./rustcapx_vulkan_pacer.dll")
             and not {"enable_environment", "disable_environment"}.intersection(layer),
             "Expected an explicit layer with a sibling DLL")
     return files
@@ -141,13 +141,13 @@ def cargo(args, env):
 def build_libraries():
     temp = TARGET / "tmp"
     temp.mkdir(parents=True, exist_ok=True)
-    # RUSTC stands for RUSTC_WRAPPER and the like as well. It also drops every RUSTCAP_ variable, which
+    # RUSTC stands for RUSTC_WRAPPER and the like as well. It also drops every RUSTCAPX_ variable, which
     # is fine: no build step reads one.
     env = {k: v for k, v in os.environ.items() if not re.match(
         r"RUSTC|RUSTFLAGS|CARGO_(BUILD|ENCODED|INCREMENTAL|PROFILE|TARGET)", k, re.I)}
     home = Path.home()
     cargo_home = Path(env.get("CARGO_HOME", home / ".cargo"))
-    remap = [(home, "home"), (cargo_home, "cargo"), (ROOT, "rustcap")]
+    remap = [(home, "home"), (cargo_home, "cargo"), (ROOT, "rustcapx")]
     flags = ["-Ctarget-feature=+crt-static", "-Clink-arg=/Brepro"]
     flags.extend(f"--remap-path-prefix={path}={label}" for path, label in remap)
     env.update(CARGO_BUILD_JOBS="1", RAYON_NUM_THREADS="1", CARGO_INCREMENTAL="0",
@@ -158,7 +158,7 @@ def build_libraries():
     compiled = set()
     files = {}
     output = cargo(["build", "--release", "--jobs=1", "--target", TRIPLE, "--lib",
-                    "-p", "rustcap-host", "-p", "rustcap-vulkan-pacer",
+                    "-p", "rustcapx-host", "-p", "rustcapx-vulkan-pacer",
                     "--message-format=json-render-diagnostics"], env)
     for line in output.splitlines():
         item = json.loads(line)
@@ -176,7 +176,7 @@ def build_libraries():
                 "Unexpected DLL output location")
         dll = matches[0]
         files[f"{DLLS[name]}/{dll.name}"] = dll.read_bytes()
-        if name == "rustcap_host":
+        if name == "rustcapx_host":
             lib = dll.with_suffix(".dll.lib")
             require(lib.is_file() and not lib.is_symlink(), "Missing MSVC import library")
             files[f"host-sdk/{lib.name}"] = lib.read_bytes()
@@ -214,9 +214,9 @@ def dependencies(files, compiled):
 
 
 def expected_exports(name, header):
-    if name == "rustcap_vulkan_pacer":
+    if name == "rustcapx_vulkan_pacer":
         return ["vkNegotiateLoaderLayerInterfaceVersion"]
-    functions = re.findall(r"RUSTCAP_HOST_CALL\s+(rustcap_host_[A-Za-z0-9_]+)\s*\(",
+    functions = re.findall(r"RUSTCAPX_HOST_CALL\s+(rustcapx_host_[A-Za-z0-9_]+)\s*\(",
                            header.decode())
     require(len(functions) >= 12 and len(set(functions)) == len(functions),
             "Missing or duplicate C declarations")
@@ -247,14 +247,14 @@ def inspect(files):
     for name, content in expected.items():
         require(files[name] == content, f"{name} changed")
     required = set(expected) | set(NOTICES) | {"SDK-DEPENDENCIES.tsv", "BUILD.json",
-                "host-sdk/rustcap_host.dll.lib", "SHA256SUMS.txt"}
+                "host-sdk/rustcapx_host.dll.lib", "SHA256SUMS.txt"}
     required.update(f"{folder}/{name}.dll" for name, folder in DLLS.items())
     require(required <= set(files) and all(re.fullmatch(
         r"notices/[\w.+-]+/(?:LICENSE|COPYING|NOTICE)[\w.-]*", name, re.I)
         for name in set(files) - required), "Missing or unexpected kit files")
     require(files["Cargo.lock"] == (ROOT / "Cargo.lock").read_bytes()
             and files["LICENSE"] == (ROOT / "LICENSE").read_bytes(), "Different project metadata")
-    require(files["host-sdk/rustcap_host.dll.lib"].startswith(b"!<arch>\n"),
+    require(files["host-sdk/rustcapx_host.dll.lib"].startswith(b"!<arch>\n"),
             "Invalid import library")
     check_notices(files)
     info = json.loads(files["BUILD.json"])
@@ -268,7 +268,7 @@ def inspect(files):
         symbols = windows_library(name, data)
         check_resources(name + ".dll", data, struct.unpack_from("<I", data, 0x3c)[0])
         require(symbols == info["exports"][name]
-                == expected_exports(name, files["host-sdk/include/rustcap_host.h"]),
+                == expected_exports(name, files["host-sdk/include/rustcapx_host.h"]),
                 f"Export table mismatch for {name}")
     require(files["SHA256SUMS.txt"] == checksums(files), "Invalid checksum manifest")
 
@@ -316,7 +316,7 @@ def check_local_host(files):
             "Start a Visual Studio x64 developer shell to check the host")
     # A fresh worker folder has only the host library. It cannot load the Vulkan layer.
     work = Path(tempfile.mkdtemp(prefix="host-check-", dir=TARGET))
-    for name in ("rustcap_host.dll", "rustcap_host.dll.lib", "include/rustcap_host.h",
+    for name in ("rustcapx_host.dll", "rustcapx_host.dll.lib", "include/rustcapx_host.h",
                  "tests/abi.c", "examples/host_loop.c"):
         with (work / Path(name).name).open("xb") as out:
             out.write(files["host-sdk/" + name])
@@ -327,7 +327,7 @@ def check_local_host(files):
         flags = ["/std:c17"] if language == "C" else ["/std:c++17", "/EHsc"]
         subprocess.run([compiler, "/nologo", "/utf-8", "/W4", "/WX", "/MT", "/O1",
                         *flags, "/T" + language, source, f"/Fo{name}.obj", f"/Fe{name}.exe",
-                        "/link", "/INCREMENTAL:NO", "rustcap_host.dll.lib"],
+                        "/link", "/INCREMENTAL:NO", "rustcapx_host.dll.lib"],
                        cwd=work, env=env, timeout=90, check=True)
         args = ["60", "13", "example.bmp"] if name == "host_loop" else []
         run = subprocess.run([work / (name + ".exe"), *args], cwd=work, env=env, capture_output=True,
@@ -350,12 +350,12 @@ def check_debug_host():
     """Compile the local crate and its C consumers without building a release kit."""
     require(sys.platform == "win32", "Use the Windows x64 MSVC toolchain")
     env = dict(os.environ, CARGO_BUILD_JOBS="1", RAYON_NUM_THREADS="1")
-    output = cargo(["build", "--jobs=1", "--lib", "-p", "rustcap-host",
+    output = cargo(["build", "--jobs=1", "--lib", "-p", "rustcapx-host",
                     "--message-format=json-render-diagnostics"], env)
     dlls = [Path(name) for line in output.splitlines() for item in [json.loads(line)]
             if item.get("reason") == "compiler-artifact"
-            and item["target"]["name"] == "rustcap_host" and "cdylib" in item["target"]["kind"]
-            for name in item["filenames"] if Path(name).name == "rustcap_host.dll"]
+            and item["target"]["name"] == "rustcapx_host" and "cdylib" in item["target"]["kind"]
+            for name in item["filenames"] if Path(name).name == "rustcapx_host.dll"]
     root = Path(env.get("CARGO_TARGET_DIR", TARGET)).resolve()
     require(len(dlls) == 1 and dlls[0].resolve().parent == root / "debug", "Expected a local debug DLL")
     files = source_files()
@@ -393,7 +393,7 @@ def build(app_path, check_host=False):
         files["SHA256SUMS.txt"] = checksums(files)
         inspect(files)
     stage = Path(tempfile.mkdtemp(prefix="developer-kit-", dir=TARGET))
-    stem = f"rustcap-{version}-sdk-x64-unsigned-preview"
+    stem = f"rustcapx-{version}-sdk-x64-unsigned-preview"
     path = stage / (stem + ".zip")
     with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as dest:
         for name, data in sorted(files.items()):

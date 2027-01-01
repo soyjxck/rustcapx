@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_bundle as bundle
 
 TARGET = bundle.ROOT / "target"
-NAME = "rustcap-1.2.3-source"
+NAME = "rustcapx-1.2.3-source"
 LOCK = f"""version = 4
 
 [[package]]
@@ -30,14 +30,14 @@ source = "{bundle.CRATES_IO}"
 checksum = "{'0' * 64}"
 
 [[package]]
-name = "rustcap"
+name = "rustcapx"
 version = "1.2.3"
 dependencies = ["anyhow"]
 
 [[package]]
-name = "rustcap-host"
+name = "rustcapx-host"
 version = "0.1.0"
-dependencies = ["rustcap"]
+dependencies = ["rustcapx"]
 """.encode()
 
 
@@ -48,11 +48,11 @@ def workspace():
     files.update({
         "Cargo.toml": b'[workspace]\nmembers = ["rust", "rust/host-sdk"]\n',
         "Cargo.lock": LOCK,
-        "rust/Cargo.toml": b'[package]\nname = "rustcap"\nversion = "1.2.3"\n',
-        "rust/host-sdk/Cargo.toml": b'[package]\nname = "rustcap-host"\nversion = "0.1.0"\n',
+        "rust/Cargo.toml": b'[package]\nname = "rustcapx"\nversion = "1.2.3"\n',
+        "rust/host-sdk/Cargo.toml": b'[package]\nname = "rustcapx-host"\nversion = "0.1.0"\n',
         "rust/host-sdk/README.md": b"# Host SDK\n",
         "rust/host-sdk/src/lib.rs": b"//! With the line ends of Windows.\r\n",
-        "rust/host-sdk/include/rustcap_host.h": b"#pragma once\n",
+        "rust/host-sdk/include/rustcapx_host.h": b"#pragma once\n",
         "rust/host-sdk/examples/host.c": b"int main(void) { return 0; }\n",
     })
     return files
@@ -93,8 +93,8 @@ class Rules(unittest.TestCase):
         for name in ("README.md", "Cargo.toml", "rust-toolchain.toml", bundle.MANIFEST, "rust/src/cli/pace.rs",
                      "rust/DEVELOPER_KIT.md", "rust/notices/gl-rs-LICENSE.txt",
                      "rust/host-sdk/Cargo.toml", "rust/host-sdk/Cargo.lock",
-                     "rust/host-sdk/include/rustcap_host.h", "rust/host-sdk/examples/host.c",
-                     "rust/vulkan-pacer/rustcap_vulkan_pacer.json",
+                     "rust/host-sdk/include/rustcapx_host.h", "rust/host-sdk/examples/host.c",
+                     "rust/vulkan-pacer/rustcapx_vulkan_pacer.json",
                      "rust/tools/test_source_bundle.py",
                      "fixtures/synthetic/layouts/strip.json",
                      "fixtures/synthetic/recordings/SyntheticShort.csv"):
@@ -105,7 +105,7 @@ class Rules(unittest.TestCase):
                      "review/REVIEW.md", "external/CapFrameX.OSD-prebuilt/README.md",
                      "rust", "rust/", "rust/capture.json", "rust/host-sdk/capture.json",
                      "rust/tests/run.csv", "rust/notes.txt", "rust/src/shot.png", "rust/fonts/Other.ttf",
-                     "rust/rustcap-cli.exe", "rust/host-sdk/host.dll", "rust/host-sdk/host.obj",
+                     "rust/rustcapx-cli.exe", "rust/host-sdk/host.dll", "rust/host-sdk/host.obj",
                      "rust/.env", "rust/.cargo/config.toml", "rust/src/.lib.rs",
                      "rust/src/lib.rs.orig", "rust/src/lib.rs\n", "rust/src/\u00e4.rs",
                      "rust/src/a b.rs", "rust/src/../../lib.rs", "../rust/src/lib.rs",
@@ -140,7 +140,7 @@ class Rules(unittest.TestCase):
         files = workspace()
         files["Cargo.toml"] += b'[workspace.package]\nversion = "0.1.0"\n'
         files["rust/host-sdk/Cargo.toml"] = (
-            b'[package]\nname = "rustcap-host"\nversion.workspace = true\n')
+            b'[package]\nname = "rustcapx-host"\nversion.workspace = true\n')
         bundle.check_packages(files)
 
     def test_the_version_cannot_lead_out_of_the_folder(self):
@@ -149,7 +149,7 @@ class Rules(unittest.TestCase):
             files = {"rust/Cargo.toml": f'[package]\nname = "x"\nversion = "{version}"\n'.encode()}
             with self.subTest(version):
                 if valid:
-                    self.assertEqual(bundle.bundle_name(files), f"rustcap-{version}-source")
+                    self.assertEqual(bundle.bundle_name(files), f"rustcapx-{version}-source")
                 else:
                     self.assertRaises(ValueError, bundle.bundle_name, files)
 
@@ -246,9 +246,9 @@ class Archive(unittest.TestCase):
         self.refuse(bundle.pack(NAME, changed), bundle.MANIFEST)
         added = {**self.files, "rust/src/added.rs": b"// added\n"}
         self.refuse(bundle.pack(NAME, added), bundle.MANIFEST)
-        for name in ("LICENSE", "rust/src/rustcap_cli.rs", "rust/src/rustcap_mcp.rs",
-                     "rust/host-sdk/include/rustcap_host.h",
-                     "rust/vulkan-pacer/rustcap_vulkan_pacer.json",
+        for name in ("LICENSE", "rust/src/rustcapx_cli.rs", "rust/src/rustcapx_mcp.rs",
+                     "rust/host-sdk/include/rustcapx_host.h",
+                     "rust/vulkan-pacer/rustcapx_vulkan_pacer.json",
                      "fixtures/synthetic/recordings/SyntheticShort.csv"):
             files = complete({key: data for key, data in self.files.items() if key != name})
             self.refuse(bundle.pack(NAME, files), f"missing:\n  {name}")
@@ -256,7 +256,7 @@ class Archive(unittest.TestCase):
         self.refuse(bundle.pack(NAME, self.files), "missing")
 
     def test_the_folder_carries_the_version(self):
-        name = "rustcap-9.9.9-source"
+        name = "rustcapx-9.9.9-source"
         with self.assertRaises(ValueError):
             bundle.unpack(name, self.data)
         with self.assertRaisesRegex(ValueError, "another version"):
@@ -418,7 +418,7 @@ class Checkout(unittest.TestCase):
         package = bundle.create(self.root)
         copy = package.with_suffix("")
         self.assertEqual(bundle.verify(package), complete(workspace()))
-        write(copy, {"target/debug/rustcap-cli.exe": b"MZ\0"})
+        write(copy, {"target/debug/rustcapx-cli.exe": b"MZ\0"})
         self.assertEqual(bundle.verify(copy), complete(workspace()))
         write(copy, {"rust/src/lib.rs": b"// changed by a test\n"})
         with self.assertRaisesRegex(ValueError, bundle.MANIFEST):
@@ -437,7 +437,7 @@ class Checkout(unittest.TestCase):
             return output.getvalue().splitlines()
 
         summary, package, copy = run()
-        self.assertIn("rustcap 1.2.3, rustcap-host 0.1.0", summary)
+        self.assertIn("rustcapx 1.2.3, rustcapx-host 0.1.0", summary)
         digest, path = package.split("  ")
         self.assertEqual(digest, hashlib.sha256(Path(path).read_bytes()).hexdigest())
         self.assertEqual(copy, "Extracted copy: " + path.removesuffix(".zip"))

@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let message = match std::panic::catch_unwind(|| rustcap::desktop::launch(paths)) {
+    let message = match std::panic::catch_unwind(|| rustcapx::desktop::launch(paths)) {
         Ok(Ok(())) => return ExitCode::SUCCESS,
         Ok(Err(error)) => error.to_string(),
         Err(panic) => graphics_failure(panic.as_ref()).to_owned(),
@@ -38,7 +38,7 @@ fn graphics_failure(panic: &(dyn std::any::Any + Send)) -> &'static str {
 fn failure_text(detail: &str) -> String {
     let detail: String = detail.chars().filter(|c| *c != '\0').take(800).collect();
     format!(
-        "RustCap could not continue.\n\n{detail}\n\nThe desktop requires OpenGL. To disable the floating overlay for this session, use rustcap.exe --opaque or rustcap.exe --portable --opaque for a portable profile. The command line (rustcap-cli.exe) can analyze recordings without a graphics context.\n\nCheck the recordings folder for saved files. A session interrupted by a failure may be incomplete."
+        "RustCapX could not continue.\n\n{detail}\n\nThe desktop requires OpenGL. To disable the floating overlay for this session, use rustcapx.exe --opaque or rustcapx.exe --portable --opaque for a portable profile. The command line (rustcapx-cli.exe) can analyze recordings without a graphics context.\n\nCheck the recordings folder for saved files. A session interrupted by a failure may be incomplete."
     )
 }
 
@@ -51,7 +51,7 @@ fn show_failure(message: &str) {
         MessageBoxW(
             std::ptr::null_mut(),
             body.as_ptr(),
-            windows_sys::core::w!("RustCap"),
+            windows_sys::core::w!("RustCapX"),
             MB_ICONERROR | MB_OK,
         );
     }
@@ -68,7 +68,7 @@ fn failure_includes_a_graphics_fallback_without_opening_a_window() {
     assert!(!message.contains('\0'));
     assert!(message.contains("OpenGL") && message.contains("--opaque"));
     assert!(message.contains("--portable --opaque"));
-    assert!(message.contains("rustcap-cli.exe") && message.len() < 1500);
+    assert!(message.contains("rustcapx-cli.exe") && message.len() < 1500);
 }
 
 #[test]

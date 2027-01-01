@@ -61,11 +61,11 @@ impl Launch {
 fn options(opaque: bool) -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_app_id("RustCap")
+            .with_app_id("RustCapX")
             // The native Windows HUD owns its bitmap. Asking for transparent OpenGL
             // on the root would reject drivers that can show the desktop just fine.
             .with_transparent(!cfg!(windows) && !opaque)
-            .with_title("RustCap")
+            .with_title("RustCapX")
             .with_inner_size([1300., 852.])
             .with_min_inner_size([940., 640.])
             .with_icon(app_icon()),
@@ -76,7 +76,7 @@ fn options(opaque: bool) -> eframe::NativeOptions {
 pub fn launch(mut paths: Vec<PathBuf>) -> eframe::Result {
     let launch = Launch::parse(&mut paths);
     eframe::run_native(
-        "RustCap",
+        "RustCapX",
         options(launch.opaque),
         Box::new(move |_creation| {
             let mut desktop = Desktop::with_paths(paths, launch.mode);
@@ -265,7 +265,7 @@ mod tests {
         use crate::desktop::Page;
         let folder = tempfile::tempdir().unwrap();
         let write = |name: &str, count| {
-            let path = folder.path().join(format!("{name}.rustcap.json"));
+            let path = folder.path().join(format!("{name}.rustcapx.json"));
             let run = Run {
                 frames: vec![Frame {
                     present_ms: Some(10.),

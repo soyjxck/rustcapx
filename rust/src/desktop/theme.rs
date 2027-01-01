@@ -644,7 +644,7 @@ pub(super) fn brand(ui: &mut Ui) {
     p.text(
         r.center() + vec2(0., 14.),
         Align2::CENTER_CENTER,
-        "RustCap",
+        "RustCapX",
         bold(p, 12.),
         colors(ui).text,
     );
@@ -818,7 +818,7 @@ mod tests {
             badge(ui, "Synthetic", pal.gold);
         });
         for label in [
-            "RustCap",
+            "RustCapX",
             "Frame times",
             "Capture",
             "New capture",

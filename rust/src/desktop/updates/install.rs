@@ -14,7 +14,7 @@ use tempfile::TempDir;
 
 const INFO: &str = "BUILD-INFO.txt";
 const SUMS: &str = "SHA256SUMS.txt";
-const DESKTOP: &str = "rustcap.exe";
+const DESKTOP: &str = "rustcapx.exe";
 const MAX_SIZE: u64 = 256 * 1024 * 1024;
 
 // Same ordinal order as verify_package.py, with the manifest inserted just
@@ -31,8 +31,8 @@ const FILES: [&str; 15] = [
     "SOURCE_BUNDLE.md",
     "THIRD-PARTY-LICENSES.txt",
     "WINDOWS_VALIDATION.md",
-    "rustcap-cli.exe",
-    "rustcap-mcp.exe",
+    "rustcapx-cli.exe",
+    "rustcapx-mcp.exe",
     SUMS,
     DESKTOP,
 ];
@@ -65,7 +65,7 @@ fn location(current: &Path) -> Result<&Path> {
             && !current
                 .components()
                 .any(|c| c == std::path::Component::ParentDir),
-        "Updates need the installed rustcap.exe from a complete portable package."
+        "Updates need the installed rustcapx.exe from a complete portable package."
     );
     local::drive(current)?;
     current.parent().context("Missing portable folder.")
@@ -103,9 +103,9 @@ fn text(path: &Path) -> Result<String> {
 // types require the separate project signature on the release ZIP.
 fn metadata(info: &str, version: &str) -> Result<Option<String>> {
     let mut lines = info.lines();
-    let header = lines.next().context("Missing RustCap version.")?;
+    let header = lines.next().context("Missing RustCapX version.")?;
     ensure!(
-        !lines.any(|line| line.starts_with("RustCap ")),
+        !lines.any(|line| line.starts_with("RustCapX ")),
         "Duplicate portable package header."
     );
     let field = |name: &str| {
@@ -127,16 +127,16 @@ fn metadata(info: &str, version: &str) -> Result<Option<String>> {
         "Expected a Windows x64 portable package."
     );
     match field("Authenticode publisher") {
-        Some("none") if header == format!("RustCap {version}, unsigned preview") => Ok(None),
+        Some("none") if header == format!("RustCapX {version}, unsigned preview") => Ok(None),
         Some(id)
-            if header == format!("RustCap {version}, signed preview")
+            if header == format!("RustCapX {version}, signed preview")
                 && id.len() == 40
                 && id.bytes().all(|c| c.is_ascii_hexdigit()) =>
         {
             Ok(Some(id.to_ascii_uppercase()))
         }
         _ => bail!(
-            "Expected RustCap {version} with matching portable package and publisher details."
+            "Expected RustCapX {version} with matching portable package and publisher details."
         ),
     }
 }
@@ -221,7 +221,7 @@ impl Prepared {
         ensure!(
             triplet(version).context("Invalid update version.")?
                 > triplet(installed).context("Invalid installed version.")?,
-            "Updates require a newer RustCap version."
+            "Updates require a newer RustCapX version."
         );
         let (old, old_publisher) = inspect(&root, installed, true)?;
         let next = work.path().join("next");
@@ -255,7 +255,7 @@ impl Prepared {
         let _staged = confirm(&next, &self.new)?;
         only_package_files(&next)?;
         let backup = tempfile::Builder::new()
-            .prefix("RustCap-backup-")
+            .prefix("RustCapX-backup-")
             .tempdir_in(&self.root)
             .context("Cannot create a backup in the portable folder.")?
             .keep();
@@ -278,7 +278,7 @@ impl Prepared {
             }
             if failures.is_empty() {
                 bail!(
-                    "{error:#}. Original files restored. Close other RustCap programs and try again."
+                    "{error:#}. Original files restored. Close other RustCapX programs and try again."
                 );
             }
             bail!(
@@ -484,7 +484,7 @@ mod tests {
                     "unsigned"
                 };
                 format!(
-                    "RustCap {version}, {kind} preview\nTarget: {target}\nAuthenticode publisher: {}\n",
+                    "RustCapX {version}, {kind} preview\nTarget: {target}\nAuthenticode publisher: {}\n",
                     publisher.unwrap_or("none")
                 )
             } else {
@@ -520,7 +520,7 @@ mod tests {
             .find(|d| {
                 d.file_name()
                     .to_string_lossy()
-                    .starts_with("RustCap-backup-")
+                    .starts_with("RustCapX-backup-")
             })
             .unwrap()
             .path()
@@ -529,7 +529,7 @@ mod tests {
     #[test]
     fn updates_just_the_package_and_keeps_a_recoverable_old_copy() {
         let (root, work, current) = example();
-        let data = root.path().join("RustCap-Data");
+        let data = root.path().join("RustCapX-Data");
         fs::create_dir(&data).unwrap();
         let prefs = data.join("preferences.json");
         let extra = root.path().join("user.txt");
@@ -590,7 +590,7 @@ mod tests {
     #[test]
     fn requires_the_expected_portable_metadata_and_exact_manifest() {
         let (root, work, current) = example();
-        assert!(eligible(&root.path().join("rustcap-cli.exe")).is_err());
+        assert!(eligible(&root.path().join("rustcapx-cli.exe")).is_err());
         assert!(Prepared::new(work, &current, "1.2.3").is_err());
         let info = root.path().join(INFO);
         let text = fs::read_to_string(&info).unwrap();
@@ -606,7 +606,7 @@ mod tests {
             signed.replace(PUBLISHER, &"Z".repeat(40)),
             text.replace(MSVC, "other"),
             format!("{text}Target: {UCRT}\n"),
-            format!("{text}RustCap {NEW}, signed preview\n"),
+            format!("{text}RustCapX {NEW}, signed preview\n"),
             format!("{text}Authenticode publisher: none\n"),
             format!("{text}authenticode publisher:{PUBLISHER}\n"),
         ] {

@@ -1,15 +1,21 @@
-# RustCap changelog
+# RustCapX changelog
+
+## 0.5.0 — Source preview
+
+- RustCap is now **RustCapX**. Use the [one-time upgrade guide](rust/README.md#upgrading-to-rustcapx) to bring your recordings and preferences with you.
+- Update shortcuts and scripts to use `rustcapx.exe` and `rustcapx-cli.exe`. The [MCP server](rust/README.md#local-mcp-server) is now `rustcapx-mcp.exe`, with tool names beginning with `rustcapx_`.
+- [Rebuild integrations](rust/DEVELOPER_KIT.md#upgrading-an-integration) against the renamed SDK and Vulkan layer.
 
 ## 0.4.1 — Source preview
 
-- Verify a Windows beta against its reviewed source archive and RustCap project signature. See [the beta checks](rust/PACKAGING.md#check-a-project-signed-beta).
+- Verify a Windows beta against its reviewed source archive and the project signature. See [the beta checks](rust/PACKAGING.md#check-a-project-signed-beta).
 - Include the font positioning algorithm attribution and check more LLVM-MinGW runtime inputs.
 - Keep private compatibility fixtures out of the public history checks and clarify automatic benchmark repetitions.
 
 ## 0.4.0 — Source preview
 
 - Enable **Game shortcut** once to open a temporary HUD with **Alt+O** in a focused game. Enable **Global hotkeys** for the session to record with **F11**. New profiles use 20-second recordings.
-- Optionally retry a silent native monitor with a trusted PresentMon console. Approval expires when RustCap closes.
+- Optionally retry a silent native monitor with a trusted PresentMon console. Approval expires when the app closes.
 - Save PNG screenshots or MP4 videos of a selected window independently of frame timing.
 - Read optional RustBurner telemetry in the desktop, CLI and host SDK.
 - Refresh navigation, library rows and metric cards in both themes. Expand German, French and Spanish coverage for analysis, game launch and the companion view.
@@ -24,30 +30,30 @@
 
 ## 0.2.0 — Source preview
 
-RustCap runs on Windows x64 independently of CapFrameX and RTSS. [Build from source](rust/README.md#build-from-source) and try the three synthetic *Harbor flythrough* runs without a game. This preview has no public Windows download. The [portable ZIP](rust/PACKAGING.md#build-the-zip) is an optional local build.
+The desktop runs on Windows x64 independently of CapFrameX and RTSS. [Build from source](rust/README.md#build-from-source) and try the three synthetic *Harbor flythrough* runs without a game. This preview has no public Windows download. The [portable ZIP](rust/PACKAGING.md#build-the-zip) is an optional local build.
 
 ### Capture and monitor
 
-- Record Direct3D 9 and DXGI Present calls for one process. RustCap separates runtimes and swap chains so simultaneous streams can be inspected individually.
+- Record Direct3D 9 and DXGI Present calls for one process. The recorder separates runtimes and swap chains so simultaneous streams can be inspected individually.
 - Choose a rendering window, enable optional global shortcuts or let **Auto-monitor** start a preview when the game receives focus. **Start recording** discards the preview and starts a fresh trace.
 - Customize a click-through HUD for windowed and borderless games. **Large view** puts live readings or a replay on a second display. To keep the HUD visible during a saved run, enable **Settings → Show overlay during recordings**.
 
 ### Analyze and compare
 
-- Open CapFrameX JSON and supported CSVs, replay a selection, pin runs for comparison and export a RustCap archive. Summary exports omit identifying labels by default.
+- Open CapFrameX JSON and supported CSVs, replay a selection, pin runs for comparison and export a full-fidelity archive. Summary exports omit identifying labels by default.
 - Compare Present, Display and Application timing where the recording supports them. **Frame delivery** shows measurement coverage, drop flags and instrumented latency. The HUD uses Present timing for current FPS and can use measured Display intervals for lows and stutter.
 - Analyze saved runs with the CLI, compare [matched HUD-off and HUD-on recordings](rust/WINDOWS_VALIDATION.md#compare-hud-off-and-on) or give an MCP client access to selected recordings through a read-only local server.
 
 ### Frame pacing
 
 - Request a limit at launch in [compatible Source, Godot or DXVK games](rust/README.md#limit-a-compatible-game). Check a recording against a target rate or simulate how different pacing policies recover from a stall.
-- Developers can integrate the [host SDK](rust/host-sdk/README.md) or explicitly enable the [Vulkan pacing layer](rust/vulkan-pacer/README.md). Setting a reference FPS in RustCap leaves a running game unchanged.
+- Developers can integrate the [host SDK](rust/host-sdk/README.md) or explicitly enable the [Vulkan pacing layer](rust/vulkan-pacer/README.md). Setting a reference FPS in Analysis leaves a running game unchanged.
 
 ### Windows updates
 
 - **Settings → Updates** can check GitHub on demand or automatically. The default is manual.
-- Complete portable builds can install a verified update immediately and restart, or download it automatically and install it on exit. RustCap backs up the previous package and attempts to restore it if a file is locked.
-- Each update requires a separate `.zip.sig` signature from the RustCap project. Windows Authenticode signing is optional. Installations that already use Authenticode also require the same publisher certificate. See [updates and recovery](rust/README.md#updates-and-recovery) for upgrading an earlier preview.
+- Complete portable builds can install a verified update immediately and restart, or download it automatically and install it on exit. The updater backs up the previous package and attempts to restore it if a file is locked.
+- Each update requires a separate `.zip.sig` signature from the project. Windows Authenticode signing is optional. Installations that already use Authenticode also require the same publisher certificate. See [updates and recovery](rust/README.md#updates-and-recovery) for upgrading an earlier preview.
 
 ### Building and verification
 

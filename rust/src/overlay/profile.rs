@@ -7,7 +7,8 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
-const FORMAT: &str = "rustcap-layout";
+const FORMAT: &str = "rustcapx-layout";
+const PREVIOUS_FORMAT: &str = "rustcap-layout";
 const PREVIEW_FORMAT: &str = "capframex-rust-layout";
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ROWS: usize = 1024;
@@ -98,7 +99,10 @@ pub fn decode(reader: impl Read) -> Result<Design> {
     let file: Document =
         serde_json::from_slice(bytes).map_err(|e| invalid("editable overlay design", e))?;
     ensure!(
-        matches!(file.format.as_str(), FORMAT | PREVIEW_FORMAT) && file.version == 1,
+        matches!(
+            file.format.as_str(),
+            FORMAT | PREVIOUS_FORMAT | PREVIEW_FORMAT
+        ) && file.version == 1,
         "Unsupported overlay design format or version"
     );
     let layout = portable(&file.layout);
@@ -236,21 +240,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_layouts_name_rustcap_and_previous_preview_layouts_still_open() {
+    fn new_layouts_name_rustcapx_and_previous_preview_layouts_still_open() {
         let layout = Layout {
             scale: 1.5,
             ..Default::default()
         };
         let bytes = encode(&layout).unwrap();
         let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(json["format"], "rustcap-layout");
-        json["format"] = "capframex-rust-layout".into();
-        let Design::Editable(loaded) = decode(json.to_string().as_bytes()).unwrap() else {
-            panic!("the previous layout lost its editor");
-        };
-        assert_eq!(loaded.layout, layout);
-        json["version"] = 2.into();
-        assert!(decode(json.to_string().as_bytes()).is_err());
+        assert_eq!(json["format"], "rustcapx-layout");
+        for format in ["rustcap-layout", "capframex-rust-layout"] {
+            json["format"] = format.into();
+            json["version"] = 1.into();
+            let Design::Editable(loaded) = decode(json.to_string().as_bytes()).unwrap() else {
+                panic!("the previous layout lost its editor");
+            };
+            assert_eq!(loaded.layout, layout);
+            assert_eq!(encode(&loaded.layout).unwrap(), bytes);
+            json["version"] = 2.into();
+            assert!(decode(json.to_string().as_bytes()).is_err());
+        }
     }
 
     #[test]

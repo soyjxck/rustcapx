@@ -10,11 +10,11 @@ use std::path::PathBuf;
 
 pub(super) const EXAMPLES: &str = "\
 Examples:
-  rustcap-cli share send run.json --run 1 --folder D:\\Shared
-  rustcap-cli share send run.json --run 1 --folder D:\\Shared --note \"Stock settings\" --apply
-  rustcap-cli share list --folder D:\\Shared --json
-  rustcap-cli share inspect ID --folder D:\\Shared
-  rustcap-cli share receive ID --folder D:\\Shared --output local.rustcap.json --apply";
+  rustcapx-cli share send run.json --run 1 --folder D:\\Shared
+  rustcapx-cli share send run.json --run 1 --folder D:\\Shared --note \"Stock settings\" --apply
+  rustcapx-cli share list --folder D:\\Shared --json
+  rustcapx-cli share inspect ID --folder D:\\Shared
+  rustcapx-cli share receive ID --folder D:\\Shared --output local.rustcapx.json --apply";
 
 #[derive(Debug, Args)]
 pub(super) struct ShareArgs {
@@ -40,7 +40,7 @@ pub(super) enum Action {
         /// Public label for a reduced summary. Use up to 80 characters and avoid private details.
         #[arg(long, conflicts_with = "full")]
         note: Option<String>,
-        /// Write the file. Without this option rustcap-cli only shows a preview.
+        /// Write the file. Without this option rustcapx-cli only shows a preview.
         #[arg(long)]
         apply: bool,
         /// On apply, require the same content ID as a previously reviewed preview.
@@ -50,7 +50,7 @@ pub(super) enum Action {
         #[arg(long)]
         json: bool,
     },
-    /// List RustCap entries only. Does not open runs or watch the folder.
+    /// List RustCapX entries only. Does not open runs or watch the folder.
     List {
         /// Existing local exchange folder
         #[arg(long)]
@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn writes_and_full_content_are_separate_choices() {
         let args =
-            Cli::try_parse_from(["rustcap-cli", "share", "send", "s.json", "--folder", "dir"])
+            Cli::try_parse_from(["rustcapx-cli", "share", "send", "s.json", "--folder", "dir"])
                 .unwrap();
         assert!(matches!(
             args.command,
@@ -277,7 +277,7 @@ mod tests {
             "send run.json --folder root --full --note stock",
         ] {
             assert!(
-                Cli::try_parse_from(format!("rustcap-cli share {args}").split_whitespace())
+                Cli::try_parse_from(format!("rustcapx-cli share {args}").split_whitespace())
                     .is_err(),
                 "{args}"
             );

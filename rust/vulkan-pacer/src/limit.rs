@@ -1,8 +1,8 @@
 //! The rate that the application asks for, and a limiter for each of its queues.
 
 use ash::vk;
-use rustcap::pace_lab::parse_rate;
-use rustcap::pacer::{Pacer, Policy};
+use rustcapx::pace_lab::parse_rate;
+use rustcapx::pacer::{Pacer, Policy};
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
@@ -11,8 +11,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The variable that turns the limit on, for example with `60` or `60000/1001`.
-const FPS_VARIABLE: &str = "RUSTCAP_VULKAN_FPS";
-const POLICY_VARIABLE: &str = "RUSTCAP_VULKAN_POLICY";
+const FPS_VARIABLE: &str = "RUSTCAPX_VULKAN_FPS";
+const POLICY_VARIABLE: &str = "RUSTCAPX_VULKAN_POLICY";
 
 /// Holds the calling thread back until its next present is due.
 pub(crate) trait Limiter: Send {
@@ -56,7 +56,7 @@ pub(crate) fn limiters_for(value: &OsStr, option: Option<&OsStr>) -> Option<Limi
             // write to, the application still runs on.
             _ = writeln!(
                 io::stderr(),
-                "RustCap frame pacer: {FPS_VARIABLE} is ignored. {reason}"
+                "RustCapX frame pacer: {FPS_VARIABLE} is ignored. {reason}"
             );
             None
         }

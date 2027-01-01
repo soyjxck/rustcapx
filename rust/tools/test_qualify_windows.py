@@ -1,10 +1,10 @@
 """Offline tests of qualify_windows.py with made-up recordings. None of them describes a game.
 
-The scenarios run against a stand-in that answers like rustcap-cli and, if rustcap-cli is built, against the real
+The scenarios run against a stand-in that answers like rustcapx-cli and, if rustcapx-cli is built, against the real
 program too. Nothing is recorded, and no hardware, driver or other program is used.
 
   python -B rust/tools/test_qualify_windows.py              the stand-in and the debug build
-  python -B rust/tools/test_qualify_windows.py --cli FILE   the stand-in and this rustcap-cli
+  python -B rust/tools/test_qualify_windows.py --cli FILE   the stand-in and this rustcapx-cli
   python -B rust/tools/test_qualify_windows.py --example    write a synthetic pair to try the tool
 """
 import argparse
@@ -60,7 +60,7 @@ def intervals(starts, first=None):
 
 
 def recording(frames, details):
-    """The archive format of rustcap-cli."""
+    """The archive format of rustcapx-cli."""
     return {
         "title": "private-title", "comment": "private-comment", "cpu": "private-cpu", "gpu": "",
         "created": "2026-12-30T04:00:00Z",
@@ -77,7 +77,7 @@ def rows(data):
 
 
 def native(starts):
-    """What 'rustcap-cli capture --native' keeps: when Present was called, how long that took, and nothing
+    """What 'rustcapx-cli capture --native' keeps: when Present was called, how long that took, and nothing
     about the screen."""
     begin = starts[0] - 5
     frames = [{"time_s": round((start - begin) / 1000, 7), "present_ms": ms, "qpc_ms": start,
@@ -85,7 +85,7 @@ def native(starts):
               for start, ms in zip(starts, intervals(starts))]
     seconds = frames[-1]["time_s"]
     return recording(frames, {
-        "source": "RustCap (DXGI events)", "pid": PID, "duration_s": seconds,
+        "source": "RustCapX (DXGI events)", "pid": PID, "duration_s": seconds,
         "covered_s": seconds, "end": "complete", "qpc_start": int(begin * 10_000),
         "qpc_frequency": 10_000_000, "events_lost": 0, "buffers_lost": 0, "loss_notices": 0,
         "results": "recorded", "results_unreadable": 0, "returns_without_start": 0,
@@ -99,7 +99,7 @@ def as_d3d9(data, mixed=False):
     run = data["runs"][0]
     if details["source"] != "PresentMon":
         source = "DXGI and D3D9" if mixed else "D3D9"
-        details.update(source=f"RustCap ({source} events)",
+        details.update(source=f"RustCapX ({source} events)",
                        return_tracking={"DXGI": False, "D3D9": True})
         if mixed:
             details["swap_chains"] = 2
@@ -211,7 +211,7 @@ def leaves(value):
 # ------------------------------------------------------------------------------------------------
 
 def measure(values):
-    """The figures of rustcap-cli for some intervals, None without a valid one."""
+    """The figures of rustcapx-cli for some intervals, None without a valid one."""
     valid = [ms for ms in values if qualify.is_interval(ms)]
     if not valid:
         return None
@@ -234,7 +234,7 @@ def measure(values):
 
 
 def bursts(values):
-    """Presents per burst as rustcap-cli hints at them: a burst goes on below a tenth of the P90."""
+    """Presents per burst as rustcapx-cli hints at them: a burst goes on below a tenth of the P90."""
     valid = [ms for ms in values if qualify.is_interval(ms)]
     if len(valid) < 8:
         return None
@@ -244,13 +244,13 @@ def bursts(values):
 
 
 class StandIn:
-    """Answers like rustcap-cli, but only for archives. The rules can be tested with it without a build."""
+    """Answers like rustcapx-cli, but only for archives. The rules can be tested with it without a build."""
 
     def __init__(self, program, work):
         self.sessions = {}
 
     def version(self):
-        return "rustcap-cli 0.0.0"
+        return "rustcapx-cli 0.0.0"
 
     def archive(self, role, source):
         self.sessions[role] = json.loads(source.read_text("utf-8"))
@@ -292,12 +292,12 @@ class StandIn:
 # ------------------------------------------------------------------------------------------------
 
 class Scenarios:
-    """What a user can hand to the tool. The classes below run all of it with one rustcap-cli each."""
+    """What a user can hand to the tool. The classes below run all of it with one rustcapx-cli each."""
 
     connect = None
     # Match the checkout's Cargo target directory in isolated verification builds.
     cli = Path(os.environ.get("CARGO_TARGET_DIR", qualify.TARGET)).resolve() / "debug" / (
-        "rustcap-cli.exe" if os.name == "nt" else "rustcap-cli")
+        "rustcapx-cli.exe" if os.name == "nt" else "rustcapx-cli")
 
     def setUp(self):
         target = qualify.TARGET
@@ -762,7 +762,7 @@ class Scenarios:
         data["metadata"]["capture"].update(duration_s=60.0, covered_s=60.0, end="private reason")
         report, text = self.report(data)
         self.assert_check(report, "attention", "of 60.0 recorded seconds")
-        # A reason from a later rustcap-cli is noticed as well, and not quoted.
+        # A reason from a later rustcapx-cli is noticed as well, and not quoted.
         self.assertEqual(report["captures"]["native"]["time"]["end"], "another reason")
         self.assert_check(report, "attention", "ended early: another reason")
         self.assertNotIn("private", text)
@@ -980,17 +980,17 @@ class WithStandIn(Scenarios, unittest.TestCase):
     connect = StandIn
 
 
-class WithRustCapCli(Scenarios, unittest.TestCase):
+class WithRustCapXCli(Scenarios, unittest.TestCase):
     """The same scenarios with the real program, and the files that only it can read."""
 
-    connect = qualify.RustCapCli
+    connect = qualify.RustCapXCli
 
     @classmethod
     def setUpClass(cls):
         if not cls.cli.is_file():
-            raise unittest.SkipTest("rustcap-cli is not built, so only the stand-in was tested")
+            raise unittest.SkipTest("rustcapx-cli is not built, so only the stand-in was tested")
 
-    def rustcap_cli(self, *arguments):
+    def rustcapx_cli(self, *arguments):
         subprocess.run([self.cli, *arguments], cwd=self.folder, check=True, capture_output=True,
                        stdin=subprocess.DEVNULL, timeout=60)
 
@@ -1006,12 +1006,12 @@ class WithRustCapCli(Scenarios, unittest.TestCase):
         self.assertEqual(report["comparison"]["pairing"]["matched"], 1200)
         self.assertTrue(report["conclusion"]["paired_evidence"])
 
-    def test_a_capture_is_read_as_rustcap_cli_saves_it(self):
+    def test_a_capture_is_read_as_rustcapx_cli_saves_it(self):
         starts = cadence(400)
         saved = []
         for name, data in (("native", native(starts)), ("presentmon", presentmon(starts))):
             self.write(f"{name}-archive.json", data)
-            self.rustcap_cli("import", f"{name}-archive.json", "--output", f"{name}-saved.json")
+            self.rustcapx_cli("import", f"{name}-archive.json", "--output", f"{name}-saved.json")
             saved.append(self.folder / f"{name}-saved.json")
         report, _ = self.report(*saved, "--origin", "recorded")
         for capture in report["captures"].values():
@@ -1022,7 +1022,7 @@ class WithRustCapCli(Scenarios, unittest.TestCase):
     def test_one_recording_in_two_forms_is_not_a_pair(self):
         starts = cadence(400)
         path = self.write("private-native.json", native(starts))
-        self.rustcap_cli("export", path.name, "--format", "frames", "--output", "frames.csv")
+        self.rustcapx_cli("export", path.name, "--format", "frames", "--output", "frames.csv")
         report, _ = self.report(path, self.folder / "frames.csv", "--origin", "recorded")
         source = report["captures"]["presentmon"]["source"]
         self.assertEqual((source["recorder"], source["status"]), ("unknown", "declared"))
@@ -1082,7 +1082,7 @@ class WithRustCapCli(Scenarios, unittest.TestCase):
         for form in (json.dumps(report), text):
             self.assertNotIn("burst2.exe", form.lower())
 
-    def test_rustcap_cli_only_reads(self):
+    def test_rustcapx_cli_only_reads(self):
         started, run = [], subprocess.run
 
         def watch(command, **options):
@@ -1173,10 +1173,15 @@ class Rules(unittest.TestCase):
         def table(**fields):
             return found({"csv": {"layout": "PresentMon", "fields": fields}})
 
-        for label in ("RustCap (DXGI events)", "CapFrameX (DXGI events)"):
-            self.assertEqual(found({"capture": {"source": label}}),
-                             ("native_dxgi", "present_start", "present_start"))
-        for label in ("CapFrameX (D3D9 events)", "RustCap (D3D9 events) extra", "D3D9"):
+        for brand in ("RustCapX", "RustCap"):
+            for runtime, kind in (("DXGI", "native_dxgi"), ("D3D9", "native_d3d9"),
+                                  ("DXGI and D3D9", "native_dxgi_d3d9")):
+                label = f"{brand} ({runtime} events)"
+                self.assertEqual(found({"capture": {"source": label}}),
+                                 (kind, "present_start", "present_start"))
+        self.assertEqual(found({"capture": {"source": "CapFrameX (DXGI events)"}}),
+                         ("native_dxgi", "present_start", "present_start"))
+        for label in ("CapFrameX (D3D9 events)", "RustCapX (D3D9 events) extra", "D3D9"):
             self.assertEqual(found({"capture": {"source": label}})[0], "unknown")
         self.assertEqual(found({"capture": {"source": "PresentMon"}}),
                          ("presentmon_console", "cpu_start", "cpu_start"))
@@ -1218,8 +1223,8 @@ class Rules(unittest.TestCase):
 class Program(unittest.TestCase):
     """The only code that starts a program. Here it starts none."""
 
-    def rustcap_cli(self, *answers, work=Path("work")):
-        """A rustcap-cli that only exists on paper, and the list of its calls."""
+    def rustcapx_cli(self, *answers, work=Path("work")):
+        """A rustcapx-cli that only exists on paper, and the list of its calls."""
         calls, replies = [], iter(answers)
 
         def run(command, **options):
@@ -1233,27 +1238,27 @@ class Program(unittest.TestCase):
         patch = mock.patch.object(subprocess, "run", run)
         patch.start()
         self.addCleanup(patch.stop)
-        return qualify.RustCapCli(Path(__file__), work), calls
+        return qualify.RustCapXCli(Path(__file__), work), calls
 
     def test_another_program_is_not_used(self):
-        rustcap_cli, _ = self.rustcap_cli((0, b"rustcap-cli 0.2.0\r\n"))
-        self.assertEqual(rustcap_cli.version(), "rustcap-cli 0.2.0")
-        for answer in ((0, b"Python 3.11.4\n"), (0, b""), (1, b"rustcap-cli 0.2.0"), OSError(),
-                       subprocess.TimeoutExpired("rustcap-cli", 1)):
-            rustcap_cli, _ = self.rustcap_cli(answer)
+        rustcapx_cli, _ = self.rustcapx_cli((0, b"rustcapx-cli 0.2.0\r\n"))
+        self.assertEqual(rustcapx_cli.version(), "rustcapx-cli 0.2.0")
+        for answer in ((0, b"Python 3.11.4\n"), (0, b""), (1, b"rustcapx-cli 0.2.0"), OSError(),
+                       subprocess.TimeoutExpired("rustcapx-cli", 1)):
+            rustcapx_cli, _ = self.rustcapx_cli(answer)
             with self.subTest(answer=answer), self.assertRaises(qualify.EvidenceError):
-                rustcap_cli.version()
-        with self.assertRaisesRegex(qualify.EvidenceError, "Build rustcap-cli first"):
-            qualify.RustCapCli(Path("does not exist.exe"), Path("work"))
+                rustcapx_cli.version()
+        with self.assertRaisesRegex(qualify.EvidenceError, "Build rustcapx-cli first"):
+            qualify.RustCapXCli(Path("does not exist.exe"), Path("work"))
 
     def test_the_commands(self):
-        rustcap_cli, calls = self.rustcap_cli((0, b'{"runs": [{}]}'), (0, b'{"runs": [{}]}'))
-        self.assertEqual(rustcap_cli.analyze("native", 2, "present"), {})
-        rustcap_cli.analyze("presentmon", 1, "display", [0.5, 61.25])
+        rustcapx_cli, calls = self.rustcapx_cli((0, b'{"runs": [{}]}'), (0, b'{"runs": [{}]}'))
+        self.assertEqual(rustcapx_cli.analyze("native", 2, "present"), {})
+        rustcapx_cli.analyze("presentmon", 1, "display", [0.5, 61.25])
         self.assertEqual([command[1:] for command, _ in calls], [
-            ["analyze", "native.rustcap.json", "--run", "2", "--timing", "present", "--sensors",
+            ["analyze", "native.rustcapx.json", "--run", "2", "--timing", "present", "--sensors",
              "--json"],
-            ["analyze", "presentmon.rustcap.json", "--run", "1", "--timing", "display", "--range",
+            ["analyze", "presentmon.rustcapx.json", "--run", "1", "--timing", "display", "--range",
              "0.5..61.25", "--json"]])
         for _, options in calls:
             self.assertEqual((options["timeout"], options["stdin"]),
@@ -1263,33 +1268,33 @@ class Program(unittest.TestCase):
     def test_unusable_answers_are_no_results(self):
         for output in (b"", b"{", b"[1]", b'{"runs": NaN}', b'{"runs": []}', b'{"runs": [1]}',
                        b"\xff\xfe", b"[" * 100_000):
-            rustcap_cli, _ = self.rustcap_cli((0, output))
+            rustcapx_cli, _ = self.rustcapx_cli((0, output))
             with self.subTest(output=output[:20]), self.assertRaises(qualify.EvidenceError) as stop:
-                rustcap_cli.analyze("native", 1, "present")
+                rustcapx_cli.analyze("native", 1, "present")
             self.assertNotIn("private", str(stop.exception))
-        rustcap_cli, _ = self.rustcap_cli((1, b'{"runs": [{}]}'))
+        rustcapx_cli, _ = self.rustcapx_cli((1, b'{"runs": [{}]}'))
         with self.assertRaisesRegex(qualify.EvidenceError, "cannot analyze"):
-            rustcap_cli.analyze("native", 1, "present")
+            rustcapx_cli.analyze("native", 1, "present")
 
     def test_a_large_archive_is_not_read(self):
         qualify.TARGET.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="windows-evidence-test-",
                                          dir=qualify.TARGET) as folder:
             work = Path(folder)
-            (work / "native.rustcap.json").write_bytes(b'{"runs": []}')
-            rustcap_cli, calls = self.rustcap_cli((0, b""), (0, b""), (1, b""), work=work)
-            self.assertEqual(rustcap_cli.archive("native", work / "native.csv"), {"runs": []})
+            (work / "native.rustcapx.json").write_bytes(b'{"runs": []}')
+            rustcapx_cli, calls = self.rustcapx_cli((0, b""), (0, b""), (1, b""), work=work)
+            self.assertEqual(rustcapx_cli.archive("native", work / "native.csv"), {"runs": []})
             self.assertEqual(calls[0][0][1:], ["import", work / "native.csv", "--archive",
-                                               "--output", work / "native.rustcap.json"])
+                                               "--output", work / "native.rustcapx.json"])
             with mock.patch.object(qualify, "MAX_ARCHIVE_BYTES", 5):
                 with self.assertRaisesRegex(qualify.EvidenceError, "too long for this tool"):
-                    rustcap_cli.archive("native", work / "native.csv")
+                    rustcapx_cli.archive("native", work / "native.csv")
             with self.assertRaisesRegex(qualify.EvidenceError, "cannot read"):
-                rustcap_cli.archive("native", work / "native.csv")
+                rustcapx_cli.archive("native", work / "native.csv")
 
 
 class Sources(unittest.TestCase):
-    """The tool knows some words of rustcap-cli by heart. If one of them changes, this says which."""
+    """The tool knows some words of rustcapx-cli by heart. If one of them changes, this says which."""
 
     @classmethod
     def setUpClass(cls):
@@ -1299,11 +1304,11 @@ class Sources(unittest.TestCase):
     def test_recorders_and_their_counts(self):
         timeline = (SOURCES / "native_capture" / "timeline.rs").read_text("utf-8")
         self.assertIn('"source": "PresentMon"', self.text)
-        self.assertIn('"source": format!("RustCap ({source} events)")', timeline)
+        self.assertIn('"source": format!("RustCapX ({source} events)")', timeline)
         self.assertIn('"return_tracking"', timeline)
         for api in ("DXGI", "D3D9", "DXGI and D3D9"):
             self.assertIn(f'=> ("{api}",', timeline)
-            self.assertIn(f"RustCap ({api} events)", qualify.NATIVE_SOURCES)
+            self.assertIn(f"RustCapX ({api} events)", qualify.NATIVE_SOURCES)
         for name in ("duration_s", "covered_s", "end", "events_lost", "buffers_lost",
                      "loss_notices", "rows_unreadable", "intervals_lost", "results", "recorded",
                      "returns_without_start", *qualify.CALLS.values(), *qualify.ENDS):
@@ -1397,7 +1402,7 @@ def main():
     if options.cli:
         if not options.cli.is_file():
             parser.error("--cli names no file")
-        WithRustCapCli.cli = options.cli.resolve()
+        WithRustCapXCli.cli = options.cli.resolve()
     unittest.main(argv=[sys.argv[0], *others])
 
 

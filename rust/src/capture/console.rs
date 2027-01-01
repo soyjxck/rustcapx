@@ -163,7 +163,7 @@ mod tests {
         console
             .arguments(
                 4242,
-                "RustCap-1-a-0",
+                "RustCapX-1-a-0",
                 Duration::from_millis(44_200),
                 pc_latency,
             )
@@ -184,7 +184,7 @@ mod tests {
     fn records_one_process_in_a_session_of_its_own() {
         let optional = OPTIONAL.map(|(option, _)| option);
         let console = build(REQUIRED.into_iter().chain(optional).chain([PC_LATENCY]));
-        let expected = "--process_id 4242 --output_stdout --session_name RustCap-1-a-0 \
+        let expected = "--process_id 4242 --output_stdout --session_name RustCapX-1-a-0 \
              --qpc_time_ms --no_track_input --terminate_on_proc_exit --timed 45 \
              --terminate_after_timed --track_frame_type --track_app_timing \
              --write_display_metadata --set_circular_buffer_size 4096";

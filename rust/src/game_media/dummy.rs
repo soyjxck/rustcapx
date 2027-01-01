@@ -17,7 +17,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-const CLASS: PCWSTR = w!("RustCapMediaSyntheticWindow");
+const CLASS: PCWSTR = w!("RustCapXMediaSyntheticWindow");
 static TICK: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "system" fn paint(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {

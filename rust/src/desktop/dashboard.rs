@@ -37,7 +37,7 @@ impl Companion {
         let scale = stage.scale * ctx.zoom_factor();
         let visible = self.placed == Some(stage);
         let builder = ViewportBuilder::default()
-            .with_title("RustCap Companion")
+            .with_title("RustCapX Companion")
             .with_active(false)
             .with_visible(visible)
             .with_decorations(false)
@@ -45,7 +45,7 @@ impl Companion {
             .with_drag_and_drop(false)
             .with_position(bounds.min / scale)
             .with_inner_size(bounds.size() / scale);
-        let id = ViewportId::from_hash_of("RustCap Companion");
+        let id = ViewportId::from_hash_of("RustCapX Companion");
         ctx.show_viewport_immediate(id, builder, |child, class| {
             if class == ViewportClass::Embedded
                 || child
@@ -184,7 +184,7 @@ impl Desktop {
             ui.separator();
             small(
                 ui,
-                lang.text("Shows monitoring, recordings and replay. Start a session separately in RustCap."),
+                lang.text("Shows monitoring, recordings and replay. Start a session separately in RustCapX."),
             );
         })
         .response
@@ -315,7 +315,7 @@ impl Desktop {
                             heading(ui, lang.text("Ready for a session"), 36.);
                             small(
                                 ui,
-                                lang.text("Start monitoring, recording or replay in RustCap."),
+                                lang.text("Start monitoring, recording or replay in RustCapX."),
                             );
                         }
                     });

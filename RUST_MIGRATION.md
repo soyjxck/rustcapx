@@ -1,25 +1,25 @@
-# Migrating from CapFrameX to RustCap
+# Migrating from CapFrameX to RustCapX
 
-RustCap 0.4.1 is a Windows x64 source preview. You can keep your existing CapFrameX installation and try RustCap with copies of your recordings. The two apps have separate settings. RustCap can capture frame times, analyze runs and display a floating HUD without RTSS.
+RustCapX 0.5.0 is a Windows x64 source preview. You can keep your existing CapFrameX installation and try RustCapX with copies of your recordings. The two apps have separate settings. RustCapX can capture frame times, analyze runs and display a floating HUD without RTSS.
 
-**The closest match is CapFrameX’s Hook-Free overlay.** The RustCap desktop draws a separate window. It cannot force a HUD into exclusive fullscreen or apply a frame cap or scanline sync to an arbitrary game.
+**The closest match is CapFrameX’s Hook-Free overlay.** The RustCapX desktop draws a separate window. It cannot force a HUD into exclusive fullscreen or apply a frame cap or scanline sync to an arbitrary game.
 
 [User guide](rust/README.md) · [Windows checks](#rtx-4090-validation-plan) · [Developer kit](rust/DEVELOPER_KIT.md) · [CapFrameX reference source](https://github.com/CXWorld/CapFrameX/tree/46f7632635c42618b958417e90d0a9fd4fa02134)
 
-## Try RustCap on Windows
+## Try RustCapX on Windows
 
 Use a stable x64 Rust MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. From the repository root, run these commands in PowerShell.
 
 ```powershell
 cargo build --locked -j 1 --bins
-.\target\debug\rustcap.exe
+.\target\debug\rustcapx.exe
 ```
 
-The desktop needs OpenGL. It opens three synthetic **Harbor flythrough** runs without starting a game or accessing live sensors. Try `.\target\debug\rustcap.exe --demo-hud` for a floating replay. The CLI can analyze files without a graphics context.
+The desktop needs OpenGL. It opens three synthetic **Harbor flythrough** runs without starting a game or accessing live sensors. Try `.\target\debug\rustcapx.exe --demo-hud` for a floating replay. The CLI can analyze files without a graphics context.
 
-The [normal profile](rust/README.md#where-records-go) keeps recordings under your Windows Documents folder. For an isolated profile, [build a portable ZIP](rust/PACKAGING.md#build-the-zip), extract it to a writable folder and run `.\rustcap.exe --portable`. Portable mode stores settings and recordings in `RustCap-Data` beside the executable. Keep that folder outside `target` so `cargo clean` cannot erase your recordings.
+The [normal profile](rust/README.md#where-records-go) keeps recordings under your Windows Documents folder. For an isolated profile, [build a portable ZIP](rust/PACKAGING.md#build-the-zip), extract it to a writable folder and run `.\rustcapx.exe --portable`. Portable mode stores settings and recordings in `RustCapX-Data` beside the executable. Keep that folder outside `target` so `cargo clean` cannot erase your recordings.
 
-To use **Install on exit**, keep the complete portable package together. The executable built by Cargo alone can check for updates. If you have an earlier RustCap preview, [upgrade manually once](rust/README.md#updates-and-recovery) to get the updater with the project’s public key.
+To use **Install on exit**, keep the complete portable package together. The executable built by Cargo alone can check for updates. If you used the earlier RustCap preview, [upgrade manually once](rust/README.md#upgrading-to-rustcapx) to switch to the new package names and release feed.
 
 ### Bring over a recording
 
@@ -30,22 +30,22 @@ To use **Install on exit**, keep the complete portable package together. The exe
 
 | Goal | What to use |
 | --- | --- |
-| Retain all streams, missing values and independent sensor clocks in RustCap | **Export → RustCap archive** |
-| Open a copy in CapFrameX | **Save copy** writes compatible JSON. The legacy reader sees the stream with the most frames in each recording. RustCap restores the others from its extensions. Saving again in another app can discard them. |
-| Give the legacy reader a particular stream | For the second run, use `.\target\debug\rustcap-cli.exe import input.json --run 2 --output second.json`. |
+| Retain all streams, missing values and independent sensor clocks in RustCapX | **Export → RustCapX archive** |
+| Open a copy in CapFrameX | **Save copy** writes compatible JSON. The legacy reader sees the stream with the most frames in each recording. RustCapX restores the others from its extensions. Saving again in another app can discard them. |
+| Give the legacy reader a particular stream | For the second run, use `.\target\debug\rustcapx-cli.exe import input.json --run 2 --output second.json`. |
 | Share a result | Summary exports omit identifying labels by default. Review raw CSV, screenshots, notes and full records for private data. A shared folder makes a copy available to everyone with access. |
 
 The file limit is 512 MiB per input. See [storage, export and upgrade notes](rust/README.md#where-records-go) for details, including profiles from the earlier Rust preview.
 
 ## Coverage and remaining differences
 
-| CapFrameX workflow | RustCap 0.4.1 |
+| CapFrameX workflow | RustCapX 0.5.0 |
 | --- | --- |
-| Hook-Free HUD | **Overlay → Set up game HUD** enables a click-through window and selects **Monitor only**. Choose a display in the editor. **Large view** uses RustCap’s main window on a second display. |
+| Hook-Free HUD | **Overlay → Set up game HUD** enables a click-through window and selects **Monitor only**. Choose a display in the editor. **Large view** uses RustCapX’s main window on a second display. |
 | Integrated DirectX or Vulkan overlay | Exclusive fullscreen or protected surfaces may hide the desktop HUD. A cooperating host can draw the [SDK overlay](rust/host-sdk/README.md) itself. The [Vulkan layer](rust/vulkan-pacer/README.md) provides pacing only. |
 | RTSS frame limit | [Compatible games](rust/README.md#limit-a-compatible-game) can receive a launch option for Source, Godot or DXVK. Other games need their own limiter or a driver setting. The sidebar **Ref. FPS** sets the analysis budget. |
 | Capture without an overlay | Leave **External overlay** off. [Native Windows](rust/README.md#live-capture-on-windows) listens for Direct3D 9 and DXGI Present calls. For other graphics paths, try a separately installed, trusted PresentMon 2 console and verify that it reports the required data. |
-| Benchmark series | Start each run manually or choose **Repeat automatically** to schedule the next recording after a successful save. You control the game and reset the scene. RustCap uses the largest stream by frame count and keeps every original. Check the selected stream before comparing results. |
+| Benchmark series | Start each run manually or choose **Repeat automatically** to schedule the next recording after a successful save. You control the game and reset the scene. RustCapX uses the largest stream by frame count and keeps every original. Check the selected stream before comparing results. |
 | Sensors and stream output | [Opt-in sensors and OBS](rust/README.md#sensors-and-obs) can use Windows counters, NVML or an existing HWiNFO feed. Attaching system details is a separate choice. A power log can be aligned after recording. |
 | Accounts and automation | Use [folder sharing](rust/README.md#sharing-between-pcs), the [CLI](rust/README.md#command-line) or [local MCP server](rust/README.md#local-mcp-server) with explicit grants for live capture and visual edits. The portable package supports [automatic updates](rust/README.md#updates-and-recovery). There is no hosted account service or remote capture control. |
 
@@ -55,7 +55,7 @@ The file limit is 512 MiB per input. See [storage, export and upgrade notes](rus
 
 **Separate preview and recording.** Choose **Start monitoring** for live readings. **Auto-monitor** can start a preview after the selected executable has focus for one second. The setting lasts for the current session. Stopping manually disarms it. **Start recording** discards the preview and opens a fresh trace. The floating HUD normally hides during recording. Enable **Settings → Show overlay during recordings** to keep it visible. The default capture length is 20 seconds.
 
-**Use the familiar shortcuts.** Turn on **Overlay → Game shortcut** once, minimize RustCap and press **Alt+O** in the focused game to monitor it. Press again to stop. To record with **F11**, enable **Settings → Session controls → Global hotkeys** before starting the shortcut monitor each session. RustCap preserves your saved key choices. If CapFrameX already owns these shortcuts, change one app’s bindings or close it first.
+**Use the familiar shortcuts.** Turn on **Overlay → Game shortcut** once, minimize RustCapX and press **Alt+O** in the focused game to monitor it. Press again to stop. To record with **F11**, enable **Settings → Session controls → Global hotkeys** before starting the shortcut monitor each session. RustCapX preserves your saved key choices. If CapFrameX already owns these shortcuts, change one app’s bindings or close it first.
 
 **Check which clock you are reading.** Native capture measures when the application calls Present and, where available, how long the call takes. It cannot tell which frames appeared on screen. Avoid adding counts from different graphics APIs. Both can report the same frame.
 
@@ -71,7 +71,7 @@ With the binaries built above and Python 3.11 or newer, run this offline example
 python -B rust/tools/check_pacing.py --keep
 ```
 
-Open the printed `pacing-demo.json` in RustCap. In **Compare → Frame pacing**, set the reference rate to **100 FPS** and choose **Present**. Both runs average 100 FPS.
+Open the printed `pacing-demo.json` in RustCapX. In **Compare → Frame pacing**, set the reference rate to **100 FPS** and choose **Present**. Both runs average 100 FPS.
 
 | Frame pattern | P1 FPS | Mean change between frames | Frames over 10 ms |
 | --- | ---: | ---: | ---: |
@@ -81,7 +81,7 @@ Open the printed `pacing-demo.json` in RustCap. In **Compare → Frame pacing**,
 The same script checks simulated stalls and fractional frame rates. To inspect a single stall, try the following.
 
 ```powershell
-.\target\debug\rustcap-cli.exe pace --fps 100 --work-ms 4,25,4,4 --policy cadence --samples --json
+.\target\debug\rustcapx-cli.exe pace --fps 100 --work-ms 4,25,4,4 --policy cadence --samples --json
 ```
 
 After the 25 ms stall, Cadence allows a 5 ms interval to return to its original schedule. Repeat with `--policy balanced` and `--policy strict`. Each gives 10 ms after this stall. See [timer and simulation details](rust/README.md#simulate-and-test-the-timer) for smaller delays and live CPU wait tests.
@@ -90,13 +90,13 @@ After the 25 ms stall, Cadence allows a 5 ms interval to return to its original 
 
 CapFrameX 1.9.3.3 includes a public [integration adapter](https://github.com/CXWorld/CapFrameX/tree/46f7632635c42618b958417e90d0a9fd4fa02134/source/CapFrameX.OSD.Integration). Its [build rules](https://github.com/CXWorld/CapFrameX/blob/46f7632635c42618b958417e90d0a9fd4fa02134/source/Directory.Build.props) use a separate renderer checkout when available and otherwise select [prebuilt libraries](https://github.com/CXWorld/CapFrameX/blob/46f7632635c42618b958417e90d0a9fd4fa02134/external/CapFrameX.OSD-prebuilt/README.md). These allow the client to build without the renderer source.
 
-RustCap builds its own [overlay renderer](rust/src/overlay.rs) and [layout reader](rust/src/templates.rs). The desktop installs no drivers, registers no Vulkan layer and injects no code into a game. Only the [optional legacy reader test](rust/README.md#optional-check-against-capframex) requires a separate CapFrameX checkout and .NET SDK.
+RustCapX builds its own [overlay renderer](rust/src/overlay.rs) and [layout reader](rust/src/templates.rs). The desktop installs no drivers, registers no Vulkan layer and injects no code into a game. Only the [optional legacy reader test](rust/README.md#optional-check-against-capframex) requires a separate CapFrameX checkout and .NET SDK.
 
 ## RTX 4090 validation plan
 
 ### Updated standalone preview, 30 December 2026
 
-The following checks used local Windows x64 builds. They establish what was measured on one machine. They do not qualify every game, driver or display mode.
+The following checks used local Windows x64 builds from before the rename to RustCapX. They establish what was measured on one machine. They do not qualify every game, driver or display mode.
 
 | Check | Result |
 | --- | --- |

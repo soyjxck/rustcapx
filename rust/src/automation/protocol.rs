@@ -38,7 +38,7 @@ const CACHE_MS: u32 = 3_600_000;
 
 /// What clients may tell their model about this server.
 const INSTRUCTIONS: &str = "User-selected frame recordings and any optional permissions explicitly granted at startup. \
-    Begin with rustcap_list_sessions. Sessions are numbered from 1 in import order, \
+    Begin with rustcapx_list_sessions. Sessions are numbered from 1 in import order, \
     runs from 1 within their session. A synthetic run is an example or a \
     simulation, never the measurement of a game. The names of games, hardware, files and people \
     are withheld: ask the user which session is which if it matters.";
@@ -89,7 +89,7 @@ impl Server {
         }
         anyhow::ensure!(
             !this.sessions.is_empty() || !this.extra_tools().is_empty(),
-            "Select a recording or an explicit grant. See rustcap-mcp --help."
+            "Select a recording or an explicit grant. See rustcapx-mcp --help."
         );
         Ok(this)
     }
@@ -283,7 +283,7 @@ impl Server {
             ));
         }
         // Keep all completed session IDs stable, with a separate limit for live runs.
-        if name == "rustcap_start_capture" && self.live_count >= 8 {
+        if name == "rustcapx_start_capture" && self.live_count >= 8 {
             return Ok(tool_result(Err(
                 "Eight captures retained. Restart MCP for another series.".into(),
             )));
@@ -354,7 +354,7 @@ fn capabilities() -> Value {
 }
 
 fn server_info() -> Value {
-    json!({ "name": "rustcap-mcp", "version": env!("CARGO_PKG_VERSION") })
+    json!({ "name": "rustcapx-mcp", "version": env!("CARGO_PKG_VERSION") })
 }
 
 fn list_tools(params: &Map<String, Value>, extra: Vec<Value>) -> Result<Value, Failure> {
@@ -415,23 +415,23 @@ mod tests {
         use clap::Parser;
         assert!(Server::configured(Options::default()).is_err());
         assert!(
-            Options::try_parse_from(["rustcap-mcp", "--library", "directory", "file.json"])
+            Options::try_parse_from(["rustcapx-mcp", "--library", "directory", "file.json"])
                 .is_err()
         );
-        assert!(Options::try_parse_from(["rustcap-mcp", "--allow-capture-pid", "0"]).is_err());
-        assert!(Options::try_parse_from(["rustcap-mcp", "--allow-visual-edits"]).is_err());
+        assert!(Options::try_parse_from(["rustcapx-mcp", "--allow-capture-pid", "0"]).is_err());
+        assert!(Options::try_parse_from(["rustcapx-mcp", "--allow-visual-edits"]).is_err());
         let mut server = Server::new(vec![]);
         server.initialized = true;
         for name in [
-            "rustcap_refresh_library",
-            "rustcap_get_capture_status",
-            "rustcap_start_capture",
-            "rustcap_stop_capture",
-            "rustcap_get_live_sensor_snapshot",
-            "rustcap_get_settings",
-            "rustcap_get_overlay",
-            "rustcap_set_settings",
-            "rustcap_edit_overlay",
+            "rustcapx_refresh_library",
+            "rustcapx_get_capture_status",
+            "rustcapx_start_capture",
+            "rustcapx_stop_capture",
+            "rustcapx_get_live_sensor_snapshot",
+            "rustcapx_get_settings",
+            "rustcapx_get_overlay",
+            "rustcapx_set_settings",
+            "rustcapx_edit_overlay",
         ] {
             assert!(invoke(&mut server, name, json!({})).is_err(), "{name}");
         }
@@ -450,13 +450,13 @@ mod tests {
         server.initialized = true;
         assert_eq!(server.extra_tools().len(), 5);
         assert_eq!(
-            invoke(&mut server, "rustcap_get_capture_status", json!({})).unwrap()["structuredContent"]
+            invoke(&mut server, "rustcapx_get_capture_status", json!({})).unwrap()["structuredContent"]
                 ["state"],
             "idle"
         );
         for (name, args) in [
-            ("rustcap_refresh_library", json!({"path":"other"})),
-            ("rustcap_start_capture", json!({"pid":87,"duration_s":1})),
+            ("rustcapx_refresh_library", json!({"path":"other"})),
+            ("rustcapx_start_capture", json!({"pid":87,"duration_s":1})),
         ] {
             assert_eq!(invoke(&mut server, name, args).unwrap()["isError"], true);
         }
@@ -466,7 +466,7 @@ mod tests {
         )
         .unwrap();
         for count in [1, 0] {
-            let result = invoke(&mut server, "rustcap_refresh_library", json!({})).unwrap();
+            let result = invoke(&mut server, "rustcapx_refresh_library", json!({})).unwrap();
             assert_eq!(result["structuredContent"]["added"], count);
             assert!(!result.to_string().contains("unpublished"));
         }
@@ -489,14 +489,14 @@ mod tests {
             server.initialized = true;
             assert_eq!(server.extra_tools().len(), if write { 4 } else { 2 });
             assert!(
-                invoke(&mut server, "rustcap_get_settings", json!({}))
+                invoke(&mut server, "rustcapx_get_settings", json!({}))
                     .unwrap()
                     .get("structuredContent")
                     .is_some()
             );
             let reply = invoke(
                 &mut server,
-                "rustcap_set_settings",
+                "rustcapx_set_settings",
                 json!({"target_fps":75}),
             );
             if write {

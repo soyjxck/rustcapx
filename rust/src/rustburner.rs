@@ -77,7 +77,7 @@ fn now_ms() -> i64 {
 }
 
 /// An explicitly chosen RustBurner feed for an application drawing its own
-/// RustCap HUD texture. There is no capture, driver session or worker thread.
+/// RustCapX HUD texture. There is no capture, driver session or worker thread.
 /// Read this from a HUD worker a few times a second, off the presentation path.
 #[cfg(feature = "desktop")]
 pub struct HudFeed {
@@ -323,7 +323,7 @@ impl Recorder {
         let sink = Arc::clone(&log);
         let (stop, rx) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
-            .name("rustcap-rustburner".into())
+            .name("rustcapx-rustburner".into())
             .spawn(move || {
                 let mut client = measurements::Client::default();
                 loop {

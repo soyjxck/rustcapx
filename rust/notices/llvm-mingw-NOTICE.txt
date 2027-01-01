@@ -1,7 +1,7 @@
-RustCap Windows x64 runtime notices
+RustCapX Windows x64 runtime notices
 ==================================
 
-These notices accompany RustCap programs built for x86_64-pc-windows-gnullvm
+These notices accompany RustCapX programs built for x86_64-pc-windows-gnullvm
 using LLVM-MinGW 20261117, Windows x86_64 UCRT edition. They cover runtime
 components that may be linked into these programs. Including a notice does
 not imply that every component is present in every executable. The Windows

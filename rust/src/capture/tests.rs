@@ -136,7 +136,7 @@ fn every_capture_has_a_trace_session_of_its_own() {
     let names = [session_name(), session_name()];
     assert_ne!(names[0], names[1]);
     for name in names {
-        assert!(name.starts_with("RustCap-"));
+        assert!(name.starts_with("RustCapX-"));
         // Nothing that would need quotes on a command line.
         assert!(name.bytes().all(|b| b == b'-' || b.is_ascii_alphanumeric()));
     }
@@ -400,7 +400,10 @@ fn an_output_that_breaks_off_after_the_end_is_not_passed_over() {
         "PresentMon's output broke off. The last frames may be missing: a line does not end.";
     assert_eq!(session(recording(50), &broken).warnings, [expected]);
     let error = failure(&broken, b"");
-    assert!(error.contains("before RustCap received a frame"), "{error}");
+    assert!(
+        error.contains("before RustCapX received a frame"),
+        "{error}"
+    );
     assert!(error.ends_with(expected), "{error}");
 }
 
@@ -480,15 +483,15 @@ fn what_presentmon_leaves_behind_is_told_without_frames_too() {
         exit_code: None,
         terminated: true,
         losses: None,
-        session_error: Some(io::Error::other("RustCap-1-a-0: access denied")),
+        session_error: Some(io::Error::other("RustCapX-1-a-0: access denied")),
         ..outcome(End::Stopped)
     };
     let error = failure(&hanging, b"");
     for expected in [
-        "Capture stopped before RustCap received a frame from PresentMon for process 4242.",
+        "Capture stopped before RustCapX received a frame from PresentMon for process 4242.",
         "PresentMon had to be terminated.",
         "PresentMon does not react and may still be running.",
-        "until Windows restarts: RustCap-1-a-0: access denied.",
+        "until Windows restarts: RustCapX-1-a-0: access denied.",
     ] {
         assert!(error.contains(expected), "{error}");
     }

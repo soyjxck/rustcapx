@@ -12,10 +12,10 @@ use serde::Serialize;
 
 pub(super) const EXAMPLES: &str = "\
 Examples:
-  rustcap-cli pace --fps 100 --work-ms 5,7,13,8 --frames 100 --output ideal.rustcap.json
-  rustcap-cli pace --fps 100 --policy strict --work-ms 4,25,4,4 --samples --json
-  rustcap-cli pace --fps 120 --capture run.csv --run 1 --column gpu --start 2 --frames 50 --json
-  rustcap-cli pace --fps 60000/1001 --probe 60 --json --samples";
+  rustcapx-cli pace --fps 100 --work-ms 5,7,13,8 --frames 100 --output ideal.rustcapx.json
+  rustcapx-cli pace --fps 100 --policy strict --work-ms 4,25,4,4 --samples --json
+  rustcapx-cli pace --fps 120 --capture run.csv --run 1 --column gpu --start 2 --frames 50 --json
+  rustcapx-cli pace --fps 60000/1001 --probe 60 --json --samples";
 
 #[derive(Debug, Args)]
 #[command(group(clap::ArgGroup::new("input").required(true).args(["work_ms", "capture", "probe"])))]
@@ -179,25 +179,25 @@ mod tests {
         ] {
             assert!(
                 Cli::try_parse_from(
-                    format!("rustcap-cli pace --fps 120 {tail}").split_whitespace()
+                    format!("rustcapx-cli pace --fps 120 {tail}").split_whitespace()
                 )
                 .is_err(),
                 "{tail}"
             );
         }
-        assert!(execute(&parse("rustcap-cli pace --fps 60 --probe 601")).is_err());
+        assert!(execute(&parse("rustcapx-cli pace --fps 60 --probe 601")).is_err());
     }
 
     #[test]
     fn simulate_repeating_trace_and_reopen_both_runs() {
-        let mut args = parse("rustcap-cli pace --fps 100 --work-ms 2,5 --frames 5");
+        let mut args = parse("rustcapx-cli pace --fps 100 --work-ms 2,5 --frames 5");
         let trial = model(&args).unwrap();
         assert_eq!(
             trial.frames.iter().map(|f| f.work_ms).collect::<Vec<_>>(),
             [2., 5., 2., 5., 2.]
         );
         let d = tempfile::tempdir().unwrap();
-        let path = d.path().join("comparison.rustcap.json");
+        let path = d.path().join("comparison.rustcapx.json");
         storage::save_archive(&path, &trial.comparison()).unwrap();
         args.work_ms.clear();
         args.capture = Some(path);

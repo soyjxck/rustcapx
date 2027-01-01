@@ -107,7 +107,7 @@ impl Repeat {
         if let Some((deadline, _)) = &app.live.countdown {
             ensure!(
                 Instant::now().saturating_duration_since(*deadline) < Duration::from_secs(10),
-                "The benchmark countdown expired while RustCap was paused."
+                "The benchmark countdown expired while RustCapX was paused."
             );
         }
         let pid = if self.foreground {

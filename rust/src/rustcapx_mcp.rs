@@ -1,3 +1,3 @@
 fn main() -> anyhow::Result<()> {
-    rustcap::cli::run()
+    rustcapx::automation::run_cli()
 }

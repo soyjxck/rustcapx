@@ -70,6 +70,7 @@ class PublicHistoryTests(unittest.TestCase):
         for name in ("fixtures/recordings/in.csv", "fixtures/overlay-templates/in.json",
                      "fixtures/starter-designs/in.json", "fixtures/synthetic/designs/unknown.json",
                      "fixtures/synthetic/other/file.csv", "target/out.rs", "review/data.md",
+                     "rust/RustCap-Data/a.md", "rust/RustCapX-Data/a.md",
                      "rust/target/main.rs", "rust/credentials.toml", ".env", "SOURCE-FILES.sha256"):
             with self.subTest(name=name):
                 self.trees["U"] = b"100644 blob B\t" + name.encode() + b"\0"
@@ -83,6 +84,23 @@ class PublicHistoryTests(unittest.TestCase):
         self.assertEqual(history.audit(Path.cwd()), (1, 2))
         self.old(b"100644 blob D\t" + path + b"\0")
         self.rejected("historical fixture")
+
+    def test_previous_screenshot_allowed_only_at_reviewed_path_outside_tip(self):
+        name = b"docs/media/analysis-dark.png"
+        path = name.decode()
+        old = b"previous example"
+        self.old(b"100644 blob D\t" + name + b"\0")
+        self.data[b"D"] = b"blob", old
+        self.rejected("historical binary")
+        with mock.patch.dict(history.HISTORICAL_SCREENSHOTS, {path: history.source.sha(old)}):
+            self.assertEqual(history.audit(Path.cwd()), (2, 1))
+            self.trees["U"] = self.trees["U"].replace(b"dark", b"light")
+            self.rejected("historical binary")
+            self.trees["U"] = self.trees["U"].replace(b"light", b"dark")
+            self.trees["T"] += self.trees["U"]
+            self.index += b"100644 D 0\t" + name + b"\0"
+            self.bundle.return_value[path] = old
+            self.rejected("historical binary")
 
     def test_old_file_or_message_cannot_hide_credentials(self):
         self.old(b"100644 blob D\trust/notes.md\0")

@@ -1,9 +1,9 @@
-# Embedded in RustCap. The parent supplies data in the environment and bounds the process lifetime.
+# Embedded in RustCapX. The parent supplies data in the environment and bounds the process lifetime.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 [void][Reflection.Assembly]::Load('System.Net.Http, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')
 
-function New-RustCapHttpHandler {
+function New-RustCapXHttpHandler {
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $false
     $handler.UseCookies = $false
@@ -12,22 +12,22 @@ function New-RustCapHttpHandler {
     return $handler
 }
 
-function Wait-RustCapRead($Task, [int]$Remaining) {
+function Wait-RustCapXRead($Task, [int]$Remaining) {
     # ResponseHeadersRead ends HttpClient.Timeout at the headers. Bound every read too.
     if ($Remaining -le 0 -or !$Task.Wait([Math]::Min(12000, $Remaining))) { throw 'Download timed out' }
     return $Task.GetAwaiter().GetResult()
 }
 
-function Invoke-RustCapFetch($Client, [string]$Work, [string]$Url, [string]$SizeText) {
-    $feed = $Url.Equals('https://api.github.com/repos/soyjxck/rustcap/releases?per_page=30')
+function Invoke-RustCapXFetch($Client, [string]$Work, [string]$Url, [string]$SizeText) {
+    $feed = $Url.Equals('https://api.github.com/repos/soyjxck/rustcapx/releases?per_page=30')
     if ($feed) {
         $file = 'feed.json'
         $limit = 3MB
         $timeout = 20000
     } else {
         $part = '(?:0|[1-9][0-9]{0,4})'
-        $pattern = '\Ahttps://github\.com/soyjxck/rustcap/releases/download/v(?<version>' +
-            $part + '\.' + $part + '\.' + $part + ')/rustcap-\k<version>-x64-(?:un)?signed-preview\.zip(?:\.sig)?\z'
+        $pattern = '\Ahttps://github\.com/soyjxck/rustcapx/releases/download/v(?<version>' +
+            $part + '\.' + $part + '\.' + $part + ')/rustcapx-\k<version>-x64-(?:un)?signed-preview\.zip(?:\.sig)?\z'
         if ($Url -cnotmatch $pattern) { throw 'Unexpected release URL' }
         foreach ($number in $Matches['version'].Split('.')) {
             if ([int]$number -gt 65535) { throw 'Invalid version component' }
@@ -61,7 +61,7 @@ function Invoke-RustCapFetch($Client, [string]$Work, [string]$Url, [string]$Size
     $uri = [Uri]$Url
     for ($hop = 0; $hop -le 2; $hop++) {
         $request = $Client.GetAsync($uri, [Net.Http.HttpCompletionOption]::ResponseHeadersRead)
-        $response = Wait-RustCapRead $request ($timeout - $clock.ElapsedMilliseconds)
+        $response = Wait-RustCapXRead $request ($timeout - $clock.ElapsedMilliseconds)
         try {
             $status = [int]$response.StatusCode
             if ($status -eq 404) { return 44 }
@@ -80,7 +80,7 @@ function Invoke-RustCapFetch($Client, [string]$Work, [string]$Url, [string]$Size
             if ($null -ne $length -and ($length -lt 1 -or $length -gt $limit -or (!$feed -and $length -ne $limit))) {
                 throw 'Unexpected Content-Length'
             }
-            $stream = Wait-RustCapRead ($response.Content.ReadAsStreamAsync()) ($timeout - $clock.ElapsedMilliseconds)
+            $stream = Wait-RustCapXRead ($response.Content.ReadAsStreamAsync()) ($timeout - $clock.ElapsedMilliseconds)
             $output = [IO.File]::Open($path, 'CreateNew', 'Write', 'None')
             $complete = $false
             try {
@@ -88,7 +88,7 @@ function Invoke-RustCapFetch($Client, [string]$Work, [string]$Url, [string]$Size
                 $total = 0
                 do {
                     $task = $stream.ReadAsync($buffer, 0, [Math]::Min($buffer.Length, $limit - $total + 1))
-                    $count = Wait-RustCapRead $task ($timeout - $clock.ElapsedMilliseconds)
+                    $count = Wait-RustCapXRead $task ($timeout - $clock.ElapsedMilliseconds)
                     $total += $count
                     if ($total -gt $limit) { throw 'Download too large' }
                     $output.Write($buffer, 0, $count)
@@ -109,11 +109,11 @@ function Invoke-RustCapFetch($Client, [string]$Work, [string]$Url, [string]$Size
 # Dot-sourcing lets the offline tests supply a client that cannot access the network.
 if ($MyInvocation.InvocationName -ne '.') {
     try {
-        $client = [Net.Http.HttpClient]::new((New-RustCapHttpHandler))
+        $client = [Net.Http.HttpClient]::new((New-RustCapXHttpHandler))
         try {
-            $client.DefaultRequestHeaders.UserAgent.ParseAdd('RustCap')
+            $client.DefaultRequestHeaders.UserAgent.ParseAdd('RustCapX')
             $client.Timeout = [TimeSpan]::FromSeconds(12)
-            $code = Invoke-RustCapFetch $client $env:RUSTCAP_UPDATE_WORK $env:RUSTCAP_UPDATE_URL $env:RUSTCAP_UPDATE_SIZE
+            $code = Invoke-RustCapXFetch $client $env:RUSTCAPX_UPDATE_WORK $env:RUSTCAPX_UPDATE_URL $env:RUSTCAPX_UPDATE_SIZE
         } finally { $client.Dispose() }
         exit $code
     } catch {

@@ -46,7 +46,7 @@ pub fn save_new(path: &Path, session: &Session) -> Result<()> {
 }
 
 /// Save the complete Rust record, including missing values and independent sensor clocks.
-/// This archive stores RustCap's complete session model.
+/// This archive stores RustCapX's complete session model.
 pub fn save_archive(path: &Path, session: &Session) -> Result<()> {
     write_file(path, Existing::Keep, |output| {
         write_record(output, session, true, MAX_RECORDING_BYTES)
@@ -127,7 +127,7 @@ pub(crate) fn lock_preferences(path: &Path) -> Result<File> {
     Ok(guard)
 }
 
-/// Creates or replaces a settings file that belongs to RustCap, in an existing folder. Calls of
+/// Creates or replaces a settings file that belongs to RustCapX, in an existing folder. Calls of
 /// this process take turns. Files of the user are off limits: a recording is refused.
 pub fn replace_settings(path: &Path, bytes: &[u8]) -> Result<()> {
     static TURN: Mutex<()> = Mutex::new(());
@@ -350,7 +350,7 @@ fn stage(
 ) -> Result<NamedTempFile> {
     // `tempfile_in` would mark the file as temporary on Windows and as private on Unix.
     let mut file = tempfile::Builder::new()
-        .prefix(".rustcap-")
+        .prefix(".rustcapx-")
         .suffix(".tmp")
         .make_in(folder, |path| {
             File::options().write(true).create_new(true).open(path)
@@ -480,8 +480,8 @@ fn file_stem(session: &Session, now: NaiveDateTime) -> String {
         .map(safe_title)
         .find(|title| !title.is_empty());
     match title {
-        Some(title) => format!("RustCap-{title}-{time}"),
-        None => format!("RustCap-{time}"),
+        Some(title) => format!("RustCapX-{title}-{time}"),
+        None => format!("RustCapX-{time}"),
     }
 }
 
@@ -575,6 +575,28 @@ mod tests {
             }],
             ..Session::default()
         }
+    }
+
+    #[test]
+    fn previous_recordings_keep_their_native_provenance() {
+        let temp = TempDir::new().unwrap();
+        let mut session = recording("game.exe");
+        session.metadata.insert(
+            "capture".into(),
+            serde_json::json!({"source": "RustCap (DXGI events)"}),
+        );
+        session.metadata.insert(
+            "rustcap_desktop".into(),
+            serde_json::json!({"hud_requested": "on", "obs_requested": false}),
+        );
+        let old = temp.path().join("game.rustcap.json");
+        save_archive(&old, &session).unwrap();
+        assert_eq!(list(temp.path()).unwrap(), [old.as_path()]);
+        let reopened = open(&old).unwrap();
+        assert_eq!(reopened, session);
+        let new = temp.path().join("game.rustcapx.json");
+        save_archive(&new, &reopened).unwrap();
+        assert_eq!(fs::read(&old).unwrap(), fs::read(&new).unwrap());
     }
 
     /// Different for every writer and long enough to be written in several steps.
@@ -676,7 +698,7 @@ mod tests {
         let mut saved = at_once(|_| save_unique(&library, &recording("game.exe")).unwrap());
         saved.sort();
 
-        let stem = "RustCap-game.exe-2026-12-30T013300";
+        let stem = "RustCapX-game.exe-2026-12-30T013300";
         let mut expected: Vec<_> = (2..=THREADS)
             .map(|number| library.join(format!("{stem}_{number}.json")))
             .collect();
@@ -700,18 +722,18 @@ mod tests {
         };
         assert_eq!(
             stem("My: Game", "game.exe", "2026-12-30T01:33:00.1234567"),
-            "RustCap-My_ Game-2026-12-30T013300"
+            "RustCapX-My_ Game-2026-12-30T013300"
         );
         assert_eq!(
             stem(" ", "game.exe", "2026-12-30 01:33:00"),
-            "RustCap-game.exe-2026-12-30T013300"
+            "RustCapX-game.exe-2026-12-30T013300"
         );
         assert_eq!(
             stem("", "x", "2026-06-30T12:00:00Z"),
             stem("", "x", "2026-06-30T14:00:00+02:00")
         );
         for unusable in ["", "yesterday", "0001-01-01T00:00:00"] {
-            assert_eq!(stem("", "", unusable), "RustCap-1970-01-01T000000");
+            assert_eq!(stem("", "", unusable), "RustCapX-1970-01-01T000000");
         }
     }
 
@@ -735,7 +757,7 @@ mod tests {
             let path = save_unique(folder.path(), &session).unwrap();
             assert_eq!(path.parent(), Some(folder.path()));
             let name = path.file_name().unwrap().to_str().unwrap();
-            assert!(name.starts_with("RustCap-") && name.len() < 200, "{name}");
+            assert!(name.starts_with("RustCapX-") && name.len() < 200, "{name}");
             assert_eq!(open(&path).unwrap().runs[0].frames.len(), 3);
         }
         assert_eq!(names(folder.path()).len(), titles.len());

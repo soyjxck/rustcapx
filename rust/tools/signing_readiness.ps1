@@ -4,7 +4,7 @@ using namespace System.Security.Cryptography.X509Certificates
 
 <#
 .SYNOPSIS
-    Checks local prerequisites for signing a RustCap package. Nothing is signed or built.
+    Checks local prerequisites for signing a RustCapX package. Nothing is signed or built.
 
 .DESCRIPTION
     Exit 0 means that the installed SDK files and at least one possible publisher certificate

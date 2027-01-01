@@ -96,7 +96,7 @@ pub(crate) fn compatibility_note(session: &Session) -> Option<String> {
     }
     let noun = if kept.len() == 1 { "run" } else { "runs" };
     Some(format!(
-        "Legacy CapFrameX reads only {noun} {run_numbers} to avoid pooling simultaneous streams. RustCap reopens all {} runs.",
+        "Legacy CapFrameX reads only {noun} {run_numbers} to avoid pooling simultaneous streams. RustCapX reopens all {} runs.",
         session.runs.len()
     ))
 }

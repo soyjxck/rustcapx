@@ -495,7 +495,7 @@ mod tests {
     #[test]
     fn browsing_an_old_library_never_creates_or_retargets_the_save_folder() {
         let temp = tempdir().unwrap();
-        let save = temp.path().join("RustCap");
+        let save = temp.path().join("RustCapX");
         let root = temp.path().join("CapFrameX");
         let game = root.join("Game");
         let run = game.join("older.cfx.json");

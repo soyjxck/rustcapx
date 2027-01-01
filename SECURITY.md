@@ -1,10 +1,10 @@
-# Reporting a RustCap security issue
+# Reporting a RustCapX security issue
 
 If opening a recording runs unexpected code, an export writes outside the selected folder or someone can access your data without permission, treat it as a potential vulnerability.
 
 ## Update integrity
 
-Start with a trusted copy of RustCap. The updater uses the public key built into that copy to verify a separate `.zip.sig` signature over the complete release ZIP. An update requires this signature even when the Windows executables have no Authenticode certificate. An existing Authenticode installation also checks for the same publisher certificate.
+Start with a trusted copy of RustCapX. The updater uses the public key built into that copy to verify a separate `.zip.sig` signature over the complete release ZIP. An update requires this signature even when the Windows executables have no Authenticode certificate. An existing Authenticode installation also checks for the same publisher certificate.
 
 If verification fails, keep the current installation and avoid running files from the rejected update. See [updates and recovery](rust/README.md#updates-and-recovery) for manual installation and backup instructions. Report suspected tampering, a compromised signing key or an update that installed despite a failed check privately. Include the release tag and asset name if available.
 
@@ -14,7 +14,7 @@ Use **Security → Report a vulnerability** if that option appears in this repos
 
 Include what you can safely share.
 
-- RustCap version or commit, Windows version, affected feature and whether you used a portable package or built from source.
+- RustCapX version or commit, Windows version, affected feature and whether you used a portable package or built from source.
 - What you expected, what happened and who could be affected.
 - The smallest steps that demonstrate the problem, using [synthetic data](fixtures/synthetic/recordings/) where possible. Mention any permissions or optional tools involved. Skip any step that could put your data or another person at risk.
 

@@ -89,7 +89,7 @@ fn home() -> PathBuf {
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| std::env::temp_dir().join("RustCap"))
+        .unwrap_or_else(|| std::env::temp_dir().join("RustCapX"))
 }
 
 fn settings_file() -> PathBuf {
@@ -97,7 +97,7 @@ fn settings_file() -> PathBuf {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home().join(".config"))
-        .join("RustCap")
+        .join("RustCapX")
         .join("preferences.json")
 }
 
@@ -110,8 +110,8 @@ pub(super) struct Profile {
     /// This session has read the file or written it. Until then it runs on defaults, which must
     /// not replace the settings in there.
     loaded: Cell<bool>,
-    // Bounded snapshot for an explicit first save after upgrading from the
-    // independent 0.1 preview. Never write into that earlier settings file.
+    // Bounded snapshot for an explicit first save after an upgrade. Never
+    // write into an earlier release's settings file.
     inherited: RefCell<Option<Vec<u8>>>,
 }
 
@@ -128,7 +128,7 @@ impl Default for Profile {
 
 impl Profile {
     pub fn portable(executable: &Path) -> Self {
-        let root = executable.with_file_name("RustCap-Data");
+        let root = executable.with_file_name("RustCapX-Data");
         Self {
             file: root.join("preferences.json"),
             portable_dir: Some(root),
@@ -138,26 +138,40 @@ impl Profile {
     }
 
     pub fn defaults(&self) -> Preferences {
-        let mut settings = Preferences::default();
-        if let Some(dir) = &self.portable_dir {
-            settings.recordings = portable_recordings(dir);
-        } else if !settings.recordings.exists() {
-            let previous = home().join("Documents/CapFrameX Rust/Recordings");
-            if previous.is_dir() {
-                settings.recordings = previous;
-            }
+        Preferences {
+            recordings: self.default_recordings(),
+            ..Preferences::default()
         }
-        settings
     }
 
-    fn previous_file(&self) -> Option<PathBuf> {
-        let folder = self.file.parent()?;
-        let previous = match folder.file_name()?.to_str()? {
-            "RustCap-Data" if self.portable_dir.is_some() => "CapFrameX-Data",
-            "RustCap" if self.portable_dir.is_none() => "CapFrameX-Rust",
-            _ => return None,
+    fn default_recordings(&self) -> PathBuf {
+        match &self.portable_dir {
+            Some(dir) => recording_library(dir, ["RustCap-Data", "CapFrameX-Data"]),
+            None => recording_library(
+                &home().join("Documents/RustCapX"),
+                ["RustCap", "CapFrameX Rust"],
+            ),
+        }
+    }
+
+    fn read_previous(&self) -> Result<Option<Vec<u8>>> {
+        let Some(folder) = self.file.parent() else {
+            return Ok(None);
         };
-        Some(folder.with_file_name(previous).join("preferences.json"))
+        let previous = match folder.file_name().and_then(|name| name.to_str()) {
+            Some("RustCapX-Data") if self.portable_dir.is_some() => {
+                ["RustCap-Data", "CapFrameX-Data"]
+            }
+            Some("RustCapX") if self.portable_dir.is_none() => ["RustCap", "CapFrameX-Rust"],
+            _ => return Ok(None),
+        };
+        for name in previous {
+            let path = folder.with_file_name(name).join("preferences.json");
+            if let Some(json) = Self::read_at(&path)? {
+                return Ok(Some(json));
+            }
+        }
+        Ok(None)
     }
 
     pub fn load(&self) -> Result<Preferences> {
@@ -165,22 +179,30 @@ impl Profile {
         self.inherited.take();
         let (json, inherited) = if let Some(json) = Self::read_at(&self.file)? {
             (json, false)
-        } else if let Some(old) = self.previous_file()
-            && let Some(json) = Self::read_at(&old)?
-        {
+        } else if let Some(json) = self.read_previous()? {
             (json, true)
         } else {
             return Ok(self.defaults());
         };
         let mut settings = Preferences::parse(&json)?;
+        if self.portable_dir.is_some() {
+            settings.recordings = self.default_recordings();
+            settings.presentmon = None;
+        } else {
+            // Saving only a theme, hotkey or layout leaves out the library path.
+            // Follow the old library in that case, but respect any explicit path.
+            #[derive(Deserialize)]
+            struct Paths {
+                recordings: Option<serde::de::IgnoredAny>,
+            }
+            if serde_json::from_slice::<Paths>(&json)?.recordings.is_none() {
+                settings.recordings = self.default_recordings();
+            }
+        }
         if inherited {
             self.inherited.replace(Some(json));
         } else {
             self.loaded.set(true);
-        }
-        if let Some(dir) = &self.portable_dir {
-            settings.recordings = portable_recordings(dir);
-            settings.presentmon = None;
         }
         Ok(settings)
     }
@@ -250,7 +272,7 @@ impl Profile {
         let mut fields = self.stored().with_context(|| {
             format!(
                 "Could not save the settings. {} was left unchanged. Move it away and save again, \
-                 or repair it and restart RustCap",
+                 or repair it and restart RustCapX",
                 self.file.display()
             )
         })?;
@@ -300,16 +322,18 @@ impl Profile {
     }
 }
 
-/// An upgraded portable drive keeps its existing recordings beside the
-/// executable. A new RustCap library always takes precedence.
-fn portable_recordings(folder: &Path) -> PathBuf {
+/// Keep existing libraries in place, preferring the newest one available.
+fn recording_library(folder: &Path, previous: [&str; 2]) -> PathBuf {
     let current = folder.join("Recordings");
-    let previous = folder.with_file_name("CapFrameX-Data").join("Recordings");
-    if !current.exists() && previous.is_dir() {
-        previous
-    } else {
-        current
+    if !current.exists() {
+        for name in previous {
+            let library = folder.with_file_name(name).join("Recordings");
+            if library.is_dir() {
+                return library;
+            }
+        }
     }
+    current
 }
 
 /// Puts `new` over `old`, object by object. What only `old` has stays. A list is replaced as a
@@ -346,7 +370,7 @@ impl Default for Preferences {
             language: Default::default(),
             #[cfg(windows)]
             updates: super::updates::Mode::default(),
-            recordings: home().join("Documents").join("RustCap").join("Recordings"),
+            recordings: home().join("Documents").join("RustCapX").join("Recordings"),
             presentmon: None,
             source: Source::Native,
             duration_s: 20,
@@ -579,7 +603,7 @@ impl Desktop {
             && let Err(error) = self.profile.save_appearance(choice)
         {
             self.fail(
-                error.context("The theme changed for this session. RustCap could not save it."),
+                error.context("The theme changed for this session. RustCapX could not save it."),
             );
         }
     }
@@ -638,7 +662,7 @@ impl Desktop {
         }
         self.system_panel(ui);
         #[cfg(not(windows))]
-        small(ui, concat!("RustCap ", env!("CARGO_PKG_VERSION")));
+        small(ui, concat!("RustCapX ", env!("CARGO_PKG_VERSION")));
     }
 
     fn storage_preferences(&mut self, ui: &mut Ui) {
@@ -719,7 +743,7 @@ impl Desktop {
             } else if busy {
                 lang.text("Finish the current session before editing the keys.")
             } else {
-                lang.text("Save settings to remember these keys. Enable Global hotkeys each time you open RustCap.")
+                lang.text("Save settings to remember these keys. Enable Global hotkeys each time you open RustCapX.")
             });
             ui.add_enabled_ui(!active && !busy, |ui| {
                 let mut keys = self.prefs.shortcuts;
@@ -774,7 +798,7 @@ impl Desktop {
         panel(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             section(ui, lang.text("Session controls"));
-            small(ui, lang.text("These switches reset when RustCap closes."));
+            small(ui, lang.text("These switches reset when RustCapX closes."));
             ui.add_space(2.);
             let mut enabled = self.hotkeys.is_some();
             let keys = self.prefs.shortcuts;
@@ -853,7 +877,7 @@ impl Desktop {
             let path = self.profile.file.display().to_string();
             ui.add(egui::Label::new(RichText::new(&path).size(13.).color(colors(ui).muted)).truncate())
                 .on_hover_text(path);
-            small(ui, lang.text("Saves RustCap preferences separately from CapFrameX."));
+            small(ui, lang.text("Saves RustCapX preferences separately from CapFrameX."));
             if self.profile.portable_dir.is_some() {
                 small(ui, lang.text("Portable mode keeps captures beside the program. Changes to folders and executables reset on exit."));
             }
@@ -1038,7 +1062,7 @@ mod tests {
     #[test]
     fn portable_appearance_follows_the_executable_and_protects_an_invalid_profile() {
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("rustcap.exe");
+        let exe = dir.path().join("rustcapx.exe");
         let profile = Profile::portable(&exe);
         assert_eq!(profile.load().unwrap().appearance, Appearance::Dark);
         profile.save_appearance(Appearance::Light).unwrap();
@@ -1054,7 +1078,7 @@ mod tests {
     }
 
     #[test]
-    fn rustcap_upgrades_the_previous_preview_only_on_explicit_save() {
+    fn rustcapx_upgrades_the_previous_preview_only_on_explicit_save() {
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("CapFrameX-Rust/preferences.json");
         std::fs::create_dir_all(old.parent().unwrap()).unwrap();
@@ -1064,7 +1088,7 @@ mod tests {
         })
         .to_string();
         std::fs::write(&old, &original).unwrap();
-        let profile = standard(&dir.path().join("RustCap"));
+        let profile = standard(&dir.path().join("RustCapX"));
         let prefs = profile.load().unwrap();
         assert_eq!(prefs.duration_s, 91);
         assert_eq!(prefs.recordings, dir.path().join("Captures"));
@@ -1082,6 +1106,72 @@ mod tests {
     }
 
     #[test]
+    fn rustcapx_prefers_the_latest_readable_standard_profile_and_preserves_unknown_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = standard(&dir.path().join("CapFrameX-Rust"));
+        let old = standard(&dir.path().join("RustCap"));
+        let current = standard(&dir.path().join("RustCapX"));
+        let original = json!({
+            "recordings": dir.path().join("Custom library"),
+            "duration_s": 45, "game_shortcut": true, "updates": "on_exit",
+            "layout": {"scale": 1.5}, "future": {"enabled": true}
+        });
+        for profile in [&first, &old] {
+            std::fs::create_dir_all(profile.file.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&first.file, r#"{"duration_s":11}"#).unwrap();
+        std::fs::write(&old.file, "invalid").unwrap();
+        assert!(current.load().is_err());
+        std::fs::write(&old.file, original.to_string()).unwrap();
+        let loaded = current.load().unwrap();
+        assert_eq!(loaded.duration_s, 45);
+        assert!(loaded.game_shortcut);
+        assert_eq!(json!(loaded.layout)["scale"], 1.5);
+        assert_eq!(loaded.recordings, dir.path().join("Custom library"));
+        #[cfg(windows)]
+        assert_eq!(loaded.updates, super::super::updates::Mode::OnExit);
+        assert!(!current.file.exists());
+        current.save_appearance(Appearance::Light).unwrap();
+        let mut expected = original.clone();
+        expected["appearance"] = json!("light");
+        assert_eq!(content(&current), expected);
+        assert_eq!(content(&old), original);
+        assert_eq!(current.load().unwrap().appearance, Appearance::Light);
+    }
+
+    #[test]
+    fn rustcapx_keeps_portable_paths_local_across_two_upgrades() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::portable(&dir.path().join("rustcapx.exe"));
+        let first = dir.path().join("CapFrameX-Data");
+        let old = dir.path().join("RustCap-Data");
+        for folder in [&first, &old] {
+            std::fs::create_dir_all(folder.join("Recordings")).unwrap();
+        }
+        let original = json!({
+            "recordings": dir.path().join("External"),
+            "presentmon": dir.path().join("External.exe"),
+            "duration_s": 47, "other": 19
+        })
+        .to_string();
+        std::fs::write(first.join("preferences.json"), "{}").unwrap();
+        let previous = old.join("preferences.json");
+        std::fs::write(&previous, &original).unwrap();
+        let prefs = profile.load().unwrap();
+        assert_eq!(prefs.recordings, old.join("Recordings"));
+        assert!(prefs.presentmon.is_none());
+        assert_eq!(prefs.duration_s, 47);
+        assert!(!profile.file.exists());
+        profile.save_appearance(Appearance::Light).unwrap();
+        assert_eq!(
+            content(&profile),
+            json!({"duration_s": 47, "appearance": "light", "other": 19})
+        );
+        assert_eq!(std::fs::read_to_string(previous).unwrap(), original);
+        assert_eq!(profile.load().unwrap().recordings, old.join("Recordings"));
+    }
+
+    #[test]
     fn portable_upgrade_keeps_the_old_library_and_ignores_external_paths() {
         let dir = tempfile::tempdir().unwrap();
         let previous = dir.path().join("CapFrameX-Data");
@@ -1093,7 +1183,7 @@ mod tests {
         })
         .to_string();
         std::fs::write(previous.join("preferences.json"), &original).unwrap();
-        let profile = Profile::portable(&dir.path().join("rustcap.exe"));
+        let profile = Profile::portable(&dir.path().join("rustcapx.exe"));
         let prefs = profile.load().unwrap();
         assert_eq!(prefs.duration_s, 47);
         assert!(prefs.presentmon.is_none());
@@ -1102,7 +1192,7 @@ mod tests {
         profile.save_layout(&prefs.layout).unwrap();
         assert_eq!(
             profile.file,
-            dir.path().join("RustCap-Data/preferences.json")
+            dir.path().join("RustCapX-Data/preferences.json")
         );
         assert!(content(&profile).get("presentmon").is_none());
         assert!(content(&profile).get("recordings").is_none());
@@ -1110,18 +1200,18 @@ mod tests {
             std::fs::read_to_string(previous.join("preferences.json")).unwrap(),
             original
         );
-        std::fs::create_dir_all(dir.path().join("RustCap-Data/Recordings")).unwrap();
+        std::fs::create_dir_all(dir.path().join("RustCapX-Data/Recordings")).unwrap();
         assert_eq!(
             profile.load().unwrap().recordings,
-            dir.path().join("RustCap-Data/Recordings")
+            dir.path().join("RustCapX-Data/Recordings")
         );
     }
 
     #[test]
-    fn a_rustcap_profile_created_after_loading_the_old_preview_is_protected() {
+    fn a_rustcapx_profile_created_after_loading_the_old_preview_is_protected() {
         let dir = tempfile::tempdir().unwrap();
-        let portable = Profile::portable(&dir.path().join("rustcap.exe"));
-        let old = portable.previous_file().unwrap();
+        let portable = Profile::portable(&dir.path().join("rustcapx.exe"));
+        let old = dir.path().join("RustCap-Data/preferences.json");
         std::fs::create_dir_all(old.parent().unwrap()).unwrap();
         std::fs::write(&old, "{}").unwrap();
         let prefs = portable.load().unwrap();
@@ -1134,12 +1224,12 @@ mod tests {
     #[test]
     fn portable_profiles_follow_the_executable_and_never_restore_a_program_to_launch() {
         let dir = tempfile::tempdir().unwrap();
-        let old = Profile::portable(&dir.path().join("first/rustcap.exe"));
-        let other = Profile::portable(&dir.path().join("second/rustcap.exe"));
+        let old = Profile::portable(&dir.path().join("first/rustcapx.exe"));
+        let other = Profile::portable(&dir.path().join("second/rustcapx.exe"));
         let mut settings = old.load().unwrap();
         assert_eq!(
             settings.recordings,
-            dir.path().join("first/RustCap-Data/Recordings")
+            dir.path().join("first/RustCapX-Data/Recordings")
         );
         assert!(!old.file.exists());
         settings.recordings = dir.path().join("arbitrary");
@@ -1154,7 +1244,7 @@ mod tests {
         assert_eq!(moved.duration_s, 180);
         assert_eq!(
             moved.recordings,
-            dir.path().join("second/RustCap-Data/Recordings")
+            dir.path().join("second/RustCapX-Data/Recordings")
         );
         assert!(moved.presentmon.is_none());
     }
@@ -1225,7 +1315,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for profile in [
             standard(dir.path()),
-            Profile::portable(&dir.path().join("rustcap.exe")),
+            Profile::portable(&dir.path().join("rustcapx.exe")),
         ] {
             let mut settings = profile.load().unwrap();
             settings.shortcuts.capture = platform::Shortcut {
@@ -1413,7 +1503,7 @@ mod tests {
     #[test]
     fn a_portable_save_drops_the_paths_of_another_computer() {
         let dir = tempfile::tempdir().unwrap();
-        let profile = Profile::portable(&dir.path().join("rustcap.exe"));
+        let profile = Profile::portable(&dir.path().join("rustcapx.exe"));
         std::fs::create_dir_all(profile.file.parent().unwrap()).unwrap();
         let stored = json!({
             "recordings": dir.path().join("Captures"),

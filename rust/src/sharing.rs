@@ -305,12 +305,12 @@ mod tests {
         let extended = serde_json::to_vec_pretty(&extended).unwrap();
         use sha2::{Digest, Sha256};
         let id = format!("{:x}", Sha256::digest(&extended));
-        let incoming = sync.path().join(format!("rustcap-run-{id}.rustcap.json"));
+        let incoming = sync.path().join(format!("rustcapx-run-{id}.rustcapx.json"));
         crate::storage::write_new(&incoming, &extended).unwrap();
         let unsafe_copy = sync.path().join("loopback.json");
         assert!(receive(folder, &id, Some(&unsafe_copy)).is_err());
         assert!(!unsafe_copy.exists());
-        let copy = folder.join("local.rustcap.json");
+        let copy = folder.join("local.rustcapx.json");
         assert_eq!(receive(folder, &id, Some(&copy)).unwrap(), data);
         assert_eq!(std::fs::read(&copy).unwrap(), extended);
         assert!(receive(folder, &id, Some(&copy)).is_err());

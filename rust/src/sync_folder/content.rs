@@ -1,6 +1,6 @@
 //! The names of shared files. A name is the kind of a file and the SHA-256 of its content.
 
-use super::{Kind, MAX_RUN_BYTES, MAX_SUMMARY_BYTES};
+use super::{Kind, MAX_RUN_BYTES, MAX_SUMMARY_BYTES, Naming};
 use serde::{Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
@@ -63,15 +63,17 @@ impl Serialize for ContentId {
 
 impl Kind {
     /// What stands before and after the ID.
-    fn affixes(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Summary => ("rustcap-summary-", ".json"),
-            Self::FullRun => ("rustcap-run-", ".rustcap.json"),
+    fn affixes(self, naming: Naming) -> (&'static str, &'static str) {
+        match (naming, self) {
+            (Naming::Current, Self::Summary) => ("rustcapx-summary-", ".json"),
+            (Naming::Current, Self::FullRun) => ("rustcapx-run-", ".rustcapx.json"),
+            (Naming::Previous, Self::Summary) => ("rustcap-summary-", ".json"),
+            (Naming::Previous, Self::FullRun) => ("rustcap-run-", ".rustcap.json"),
         }
     }
 
-    pub(super) fn file_name(self, id: ContentId) -> String {
-        let (start, end) = self.affixes();
+    pub(super) fn file_name(self, id: ContentId, naming: Naming) -> String {
+        let (start, end) = self.affixes(naming);
         format!("{start}{id}{end}")
     }
 
@@ -85,10 +87,10 @@ impl Kind {
 
 /// The kind and the ID in a name from a folder. `None` for every name that [`Kind::file_name`] does
 /// not give, such as the copies a sync program makes of a conflict.
-pub(super) fn parse_name(name: &OsStr) -> Option<(Kind, ContentId)> {
+pub(super) fn parse_name(name: &OsStr, naming: Naming) -> Option<(Kind, ContentId)> {
     let name = name.to_str()?;
     [Kind::Summary, Kind::FullRun].into_iter().find_map(|kind| {
-        let (start, end) = kind.affixes();
+        let (start, end) = kind.affixes(naming);
         let digits = name.strip_prefix(start)?.strip_suffix(end)?;
         Some((kind, ContentId::parse(digits)?))
     })
@@ -115,26 +117,34 @@ mod tests {
     fn only_names_of_this_module_are_known() {
         let id = ContentId::of(b"abc");
         for kind in [Kind::Summary, Kind::FullRun] {
-            let name = kind.file_name(id);
-            assert_eq!(parse_name(name.as_ref()), Some((kind, id)), "{name}");
+            for naming in [Naming::Current, Naming::Previous] {
+                let name = kind.file_name(id, naming);
+                assert_eq!(
+                    parse_name(name.as_ref(), naming),
+                    Some((kind, id)),
+                    "{name}"
+                );
+            }
         }
         let digits = id.to_string();
         for name in [
             "notes.txt".to_owned(),
-            "rustcap-run-.rustcap.json".to_owned(),
-            format!("rustcap-run-{}.rustcap.json", digits.to_uppercase()),
-            format!("rustcap-run-{}.rustcap.json", &digits[1..]),
-            format!("rustcap-run-{digits}0.rustcap.json"),
-            format!("rustcap-run-+{}.rustcap.json", &digits[1..]),
-            format!("rustcap-run-{digits}.json"),
-            format!("rustcap-run-{digits}.rustcap.json.tmp"),
-            format!("rustcap-run-{digits} (1).rustcap.json"),
-            format!("rustcap-run-{digits}.sync-conflict-20261230-041500-ABCDEFG.rustcap.json"),
-            format!("rustcap-summary-{digits}-JANE-PC.json"),
-            format!("~syncthing~rustcap-run-{digits}.rustcap.json.tmp"),
-            format!("../rustcap-run-{digits}.rustcap.json"),
+            "rustcapx-run-.rustcapx.json".to_owned(),
+            format!("rustcapx-run-{}.rustcapx.json", digits.to_uppercase()),
+            format!("rustcapx-run-{}.rustcapx.json", &digits[1..]),
+            format!("rustcapx-run-{digits}0.rustcapx.json"),
+            format!("rustcapx-run-+{}.rustcapx.json", &digits[1..]),
+            format!("rustcapx-run-{digits}.json"),
+            format!("rustcapx-run-{digits}.rustcapx.json.tmp"),
+            format!("rustcapx-run-{digits} (1).rustcapx.json"),
+            format!("rustcapx-run-{digits}.sync-conflict-20261230-041500-ABCDEFG.rustcapx.json"),
+            format!("rustcapx-summary-{digits}-JANE-PC.json"),
+            format!("~syncthing~rustcapx-run-{digits}.rustcapx.json.tmp"),
+            format!("../rustcapx-run-{digits}.rustcapx.json"),
         ] {
-            assert_eq!(parse_name(name.as_ref()), None, "{name}");
+            assert_eq!(parse_name(name.as_ref(), Naming::Current), None, "{name}");
+            let old = name.replace("rustcapx", "rustcap");
+            assert_eq!(parse_name(old.as_ref(), Naming::Previous), None, "{old}");
         }
     }
 }

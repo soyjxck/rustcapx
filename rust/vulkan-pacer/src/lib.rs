@@ -1,7 +1,7 @@
 //! An explicit Vulkan layer that limits how often an application presents.
 //!
-//! The application asks for it twice. It enables `VK_LAYER_RUSTCAP_frame_pacer` by name when it
-//! creates its instance, and at that moment its environment holds a valid `RUSTCAP_VULKAN_FPS`.
+//! The application asks for it twice. It enables `VK_LAYER_RUSTCAPX_frame_pacer` by name when it
+//! creates its instance, and at that moment its environment holds a valid `RUSTCAPX_VULKAN_FPS`.
 //! Then every `vkQueuePresentKHR` waits for the pacer of its queue before it goes on to the next
 //! layer. Without a valid rate the application gets the next layer's present function, and nothing
 //! waits.

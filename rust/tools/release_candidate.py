@@ -1,4 +1,4 @@
-"""Prepare and check local RustCap candidates without building, signing or publishing.
+"""Prepare and check local RustCapX candidates without building, signing or publishing.
 
 Use the unsigned ZIP from rust/package.ps1 -Offline. Only assemble-signed asks Windows
 to check signatures and revocation online. The offline release command needs a pinned
@@ -117,13 +117,13 @@ def local_folder(folder):
 
 def signed_info(original, version, publisher):
     """Update only the three known unsigned fields from package.ps1."""
-    title = f"RustCap {version}, unsigned preview"
+    title = f"RustCapX {version}, unsigned preview"
     lines = original.decode("utf-8").split("\n")
     require(lines[:4] == [title, "", UNSIGNED_NOTE, ""], "Unexpected unsigned preview header")
     labels = [i for i, line in enumerate(lines) if line.startswith("Authenticode publisher:")]
     require(len(labels) == 1 and lines[labels[0]] == "Authenticode publisher: none",
             "Unexpected preview publisher field")
-    lines[0] = f"RustCap {version}, signed preview"
+    lines[0] = f"RustCapX {version}, signed preview"
     lines[2] = SIGNED_NOTE
     lines[labels[0]] = f"Authenticode publisher: {publisher}"
     return "\n".join(lines).encode()
@@ -132,9 +132,9 @@ def signed_info(original, version, publisher):
 def assemble(portable, preview, folder, publisher):
     local_folder(folder)
     require({path.name for path in folder.iterdir()} == package.BINARIES.keys(),
-            "Expected exactly the three signed RustCap programs")
+            "Expected exactly the three signed RustCapX programs")
     files = preview.copy()
-    version = portable.name.removeprefix("rustcap-").removesuffix("-x64-unsigned-preview.zip")
+    version = portable.name.removeprefix("rustcapx-").removesuffix("-x64-unsigned-preview.zip")
     files["BUILD-INFO.txt"] = signed_info(preview["BUILD-INFO.txt"], version, publisher)
     signed = {}
     for name in package.BINARIES:
@@ -216,7 +216,7 @@ def check_beta(args):
             source.write_new(snapshot.parent / name, data)
         result = package.run_powershell(ROOT / "rust/tools/sign_update.ps1",
                                         "-Verify", "-Package", snapshot)
-        expected = f"RustCap project signature verified for {digest}  {archive.name}"
+        expected = f"RustCapX project signature verified for {digest}  {archive.name}"
         require(result.returncode == 0 and not result.stderr.strip()
                 and result.stdout.splitlines() == [expected.encode()],
                 "Project signature verification did not confirm the pinned ZIP")

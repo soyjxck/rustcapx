@@ -61,7 +61,7 @@ fn stream(ms: f64, seconds: f64) -> Run {
 /// What the native source reports about 60 s, as in `native_capture::timeline`.
 fn native(covered_s: f64, end: &str) -> Value {
     json!({
-        "source": "RustCap (DXGI events)",
+        "source": "RustCapX (DXGI events)",
         "pid": 4711,
         "duration_s": 60.0,
         "covered_s": covered_s,
@@ -731,7 +731,7 @@ fn isolated_stray_returns_warn_without_excluding_an_entire_stream() {
 fn mixed_runtimes_use_the_requested_streams_return_tracking() {
     let mut report = native(60., "complete");
     report["results"] = json!("recorded");
-    report["source"] = json!("RustCap (DXGI and D3D9 events)");
+    report["source"] = json!("RustCapX (DXGI and D3D9 events)");
     report["return_tracking"] = json!({"DXGI":false, "D3D9":true});
     let mut run = stream(20., 60.);
     run.runtime = "DXGI".into();

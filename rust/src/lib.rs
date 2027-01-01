@@ -1,4 +1,4 @@
-//! RustCap. The desktop and CLI share one analysis and record model.
+//! RustCapX. The desktop and CLI share one analysis and record model.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod analysis;

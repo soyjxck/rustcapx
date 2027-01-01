@@ -12,7 +12,7 @@
 #define _CRT_SECURE_NO_WARNINGS /* For fopen. */
 #endif
 
-#include "rustcap_host.h"
+#include "rustcapx_host.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,9 +23,9 @@
 #define HUD_LEFT 16u
 #define HUD_TOP 16u
 
-/* What the HUD shows. A program can also read a file that the RustCap app exported. */
+/* What the HUD shows. A program can also read a file that the RustCapX app exported. */
 static const char LAYOUT[] =
-    "{\"format\": \"rustcap-layout\", \"version\": 1, \"layout\": {\"items\": ["
+    "{\"format\": \"rustcapx-layout\", \"version\": 1, \"layout\": {\"items\": ["
     "{\"metric\": \"fps\", \"show\": true}, {\"metric\": \"low1\", \"show\": true},"
     "{\"metric\": \"frame_time\", \"show\": true}, {\"metric\": \"graph\", \"show\": true},"
     "{\"metric\": \"cpu_busy\", \"show\": true}, {\"metric\": \"gpu_busy\", \"show\": true}"
@@ -42,7 +42,7 @@ static struct {
 } texture;
 
 /* The latest frame times, oldest first. */
-static double intervals[RUSTCAP_HOST_MAX_INTERVALS];
+static double intervals[RUSTCAPX_HOST_MAX_INTERVALS];
 static size_t interval_count;
 
 /* Stands for the scene. Every fourth frame takes four times the work of the others. */
@@ -83,7 +83,7 @@ static void draw_hud(void)
 }
 
 /* Stands for an upload. It copies, because the next call with the HUD takes the pixels back. */
-static int update_texture(const rustcap_host_image *image)
+static int update_texture(const rustcapx_host_image *image)
 {
     if (image->width != texture.width || image->height != texture.height) {
         /* A renderer creates another texture here. */
@@ -109,23 +109,23 @@ static void clear_texture(void)
 }
 
 /* Makes a new picture of the HUD. If that fails, none is left: old numbers would pass for new. */
-static int render_hud(rustcap_host_hud *hud)
+static int render_hud(rustcapx_host_hud *hud)
 {
     /* Invented numbers. A program takes them from its own timers and queries. */
-    static const rustcap_host_reading readings[] = {
-        {RUSTCAP_HOST_READING_CPU_BUSY_MS, 0, 2.5},
-        {RUSTCAP_HOST_READING_GPU_BUSY_MS, 0, 6.5},
+    static const rustcapx_host_reading readings[] = {
+        {RUSTCAPX_HOST_READING_CPU_BUSY_MS, 0, 2.5},
+        {RUSTCAPX_HOST_READING_GPU_BUSY_MS, 0, 6.5},
     };
-    rustcap_host_readout readout = RUSTCAP_HOST_READOUT_INIT;
-    rustcap_host_image image = RUSTCAP_HOST_IMAGE_INIT;
+    rustcapx_host_readout readout = RUSTCAPX_HOST_READOUT_INIT;
+    rustcapx_host_image image = RUSTCAPX_HOST_IMAGE_INIT;
     const char *reason;
 
     readout.intervals_ms = intervals;
     readout.interval_count = interval_count;
     readout.readings = readings;
     readout.reading_count = sizeof(readings) / sizeof(readings[0]);
-    if (rustcap_host_hud_render(hud, &readout, &image) != RUSTCAP_HOST_OK) {
-        reason = rustcap_host_last_error();
+    if (rustcapx_host_hud_render(hud, &readout, &image) != RUSTCAPX_HOST_OK) {
+        reason = rustcapx_host_last_error();
     } else if (!update_texture(&image)) {
         reason = "No memory for its texture";
     } else {
@@ -139,7 +139,7 @@ static int render_hud(rustcap_host_hud *hud)
 /* Adds a frame time. When there is no room left, the oldest one goes. */
 static void keep_interval(double interval_ms)
 {
-    if (interval_count == RUSTCAP_HOST_MAX_INTERVALS) {
+    if (interval_count == RUSTCAPX_HOST_MAX_INTERVALS) {
         interval_count--;
         memmove(intervals, intervals + 1, interval_count * sizeof(intervals[0]));
     }
@@ -147,7 +147,7 @@ static void keep_interval(double interval_ms)
 }
 
 /* The loop of a program. hud may be null. */
-static int run(rustcap_host_pacer *pacer, rustcap_host_hud *hud, double rate, long frames)
+static int run(rustcapx_host_pacer *pacer, rustcapx_host_hud *hud, double rate, long frames)
 {
     const long hud_period = (long)(rate / 8.0) + 1; /* Eight pictures per second. */
     double total_ms = 0.0, waited_ms = 0.0, latest_ms = 0.0;
@@ -155,7 +155,7 @@ static int run(rustcap_host_pacer *pacer, rustcap_host_hud *hud, double rate, lo
     long frame, measured = 0;
 
     for (frame = 0; frame < frames; frame++) {
-        rustcap_host_pace_sample sample = RUSTCAP_HOST_PACE_SAMPLE_INIT;
+        rustcapx_host_pace_sample sample = RUSTCAPX_HOST_PACE_SAMPLE_INIT;
 
         /* Read the input, simulate and draw. The last picture of the HUD goes over every frame. */
         draw_scene(frame);
@@ -170,8 +170,8 @@ static int run(rustcap_host_pacer *pacer, rustcap_host_hud *hud, double rate, lo
             hud = NULL;
         }
 
-        if (rustcap_host_pacer_wait(pacer, &sample) != RUSTCAP_HOST_OK) {
-            fprintf(stderr, "The limiter failed: %s\n", rustcap_host_last_error());
+        if (rustcapx_host_pacer_wait(pacer, &sample) != RUSTCAPX_HOST_OK) {
+            fprintf(stderr, "The limiter failed: %s\n", rustcapx_host_last_error());
             return 0;
         }
         /* A renderer presents the frame here. */
@@ -246,20 +246,20 @@ int main(int argc, char **argv)
 {
     const double rate = argc > 1 ? atof(argv[1]) : 120.0;
     const long frames = argc > 2 ? atol(argv[2]) : 240;
-    rustcap_host_pacer *pacer = NULL;
-    rustcap_host_hud *hud = NULL;
+    rustcapx_host_pacer *pacer = NULL;
+    rustcapx_host_hud *hud = NULL;
     int is_done;
 
-    printf("rustcap_host %s\n", rustcap_host_version());
-    if (rustcap_host_pacer_create(RUSTCAP_HOST_ABI_VERSION, rate, &pacer) != RUSTCAP_HOST_OK) {
-        fprintf(stderr, "No limiter: %s\n", rustcap_host_last_error());
+    printf("rustcapx_host %s\n", rustcapx_host_version());
+    if (rustcapx_host_pacer_create(RUSTCAPX_HOST_ABI_VERSION, rate, &pacer) != RUSTCAPX_HOST_OK) {
+        fprintf(stderr, "No limiter: %s\n", rustcapx_host_last_error());
         return EXIT_FAILURE;
     }
     /* A program can do without a HUD. Some builds of the library have none. */
-    if (rustcap_host_hud_create(RUSTCAP_HOST_ABI_VERSION, &hud) != RUSTCAP_HOST_OK) {
-        fprintf(stderr, "No HUD: %s\n", rustcap_host_last_error());
-    } else if (rustcap_host_hud_set_layout(hud, LAYOUT, sizeof(LAYOUT) - 1) != RUSTCAP_HOST_OK) {
-        fprintf(stderr, "The HUD has its standard layout: %s\n", rustcap_host_last_error());
+    if (rustcapx_host_hud_create(RUSTCAPX_HOST_ABI_VERSION, &hud) != RUSTCAPX_HOST_OK) {
+        fprintf(stderr, "No HUD: %s\n", rustcapx_host_last_error());
+    } else if (rustcapx_host_hud_set_layout(hud, LAYOUT, sizeof(LAYOUT) - 1) != RUSTCAPX_HOST_OK) {
+        fprintf(stderr, "The HUD has its standard layout: %s\n", rustcapx_host_last_error());
     }
 
     is_done = run(pacer, hud, rate, frames);
@@ -270,8 +270,8 @@ int main(int argc, char **argv)
         }
     }
 
-    rustcap_host_hud_destroy(hud);
-    rustcap_host_pacer_destroy(pacer);
+    rustcapx_host_hud_destroy(hud);
+    rustcapx_host_pacer_destroy(pacer);
     free(texture.pixels);
     return is_done ? EXIT_SUCCESS : EXIT_FAILURE;
 }

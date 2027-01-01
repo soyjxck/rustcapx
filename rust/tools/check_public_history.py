@@ -40,7 +40,14 @@ def git(root, *args, data=b""):
     return result.stdout
 
 
-PRIVATE = re.compile(r"(?:^|/)(?:(?:target|review|portable|rustcap-data|logs|__pycache__)/|"
+# Previous synthetic screenshots remain in history. Only the current pins in
+# source_bundle are allowed at HEAD, including in the distributed source ZIP.
+HISTORICAL_SCREENSHOTS = {
+    "docs/media/analysis-dark.png": "b93b1f0d70c6467bafe0d98f2d53ee63b7d306de89a6649ca401974762051580",
+    "docs/media/analysis-light.png": "8c748ec880578965d45b8121994773a996246eeaa3883eb8c01935941a80d9b1"
+}
+
+PRIVATE = re.compile(r"(?:^|/)(?:(?:target|review|portable|rustcapx?-data|logs|__pycache__)/|"
                      r"(?:secrets?|credentials?|passwords?|id_rsa|id_ed25519)(?:[./]|$))", re.I)
 CREDENTIAL = re.compile(
     rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|"
@@ -135,7 +142,9 @@ def audit(repo):
         if kind == b"blob":
             digests[oid] = digest
             if name in source.FONTS or name in source.SCREENSHOTS:
-                require(digest in (source.FONTS.get(name), source.SCREENSHOTS.get(name)),
+                historical = current.get(name, (None, None))[1] != oid
+                require(digest in (source.FONTS.get(name), source.SCREENSHOTS.get(name))
+                        or (historical and digest == HISTORICAL_SCREENSHOTS.get(name)),
                         "A historical binary is not a reviewed asset.")
                 continue
             require(source.is_text(body), "Unexpected binary data in history.")

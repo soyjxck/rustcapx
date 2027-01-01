@@ -54,7 +54,7 @@ impl Surface {
     pub(super) fn new() -> Result<Self> {
         // This private class belongs to the desktop executable for its entire lifetime.
         static REGISTERED: Mutex<bool> = Mutex::new(false);
-        let class = w!("RustCap.FloatingHud");
+        let class = w!("RustCapX.FloatingHud");
         // SAFETY: null requests the current executable. The returned module is borrowed.
         let instance = unsafe { GetModuleHandleW(null()) };
         if instance.is_null() {
@@ -84,7 +84,7 @@ impl Surface {
             CreateWindowExW(
                 STYLES,
                 class,
-                w!("RustCap HUD"),
+                w!("RustCapX HUD"),
                 WS_POPUP,
                 0,
                 0,

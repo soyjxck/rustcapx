@@ -84,9 +84,9 @@
 //! A session belongs to Windows, not to the program that started it. Dropping a capture ends it
 //! before the drop returns, so a program has to drop its captures before it exits, also when it
 //! uses [`std::process::exit`]. One that is killed leaves its session behind until Windows shuts
-//! down or `logman stop "<name>" -ets` ends it. The name starts with `RustCap-DXGI-`. Such a
+//! down or `logman stop "<name>" -ets` ends it. The name starts with `RustCapX-DXGI-`. Such a
 //! session records nothing once the recorded process has exited, but it remains one of the eight
-//! that Windows lets record each enabled provider at the same time. RustCap never ends a session
+//! that Windows lets record each enabled provider at the same time. RustCapX never ends a session
 //! that it did not start itself.
 
 use crate::model::{Run, Session};

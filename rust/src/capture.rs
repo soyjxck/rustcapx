@@ -216,7 +216,7 @@ fn session_name() -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     format!(
-        "RustCap-{}-{:x}-{}",
+        "RustCapX-{}-{:x}-{}",
         process::id(),
         time.as_millis(),
         CAPTURES.fetch_add(1, Ordering::Relaxed)
@@ -509,7 +509,7 @@ fn no_frame(pid: u32, outcome: &Outcome) -> String {
     let seconds = FIRST_FRAME_WAIT.as_secs();
     match outcome.end {
         End::Stopped => format!(
-            "Capture stopped before RustCap received a frame from PresentMon for process {pid}. \
+            "Capture stopped before RustCapX received a frame from PresentMon for process {pid}. \
              Initial results can take several seconds. Wait for the first frame before stopping"
         ),
         End::TargetExited => format!("Process {pid} exited without a usable frame from PresentMon"),

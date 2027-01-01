@@ -34,7 +34,7 @@ pub fn run(paths: &[PathBuf]) -> Result<()> {
 /// The client supplies grants at process creation. No RPC can grant new access.
 #[derive(clap::Parser, Default)]
 #[command(
-    name = "rustcap-mcp",
+    name = "rustcapx-mcp",
     version,
     about = "Analyze selected frame recordings via local MCP over stdio"
 )]
@@ -75,7 +75,7 @@ fn listen(server: Server) -> Result<()> {
 
 fn load(paths: &[PathBuf]) -> Result<Vec<Session>> {
     if paths.is_empty() {
-        bail!("No capture to serve\n\nUsage: rustcap-mcp <capture file>...");
+        bail!("No capture to serve\n\nUsage: rustcapx-mcp <capture file>...");
     }
     ensure!(
         paths.len() <= MAX_SESSIONS,

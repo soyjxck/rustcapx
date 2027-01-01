@@ -400,7 +400,7 @@ mod tests {
     use std::fs;
 
     fn desktop(dir: &tempfile::TempDir) -> Desktop {
-        let profile = Profile::portable(&dir.path().join("rustcap.exe"));
+        let profile = Profile::portable(&dir.path().join("rustcapx.exe"));
         Desktop {
             prefs: profile.load().unwrap(),
             profile,

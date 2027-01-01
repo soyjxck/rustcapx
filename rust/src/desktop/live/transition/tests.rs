@@ -151,11 +151,11 @@ fn distinguish_hud_off_from_changing_it_during_a_measurement() {
             if allowed { None } else { Some(false) }
         );
         assert_eq!(
-            done.data.metadata["rustcap_desktop"]["hud_requested"],
+            done.data.metadata["rustcapx_desktop"]["hud_requested"],
             if allowed { "changed" } else { "off" }
         );
         assert_eq!(
-            done.data.metadata["rustcap_desktop"]["obs_requested"],
+            done.data.metadata["rustcapx_desktop"]["obs_requested"],
             false
         );
     }

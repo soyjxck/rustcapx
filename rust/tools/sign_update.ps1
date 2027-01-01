@@ -44,12 +44,12 @@ if ($Initialize -or $PublicKey) {
 }
 
 $code = [IO.File]::ReadAllText((Join-Path $root 'rust\src\desktop\updates\verify.ps1'))
-$pins = [regex]::Matches($code, '(?m)^\$rustCapPublicKey = ''([a-zA-Z0-9+/]{96})''\r?$')
+$pins = [regex]::Matches($code, '(?m)^\$rustCapXPublicKey = ''([a-zA-Z0-9+/]{96})''\r?$')
 if ($pins.Count -ne 1) { throw 'Expected one embedded project key.' }
 $pin = $pins[0].Groups[1].Value
 $file = Get-Item -LiteralPath $Package
 if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-    $file.Name -cnotmatch '\Arustcap-\d+\.\d+\.\d+-x64-(?:unsigned|signed)-preview\.zip\z') {
+    $file.Name -cnotmatch '\Arustcapx-\d+\.\d+\.\d+-x64-(?:unsigned|signed)-preview\.zip\z') {
     throw 'Expected the portable ZIP produced by the packager.'
 }
 $sidecar = $file.FullName + '.sig'
@@ -69,7 +69,7 @@ try {
         $key = [Security.Cryptography.CngKey]::Open($keyName, $provider)
         try {
             if (![Convert]::ToBase64String($key.Export($format)).Equals($pin)) {
-                throw 'This Windows account does not hold the key pinned in RustCap.'
+                throw 'This Windows account does not hold the key pinned in RustCapX.'
             }
             $signer = [Security.Cryptography.ECDsaCng]::new($key)
             try { $signature = $signer.SignHash($hash) } finally { $signer.Dispose() }
@@ -88,7 +88,7 @@ try {
         $verifier = [Security.Cryptography.ECDsaCng]::new($public)
         try {
             if ($signature.Length -ne 64 -or !$verifier.VerifyHash($hash, $signature)) {
-                throw 'Invalid RustCap project signature.'
+                throw 'Invalid RustCapX project signature.'
             }
         } finally { $verifier.Dispose() }
     } finally { $public.Dispose() }
@@ -96,5 +96,5 @@ try {
         $outputFile = [IO.File]::Open($sidecar, 'CreateNew', 'Write', 'None')
         try { $outputFile.Write($signature, 0, 64) } finally { $outputFile.Dispose() }
     }
-    Write-Output "RustCap project signature verified for $hex  $($file.Name)"
+    Write-Output "RustCapX project signature verified for $hex  $($file.Name)"
 } finally { $archive.Dispose() }

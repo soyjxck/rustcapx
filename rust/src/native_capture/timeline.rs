@@ -362,7 +362,7 @@ impl Results {
             Self::Recorded => return None,
             Self::Missing => "Windows did not report how the Present calls ended.",
             Self::Unavailable => {
-                "This version of Windows describes the end of a Present call in a way RustCap \
+                "This version of Windows describes the end of a Present call in a way RustCapX \
                  does not know, so it was not recorded."
             }
         };
@@ -484,7 +484,7 @@ pub(super) fn session(account: Account, outcome: Outcome) -> Result<Session> {
     let mut calls = Metadata::from([("frames".to_owned(), Value::from(frames))]);
     calls.extend(counts(&total).map(|(name, count)| (name.to_owned(), Value::from(count))));
     let mut capture = json!({
-        "source": format!("RustCap ({source} events)"),
+        "source": format!("RustCapX ({source} events)"),
         "frame": format!(
             "The start of a {api} Present call, {} {runtime} refused it. Whether the frame was \
              displayed is unknown, and frames that a frame generation presents are not told apart.",
@@ -576,7 +576,7 @@ fn cut_short(end: End, frames: usize) -> Option<String> {
         End::Complete | End::Stopped => None,
         End::FrameLimit => Some(format!("it holds {frames} frames, the most it can")),
         End::SessionEnded => {
-            Some("the trace session ended, although RustCap did not stop it".to_owned())
+            Some("the trace session ended, although RustCapX did not stop it".to_owned())
         }
         End::TargetExited => Some("the process exited".to_owned()),
     }
@@ -618,7 +618,7 @@ fn no_frame(
         }
         End::SessionEnded => format!(
             "The trace session ended before {application} ({pid}) presented through {api}, \
-             although RustCap did not stop it."
+             although RustCapX did not stop it."
         ),
         End::Complete | End::FrameLimit => format!(
             "{application} ({pid}) presented no frame through {api} within {covered_s:.1} s."
@@ -1195,7 +1195,7 @@ mod tests {
             (End::FrameLimit, "it holds 2 frames, the most it can"),
             (
                 End::SessionEnded,
-                "the trace session ended, although RustCap did not stop it",
+                "the trace session ended, although RustCapX did not stop it",
             ),
             (End::TargetExited, "the process exited"),
         ] {

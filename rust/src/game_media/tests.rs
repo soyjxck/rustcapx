@@ -215,7 +215,7 @@ fn screenshot_is_one_frame_even_on_a_continuous_feed() -> Result<()> {
     assert_eq!((saved.frames, saved.dimensions), (1, [160, 96]));
     assert_eq!(saved.path.parent(), Some(dir.path()));
     let name = saved.path.file_name().unwrap().to_str().unwrap();
-    assert!(name.starts_with("RustCap-") && name.ends_with(".png"));
+    assert!(name.starts_with("RustCapX-") && name.ends_with(".png"));
     assert_eq!(fs::read_dir(dir.path())?.count(), 1);
     let bytes = fs::read(saved.path)?;
     assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");

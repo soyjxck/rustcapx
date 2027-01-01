@@ -17,7 +17,7 @@ const PRIVATE: &str = "PRIVATE";
 
 /// What the second run of [`record`] gives, and all that a summary may hold.
 const SUMMARY: &str = r#"{
-  "format": "rustcap-shared-summary",
+  "format": "rustcapx-shared-summary",
   "version": 1,
   "note": "Stock settings",
   "synthetic": false,
@@ -150,7 +150,9 @@ fn only_item(folder: &SyncFolder) -> Item {
 
 /// Puts a file with any content into the shared folder, under the name that fits it.
 fn plant(folder: &SyncFolder, kind: Kind, content: &[u8]) -> PathBuf {
-    let path = folder.path().join(kind.file_name(ContentId::of(content)));
+    let path = folder
+        .path()
+        .join(kind.file_name(ContentId::of(content), folder.naming));
     fs::create_dir_all(folder.path()).unwrap();
     fs::write(&path, content).unwrap();
     path
@@ -167,6 +169,47 @@ fn link_folder(original: &Path, link: &Path) {
         command.arg("-s").arg(original).arg(link);
         assert!(command.status().unwrap().success());
     }
+}
+
+#[test]
+fn choosing_a_previous_inbox_keeps_its_files_and_ids() {
+    let computer = Computer::new();
+    let old = computer.picked.join("RustCap-Share");
+    fs::create_dir(&old).unwrap();
+    let record = record();
+    let summary = SUMMARY.replace("rustcapx-shared-summary", "rustcap-shared-summary");
+    let summary_id = ContentId::of(summary.as_bytes());
+    let archive = archive::encode(&archive::select(&record, 1).unwrap()).unwrap();
+    let run_id = ContentId::of(&archive);
+    let run_path = old.join(format!("rustcap-run-{run_id}.rustcap.json"));
+    fs::write(
+        old.join(format!("rustcap-summary-{summary_id}.json")),
+        &summary,
+    )
+    .unwrap();
+    fs::write(&run_path, &archive).unwrap();
+
+    // Selecting the parent never opts in to a second inbox.
+    assert!(computer.folder().list().unwrap().items.is_empty());
+    let folder = SyncFolder::open(&old).unwrap();
+    let listing = folder.list().unwrap();
+    assert_eq!(listing.items.len(), 2);
+    let item = listing.find(&summary_id.short()).unwrap();
+    assert_eq!(folder.read_summary(item).unwrap().note, "Stock settings");
+    let preview = folder
+        .preview_summary(&record, 1, "Stock settings")
+        .unwrap();
+    assert_eq!(preview.presence(), Presence::Identical);
+    let run = listing.find(&run_id.short()).unwrap();
+    let import = folder.preview_import(run, &computer.library).unwrap();
+    assert_eq!(fs::read(import.apply().unwrap().path).unwrap(), archive);
+    assert_eq!(
+        folder.preview_full_run(&record, 1).unwrap().presence(),
+        Presence::Identical
+    );
+    fs::write(&run_path, b"changed").unwrap();
+    assert!(folder.read_run(run).is_err());
+    assert!(!computer.folder().path().exists());
 }
 
 #[test]
@@ -392,7 +435,12 @@ fn a_listing_takes_only_own_files_of_a_possible_size() {
     }
     fs::write(folder.path().join("PRIVATE notes.txt"), "text").unwrap();
     let id = ContentId::of(b"folder");
-    fs::create_dir(folder.path().join(Kind::FullRun.file_name(id))).unwrap();
+    fs::create_dir(
+        folder
+            .path()
+            .join(Kind::FullRun.file_name(id, folder.naming)),
+    )
+    .unwrap();
 
     let listing = folder.list().unwrap();
     let found: Vec<_> = listing

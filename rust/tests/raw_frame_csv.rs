@@ -4,8 +4,8 @@
 //! `RecordManager.ConvertPresentDataLinesToSessionRun` and `FileRecordInfo.StandardIsValid` of
 //! version 1.9.3.3 do with the table.
 
-use rustcap::model::{Frame, Run, Session, StreamId};
-use rustcap::{csv_import, export};
+use rustcapx::model::{Frame, Run, Session, StreamId};
+use rustcapx::{csv_import, export};
 use serde_json::json;
 
 /// The columns of a run in which every frame says whether it was dropped.

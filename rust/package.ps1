@@ -2,10 +2,10 @@
 
 <#
 .SYNOPSIS
-    Builds RustCap and packs a portable ZIP, unsigned unless you name your certificate.
+    Builds RustCapX and packs a portable ZIP, unsigned unless you name your certificate.
 
 .DESCRIPTION
-    Compiles rustcap.exe, rustcap-cli.exe and rustcap-mcp.exe with one compiler job, checks the three
+    Compiles rustcapx.exe, rustcapx-cli.exe and rustcapx-mcp.exe with one compiler job, checks the three
     files and packs them with the licenses, Cargo.lock and a dependency inventory. Every run writes to a
     new folder below target\portable. The script overwrites and deletes nothing, never starts the
     programs it builds, and does not install or publish anything.
@@ -67,7 +67,7 @@ $rustTarget = if ($LlvmMingw) { 'x86_64-pc-windows-gnullvm' } else { 'x86_64-pc-
 $cratesIo = 'registry+https://github.com/rust-lang/crates.io-index'
 
 # The programs of the package with their PE subsystem: 2 opens windows, 3 uses a console.
-$programs = [ordered]@{ 'rustcap.exe' = 2; 'rustcap-cli.exe' = 3; 'rustcap-mcp.exe' = 3 }
+$programs = [ordered]@{ 'rustcapx.exe' = 2; 'rustcapx-cli.exe' = 3; 'rustcapx-mcp.exe' = 3 }
 
 # The parts of Windows the programs may import, beside the API sets (api-ms-win-*). Any other DLL is
 # something the package does not contain: the VC++ runtime, an overlay, RTSS, NVML, .NET.
@@ -532,7 +532,7 @@ if ($git -and (Test-Path -LiteralPath (Join-Path $repositoryRoot '.git')))
 # Folders whose names must not end up in the programs: they contain the Windows user name. rustc
 # applies the last prefix that matches, so the general one comes first.
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-$localFolders = [ordered]@{ $env:USERPROFILE = 'home'; $cargoHome = 'cargo'; $repositoryRoot = 'rustcap' }
+$localFolders = [ordered]@{ $env:USERPROFILE = 'home'; $cargoHome = 'cargo'; $repositoryRoot = 'rustcapx' }
 
 # Both build options use Windows system DLLs only. For LLVM-MinGW, pin the
 # startup and runtime objects together with their notices. The Windows UCRT
@@ -590,12 +590,12 @@ $lock = @('--locked')
 if ($Offline) { $lock += '--offline' }
 
 $metadataArguments = @('metadata', '--format-version=1', "--filter-platform=$rustTarget") + $lock
-$buildArguments = @('build', '--release', '--jobs=1', "--target=$rustTarget", '--package=rustcap',
+$buildArguments = @('build', '--release', '--jobs=1', "--target=$rustTarget", '--package=rustcapx',
     '--message-format=json-render-diagnostics') + $lock
 $buildArguments += @($programs.Keys | ForEach-Object { "--bin=$($_.Replace('.exe', ''))" })
 
 # Compiler settings of the calling shell must not change the result. They are back afterwards. RUSTC
-# stands for RUSTC_WRAPPER and the like as well. It also matches every RUSTCAP_ variable, which is fine:
+# stands for RUSTC_WRAPPER and the like as well. It also matches every RUSTCAPX_ variable, which is fine:
 # no build step reads one.
 $callerEnvironment = @{}
 foreach ($name in @([Environment]::GetEnvironmentVariables().Keys))
@@ -625,7 +625,7 @@ try
         throw 'Review the eframe version and source before packaging.'
     }
     # Cargo uses the staged path in crate identities. A per-run GUID changes all three binaries.
-    $stage = 'target/rustcap-eframe-v1'
+    $stage = 'target/rustcapx-eframe-v1'
     $stagedCrate = [IO.Path]::GetFullPath((Join-Path $repositoryRoot "$stage/eframe-0.33.3"))
     $manifestArgument = '"' + $original[0].manifest_path + '"'
     $stageArguments = @('-B', '-X', 'utf8', 'rust/tools/stage_eframe.py',
@@ -658,7 +658,7 @@ if ((Get-SourceFingerprint) -ne $fingerprint)
 # those of build scripts and procedural macros do not.
 $built = @{}
 $compiled = @{}
-$app = @($metadata.packages | Where-Object { $_.name -ceq 'rustcap' })[0]
+$app = @($metadata.packages | Where-Object { $_.name -ceq 'rustcapx' })[0]
 $mapDirectory = $null
 $checkedEframe = $false
 $cLibraries = @()
@@ -800,7 +800,7 @@ foreach ($id in $crates)
         {
             throw "Review the bundled fonts and notices for $label."
         }
-        $credits = Get-EguiFontCredits $directory ($latin1.GetString($files['rustcap.exe']))
+        $credits = Get-EguiFontCredits $directory ($latin1.GetString($files['rustcapx.exe']))
         $assetHashes = @{
             'fonts\Hack-Regular.txt' = '1b7cf37d5c48d3727717e5cce59235cce6a38df1c873c84b2481450460c8eed5'
             'fonts\OFL.txt' = '249ecf510c4a2aab3dade0d1ecfd87e1921b3e383c1efb8a7855197f93bda971'
@@ -914,7 +914,7 @@ $eframeChange = 'eframe 0.33.3: omitted data/icon.png and disabled the fallback 
 $runtimeText = if ($LlvmMingw)
 {
     $body = [IO.File]::ReadAllText((Join-Path $noticeRoot 'llvm-mingw-NOTICE.txt')).Replace("`r`n", "`n")
-    if ((Get-Sha256 ([IO.MemoryStream]::new($utf8.GetBytes($body)))) -cne '925bd958a60249828f705d8a317fabec1d911e887fea0fc870d0d817431f2423')
+    if ((Get-Sha256 ([IO.MemoryStream]::new($utf8.GetBytes($body)))) -cne '6eb7ad7f8c5e2cfc6ca6fb52c295b965f77ac3b7f8f449398124e66774a1700f')
     {
         throw 'Review the LLVM-MinGW notices.'
     }
@@ -924,7 +924,7 @@ $runtimeText = if ($LlvmMingw)
 else { 'The programs include the static C runtime of Visual Studio, which has license terms of its own.' }
 
 $notices = @(
-    "Third-party licenses of RustCap $version"
+    "Third-party licenses of RustCapX $version"
     $eframeChange
     ''
     'Collected from the source packages and pinned upstream revisions in this build.'
@@ -953,7 +953,7 @@ $openPoints = if ($isSigned)
 else { 'Local build. Signing, hardware validation and redistribution review remain open.' }
 
 $buildInfo = @(
-    "RustCap $version, $kind preview"
+    "RustCapX $version, $kind preview"
     ''
     $openPoints
     ''
@@ -1032,7 +1032,7 @@ $files['SHA256SUMS.txt'] = $utf8.GetBytes(($checksums -join "`n") + "`n")
 $hashes['SHA256SUMS.txt'] = Get-Sha256 ([System.IO.MemoryStream]::new($files['SHA256SUMS.txt']))
 $names = @(ConvertTo-OrdinalOrder @($files.Keys))
 
-$folder = "rustcap-$version-x64-$kind-preview"
+$folder = "rustcapx-$version-x64-$kind-preview"
 $stage = Join-Path $run $folder
 [void][System.IO.Directory]::CreateDirectory($stage)
 foreach ($name in $names) { Write-NewFile (Join-Path $stage $name) $files[$name] }

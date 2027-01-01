@@ -4,17 +4,18 @@
 //! itself. The only texts of a record that are looked at are the runtime, which marks an example,
 //! and what tells generated frames. None of them is passed on.
 
-use super::{MAX_NOTE_CHARS, is_hidden};
+use super::{MAX_NOTE_CHARS, Naming, is_hidden};
 use crate::analysis;
 use crate::model::{Run, Timing};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-const FORMAT: &str = "rustcap-shared-summary";
+const FORMAT: &str = "rustcapx-shared-summary";
+const PREVIOUS_FORMAT: &str = "rustcap-shared-summary";
 /// Has to rise with every change of the fields. A summary of another version is refused.
 const VERSION: u32 = 1;
 
-const UNKNOWN: &str = "it is not a summary that this version of RustCap knows";
+const UNKNOWN: &str = "it is not a summary that this version of RustCapX knows";
 
 /// What the preview says about the rest of the record.
 pub(super) const LEFT_OUT: &str = "Left out: names, title, comment, date, hardware, sensors, IDs, \
@@ -69,7 +70,7 @@ pub struct SharedTiming {
 }
 
 impl SharedSummary {
-    pub(super) fn of(run: &Run, note: &str) -> Result<Self> {
+    pub(super) fn of(run: &Run, note: &str, naming: Naming) -> Result<Self> {
         let timings: Vec<SharedTiming> = [Timing::Present, Timing::Display, Timing::Application]
             .into_iter()
             // Without labels, application timing would repeat present timing.
@@ -83,7 +84,11 @@ impl SharedSummary {
             |(first_s, last_s), time_s| (first_s.min(time_s), last_s.max(time_s)),
         );
         Ok(Self {
-            format: FORMAT.to_owned(),
+            format: match naming {
+                Naming::Current => FORMAT,
+                Naming::Previous => PREVIOUS_FORMAT,
+            }
+            .to_owned(),
             version: VERSION,
             note: checked_note(note)?,
             synthetic: run.is_synthetic(),
@@ -105,7 +110,8 @@ impl SharedSummary {
     pub(super) fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let summary: Self = serde_json::from_slice(bytes).context(UNKNOWN)?;
         ensure!(
-            summary.format == FORMAT && summary.version == VERSION,
+            matches!(summary.format.as_str(), FORMAT | PREVIOUS_FORMAT)
+                && summary.version == VERSION,
             UNKNOWN
         );
         // Also refuses what this version would leave out without a word.
@@ -281,19 +287,19 @@ mod tests {
 
     #[test]
     fn a_result_that_would_be_one_frame_is_left_out() {
-        let few = SharedSummary::of(&run(&[10.0; 99]), "").unwrap();
+        let few = SharedSummary::of(&run(&[10.0; 99]), "", Naming::Current).unwrap();
         let [timing] = few.timings.as_slice() else {
             panic!("{few:?}")
         };
         assert_eq!((timing.frames, timing.avg_fps), (99, 100.0));
         assert_eq!((timing.p1_fps, timing.p99_ms), (None, None));
-        let more = SharedSummary::of(&run(&[10.0; 999]), "").unwrap();
+        let more = SharedSummary::of(&run(&[10.0; 999]), "", Naming::Current).unwrap();
         assert_eq!(more.timings[0].low1_fps, Some(100.0));
         assert_eq!(more.timings[0].low01_fps, None);
-        let many = SharedSummary::of(&run(&[10.0; 1000]), "").unwrap();
+        let many = SharedSummary::of(&run(&[10.0; 1000]), "", Naming::Current).unwrap();
         assert_eq!(many.timings[0].p999_ms, Some(10.0));
-        assert!(SharedSummary::of(&run(&[]), "").is_err());
-        assert!(SharedSummary::of(&run(&[0.0; 200]), "").is_err());
+        assert!(SharedSummary::of(&run(&[]), "", Naming::Current).is_err());
+        assert!(SharedSummary::of(&run(&[0.0; 200]), "", Naming::Current).is_err());
     }
 
     #[test]
@@ -306,7 +312,7 @@ mod tests {
             frame.display_ms = Some(20.0);
         }
         source.runtime = "Synthetic".into();
-        let summary = SharedSummary::of(&source, "").unwrap();
+        let summary = SharedSummary::of(&source, "", Naming::Current).unwrap();
         let rates: Vec<_> = summary
             .timings
             .iter()
@@ -344,7 +350,7 @@ mod tests {
             "/home/jane/captures",
             "~/captures",
             "https://example.com/jane",
-            "RustCap-game.exe-2026-12-30T013300.JSON",
+            "RustCapX-game.exe-2026-12-30T013300.JSON",
             "Game.exe stock",
             "two\nlines",
             "hidden\u{202e}text",
@@ -356,7 +362,7 @@ mod tests {
 
     #[test]
     fn only_the_own_format_is_read() {
-        let summary = SharedSummary::of(&run(&[10.0; 200]), "Stock").unwrap();
+        let summary = SharedSummary::of(&run(&[10.0; 200]), "Stock", Naming::Current).unwrap();
         let bytes = summary.to_bytes().unwrap();
         assert_eq!(SharedSummary::from_bytes(&bytes).unwrap(), summary);
         let text = String::from_utf8(bytes).unwrap();

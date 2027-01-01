@@ -1,7 +1,7 @@
 //! Contracts exercised by the legacy SessionCaptureData.LineWise enumerator.
 //! The separate tools/verify_legacy.py probe also executes the original reader.
-use rustcap::model::{Frame, Run, Session};
-use rustcap::session_json;
+use rustcapx::model::{Frame, Run, Session};
+use rustcapx::session_json;
 
 fn recording() -> Session {
     Session {

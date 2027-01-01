@@ -71,7 +71,7 @@ const QPC_CLOCK: u32 = 1;
 /// Longer than any name of [`session_name`], in UTF-16 units.
 const NAME_UNITS: usize = 128;
 /// So many names are tried. Each belongs to a session of another program or to one that a killed
-/// RustCap left behind.
+/// RustCapX left behind.
 const NAME_ATTEMPTS: usize = 16;
 /// How long the target may take to confirm that its events are on.
 const ENABLE_TIMEOUT_MS: u32 = 1000;
@@ -83,7 +83,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 const NO_RIGHTS: &str = "Windows denied trace access. An administrator account running normally \
                          may still lack access. Use an authorized elevated session or ask your \
-                         administrator about Performance Log Users. RustCap does not change permissions";
+                         administrator about Performance Log Users. RustCapX does not change permissions";
 
 /// An error with the words Windows has for a status.
 fn failure(what: &str, status: u32) -> anyhow::Error {
@@ -353,7 +353,7 @@ impl Properties {
 fn session_name() -> String {
     static NAMES: AtomicU32 = AtomicU32::new(1);
     let number = NAMES.fetch_add(1, Ordering::Relaxed);
-    format!("RustCap-DXGI-{}-{number}", process::id())
+    format!("RustCapX-DXGI-{}-{number}", process::id())
 }
 
 /// The trace session of one capture. It ends when this is dropped.
@@ -368,7 +368,7 @@ pub(super) struct Controller {
 
 impl Controller {
     /// Starts a new session. One that exists is never opened, changed or ended, not even if it has
-    /// the name of a RustCap that was killed.
+    /// the name of a RustCapX that was killed.
     pub(super) fn start() -> Result<Self> {
         for _ in 0..NAME_ATTEMPTS {
             let name = session_name();
@@ -395,7 +395,7 @@ impl Controller {
                 _ => return Err(failure("The trace session could not be started", status)),
             }
         }
-        bail!("Trace sessions with all names RustCap tried exist already")
+        bail!("Trace sessions with all names RustCapX tried exist already")
     }
 
     /// Lets only the chosen events of this provider in one process into the session.
@@ -1047,7 +1047,7 @@ mod tests {
 
         let (first, second) = (session_name(), session_name());
         assert_ne!(first, second);
-        assert!(first.starts_with("RustCap-DXGI-"));
+        assert!(first.starts_with("RustCapX-DXGI-"));
         assert!(wide(&first).len() <= NAME_UNITS);
         assert_eq!(wide("é"), [0xE9, 0]);
     }

@@ -1,4 +1,4 @@
-"""Review a verified RustCap Windows ZIP or audit the reviewed notices against cached crates.
+"""Review a verified RustCapX Windows ZIP or audit the reviewed notices against cached crates.
 
 Use verify_package.py separately for executable, source and publisher checks.
 This reads the ZIP, its .sha256 and local reference files. It never extracts,
@@ -50,8 +50,8 @@ COMBINED = {
 
 def read_package(path):
     """Bind the report and both sets of hashes to a single read of the archive."""
-    match = re.fullmatch(r"rustcap-(\d+\.\d+\.\d+)-x64-(unsigned|signed)-preview\.zip", path.name)
-    require(match, "Expected a portable RustCap x64 preview ZIP")
+    match = re.fullmatch(r"rustcapx-(\d+\.\d+\.\d+)-x64-(unsigned|signed)-preview\.zip", path.name)
+    require(match, "Expected a portable RustCapX x64 preview ZIP")
     limit = 256 * 1024**2
     require(path.stat().st_size < limit, "Unexpected ZIP size")
     raw = path.read_bytes()
@@ -76,7 +76,7 @@ def notice_index(text, version, *, llvm_mingw=False):
     if llvm_mingw:
         check_llvm_mingw_notice(text, ROOT)
     sections = text.replace("\r\n", "\n").split("\n\n" + "=" * 100 + "\n")
-    require(len(sections) >= 3 and sections[0].startswith(f"Third-party licenses of RustCap {version}\n"),
+    require(len(sections) >= 3 and sections[0].startswith(f"Third-party licenses of RustCapX {version}\n"),
             "Invalid third-party notice header")
     require(EFRAME_CHANGE in sections[0].splitlines(), "Missing eframe change notice")
     require(sections[0].partition(MISSING + "\n")[2] == "none",
@@ -149,8 +149,8 @@ def check_inventory(tsv, lock, version, notices, *, llvm_mingw=False):
     packages = tomllib.loads(lock)["package"]
     locked = {f"{p['name']} {p['version']}": p["checksum"] for p in packages if p.get("source") == REGISTRY
               and re.fullmatch("[a-f0-9]{64}", p.get("checksum", ""))}
-    app = next((p for p in packages if p["name"] == "rustcap" and p["version"] == version), None)
-    require(app, "RustCap version differs from Cargo.lock")
+    app = next((p for p in packages if p["name"] == "rustcapx" and p["version"] == version), None)
+    require(app, "RustCapX version differs from Cargo.lock")
     lines = tsv.splitlines()
     require(lines and lines[0] == HEADER and len(lines) > 1, "Invalid DEPENDENCIES.tsv header or no rows")
     rows = {}
@@ -168,7 +168,7 @@ def check_inventory(tsv, lock, version, notices, *, llvm_mingw=False):
         rows[label] = role, expression
         inventory.append(dict(zip(HEADER.split("\t"), fields)))
     # The lockfile also includes dependencies for other targets and features.
-    # This desktop build uses all of rustcap's current direct dependencies.
+    # This desktop build uses all of rustcapx's current direct dependencies.
     programs = {label for label, (role, _) in rows.items() if role == "programs"}
     for dep in app["dependencies"]:
         require(any(dep in (label, label.split()[0]) for label in programs),
@@ -240,8 +240,8 @@ def audit_cache(cache, *, llvm_mingw=False):
     reviewed = windows_inventory(ROOT, llvm_mingw=llvm_mingw)
     lock = (ROOT / "Cargo.lock").read_text("utf-8")
     packages = tomllib.loads(lock)["package"]
-    versions = [p["version"] for p in packages if p["name"] == "rustcap"]
-    require(len(versions) == 1, "Check the RustCap lockfile version")
+    versions = [p["version"] for p in packages if p["name"] == "rustcapx"]
+    require(len(versions) == 1, "Check the RustCapX lockfile version")
     inventory, notices = [HEADER], {}
     for label, pin in reviewed.items():
         name, version = label.split()
@@ -282,7 +282,7 @@ def audit_cache(cache, *, llvm_mingw=False):
 def review(path):
     files, digest, version, kind = read_package(path)
     info = files["BUILD-INFO.txt"].decode().splitlines()
-    require(info and info[0] == f"RustCap {version}, {kind} preview", "Unexpected build identity")
+    require(info and info[0] == f"RustCapX {version}, {kind} preview", "Unexpected build identity")
     llvm_mingw = uses_llvm_mingw(info)
     require(EFRAME_CHANGE in info, "Missing eframe change notice in BUILD-INFO.txt")
     native = [line for line in info if line.startswith("Other C libraries linked statically:")]
@@ -295,7 +295,7 @@ def review(path):
     reviewed = check_inventory(files["DEPENDENCIES.tsv"].decode(), files["Cargo.lock"].decode(),
                                version, notices, llvm_mingw=llvm_mingw)
     rows = {label: (p["role"], p["license"]) for label, p in reviewed.items()}
-    check_embedded_fonts(files["rustcap.exe"], ROOT)
+    check_embedded_fonts(files["rustcapx.exe"], ROOT)
     print(f"{path.name}  SHA-256 {digest}")
     programs = sum(role == "programs" for role, _ in rows.values())
     print(f"Checked {len(rows)} crates ({programs} programs, {len(rows) - programs} build only), "

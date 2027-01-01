@@ -7,6 +7,9 @@ __pycache__/
 RustCap-Data/
 RustCap-backup-*/
 .rustcap-update-*/
+RustCapX-Data/
+RustCapX-backup-*/
+.rustcapx-update-*/
 portable/
 review/
 # Local legacy compatibility data. Only synthetic examples belong in public history.
@@ -18,6 +21,7 @@ logs/
 *.etl
 *.cfx.json
 *.rustcap.json
+*.rustcapx.json
 *.zip
 *.zip.sig
 *.pfx

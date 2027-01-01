@@ -106,7 +106,7 @@ class Candidates(unittest.TestCase):
     def test_handoff_rejects_a_verifier_result_from_a_different_read(self):
         pin = package.sha((self.folder / candidate.MANIFEST).read_bytes())
         files = package.verify(self.preview)
-        files["rustcap.exe"] = pe.program("rustcap.exe", b"different")
+        files["rustcapx.exe"] = pe.program("rustcapx.exe", b"different")
         with mock.patch.object(package, "verify", return_value=files):
             self.refuse("changed during verification", "export-signing", self.folder, "--manifest-sha256", pin)
 
@@ -118,13 +118,13 @@ class Candidates(unittest.TestCase):
         def verify_once(programs, publisher):
             self.assertEqual((programs, publisher), (pe.SIGNED, pe.PUBLISHER))
             self.assertFalse(list(self.folder.parent.glob("signed-preview-*")))
-            (Path(args[2]) / "rustcap.exe").write_bytes(b"changed after verification")
+            (Path(args[2]) / "rustcapx.exe").write_bytes(b"changed after verification")
 
         with mock.patch.object(package, "check_publisher", side_effect=verify_once) as trust:
             candidate.main(args)
             trust.assert_called_once()
         path = Path(self.output.getvalue().splitlines()[-1])
-        self.assertEqual(path.name, "rustcap-9.9.9-x64-signed-preview.zip")
+        self.assertEqual(path.name, "rustcapx-9.9.9-x64-signed-preview.zip")
         self.assertEqual(set(tree.contents(path.parent)), {path.name, path.name + ".sha256"})
         self.assertEqual(tree.contents(self.folder), before)
         self.review.assert_not_called()
@@ -135,7 +135,7 @@ class Candidates(unittest.TestCase):
             if name not in ("BUILD-INFO.txt", "SHA256SUMS.txt"):
                 self.assertEqual(body, pe.SIGNED.get(name, unsigned[name]))
         info = signed["BUILD-INFO.txt"].decode()
-        self.assertTrue(info.startswith("RustCap 9.9.9, signed preview\n\nHardware validation"))
+        self.assertTrue(info.startswith("RustCapX 9.9.9, signed preview\n\nHardware validation"))
         self.assertNotIn("Local build", info)
         candidate.main(self.release(path=path))
         self.review.assert_called_once_with(path)
@@ -143,7 +143,7 @@ class Candidates(unittest.TestCase):
     def test_untrusted_returns_cannot_produce_a_signed_zip(self):
         args = self.handoff()
         folder = Path(args[2])
-        name = "rustcap.exe"
+        name = "rustcapx.exe"
         file = folder / name
         self.refuse("independently pinned", *args[:4], "f" * 64, *args[5:])
         file.unlink()
@@ -151,7 +151,7 @@ class Candidates(unittest.TestCase):
         file.mkdir()
         self.refuse("regular, unlinked", *args)
         file.rmdir()
-        file.hardlink_to(folder / "rustcap-cli.exe")
+        file.hardlink_to(folder / "rustcapx-cli.exe")
         self.refuse("regular, unlinked", *args)
         file.unlink()
         for reason, content in (("is not signed", pe.UNSIGNED[name]),
@@ -252,7 +252,7 @@ class Candidates(unittest.TestCase):
 
     def verified(self):
         digest = package.sha(self.preview.read_bytes())
-        output = f"RustCap project signature verified for {digest}  {self.preview.name}\r\n"
+        output = f"RustCapX project signature verified for {digest}  {self.preview.name}\r\n"
         return subprocess.CompletedProcess([], 0, output.encode(), b"")
 
     def test_project_beta_checks_the_exact_zip_offline_without_declaring_approval(self):
@@ -414,7 +414,7 @@ class Candidates(unittest.TestCase):
         self.refuse("successful verify_package", *args)
 
     def test_a_different_signed_program_is_refused_even_with_a_matching_report(self):
-        name = "rustcap-cli.exe"
+        name = "rustcapx-cli.exe"
         changed = pe.SIGNED | {name: pe.sign(pe.program(name, b"different build"))}
         self.refuse("differs from the reviewed preview", *self.release(changed))
 

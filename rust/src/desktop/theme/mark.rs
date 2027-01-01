@@ -1,4 +1,4 @@
-//! The RustCap mark: an R cut into five scan lines. Its strokes have the uneven
+//! The RustCapX mark: an R cut into five scan lines. Its strokes have the uneven
 //! lengths of the bars in a frame time comparison, and the leg takes the second series color.
 use crate::palette::for_painter;
 use egui::{Painter, Pos2, Rect, pos2};

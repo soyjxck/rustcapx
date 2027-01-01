@@ -83,7 +83,7 @@ pub(super) fn presence(path: &Path, content: &[u8]) -> Result<Presence> {
         .with_context(|| format!("Could not compare {}", path.display()))?;
     ensure!(
         is_same,
-        "{} exists with another content. RustCap replaces no file, so remove it yourself first",
+        "{} exists with another content. RustCapX replaces no file, so remove it yourself first",
         path.display()
     );
     Ok(Presence::Identical)

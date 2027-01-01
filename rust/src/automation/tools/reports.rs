@@ -27,7 +27,7 @@ pub(super) fn sensor_timeline(
     let selection = Selection::of(sessions, arguments)?;
     let sensor = required::<usize>(arguments, "sensor")?;
     let track = numbered(&selection.run.sensors, sensor)
-        .ok_or_else(|| format!("This run has no sensor {sensor}. Use rustcap_sensor_summary."))?;
+        .ok_or_else(|| format!("This run has no sensor {sensor}. Use rustcapx_sensor_summary."))?;
     let span = selection.window.or_else(|| frame_span(selection.run));
     let mut samples: Vec<_> = track
         .samples

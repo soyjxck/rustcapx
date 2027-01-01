@@ -13,10 +13,10 @@ mod design;
 #[cfg(test)]
 mod tests;
 
-const GET: &str = "rustcap_get_settings";
-const SET: &str = "rustcap_set_settings";
-const OVERLAY: &str = "rustcap_get_overlay";
-const EDIT: &str = "rustcap_edit_overlay";
+const GET: &str = "rustcapx_get_settings";
+const SET: &str = "rustcapx_set_settings";
+const OVERLAY: &str = "rustcapx_get_overlay";
+const EDIT: &str = "rustcapx_edit_overlay";
 const MAX_BYTES: u64 = 1024 * 1024;
 const INVALID: &str = "Invalid desktop preferences or visual setting. Check the tool schema.";
 const CHANGED: &str = "The profile changed or is unavailable. Restart the server to reload it.";
@@ -33,7 +33,7 @@ impl Preferences {
         ensure!(
             path.file_name()
                 .is_some_and(|name| name == "preferences.json"),
-            "Select an existing RustCap preferences.json"
+            "Select an existing RustCapX preferences.json"
         );
         let path = canonical_file(&path).ok_or_else(|| anyhow!("Cannot open preferences.json"))?;
         let snapshot =

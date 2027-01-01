@@ -1,13 +1,13 @@
-//! The frame limiters behind the handles of `rustcap_host_pacer`.
+//! The frame limiters behind the handles of `rustcapx_host_pacer`.
 
 use crate::HANDLES;
 use crate::abi::PaceSample;
 use crate::status::{Failure, Outcome};
-use rustcap::pacer::{Pacer, Policy};
+use rustcapx::pacer::{Pacer, Policy};
 use std::fmt::Display;
 use std::time::{Duration, Instant};
 
-/// `RUSTCAP_HOST_POLICY_CADENCE`, `RUSTCAP_HOST_POLICY_STRICT` and `RUSTCAP_HOST_POLICY_BALANCED`.
+/// `RUSTCAPX_HOST_POLICY_CADENCE`, `RUSTCAPX_HOST_POLICY_STRICT` and `RUSTCAPX_HOST_POLICY_BALANCED`.
 pub(crate) const CADENCE: u32 = 0;
 pub(crate) const STRICT: u32 = 1;
 pub(crate) const BALANCED: u32 = 2;
@@ -45,11 +45,11 @@ impl Limiter for Pacer {
     }
 }
 
-/// The pacer itself refuses a rate outside `RUSTCAP_HOST_MIN_FPS` and `RUSTCAP_HOST_MAX_FPS`.
+/// The pacer itself refuses a rate outside `RUSTCAPX_HOST_MIN_FPS` and `RUSTCAPX_HOST_MAX_FPS`.
 /// Programs like to pass 0 for no limit, so the reason names the function that does this.
 fn refused_rate(reason: impl Display) -> Failure {
     Failure::invalid_argument(format!(
-        "{reason:#}. To run without a limit, call rustcap_host_pacer_set_enabled"
+        "{reason:#}. To run without a limit, call rustcapx_host_pacer_set_enabled"
     ))
 }
 

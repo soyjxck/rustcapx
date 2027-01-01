@@ -1,8 +1,8 @@
-//! The C interface to the RustCap frame limiter and HUD texture.
+//! The C interface to the RustCapX frame limiter and HUD texture.
 //!
-//! `include/rustcap_host.h` is the contract: what each function does, and what a program has to see
+//! `include/rustcapx_host.h` is the contract: what each function does, and what a program has to see
 //! to. README.md shows where the calls go in a frame. This crate only translates, and lets a
-//! program turn its limiter off. The limiter is `rustcap::pacer`, and `rustcap::overlay::host`
+//! program turn its limiter off. The limiter is `rustcapx::pacer`, and `rustcapx::overlay::host`
 //! paints the HUD.
 //!
 //! What keeps a wrong call from doing harm:
@@ -18,7 +18,7 @@
 
 #[cfg(not(panic = "unwind"))]
 compile_error!(
-    "With panic = \"abort\", a defect in rustcap_host would end the program that uses it"
+    "With panic = \"abort\", a defect in rustcapx_host would end the program that uses it"
 );
 
 mod abi;
@@ -42,25 +42,25 @@ use std::ptr;
 /// Everything that the handles of the program lead to.
 static HANDLES: Handles = Handles::new();
 
-/// `RUSTCAP_HOST_MAX_INTERVALS`: as many frames as the app looks at for its own HUD.
+/// `RUSTCAPX_HOST_MAX_INTERVALS`: as many frames as the app looks at for its own HUD.
 const MAX_INTERVALS: usize = 1500;
-/// `RUSTCAP_HOST_MAX_READINGS`.
+/// `RUSTCAPX_HOST_MAX_READINGS`.
 const MAX_READINGS: usize = 64;
-/// `RUSTCAP_HOST_MAX_LAYOUT_BYTES`: the largest file that the app imports.
+/// `RUSTCAPX_HOST_MAX_LAYOUT_BYTES`: the largest file that the app imports.
 const MAX_LAYOUT_BYTES: usize = 2 * 1024 * 1024;
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rustcap_host_abi_version() -> u32 {
+pub extern "C" fn rustcapx_host_abi_version() -> u32 {
     abi::VERSION
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rustcap_host_version() -> *const c_char {
+pub extern "C" fn rustcapx_host_version() -> *const c_char {
     concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast()
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rustcap_host_last_error() -> *const c_char {
+pub extern "C" fn rustcapx_host_last_error() -> *const c_char {
     status::last_error()
 }
 
@@ -68,7 +68,7 @@ pub extern "C" fn rustcap_host_last_error() -> *const c_char {
 ///
 /// `pacer` is null or leads to a variable for a handle that nobody else uses during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustcap_host_pacer_create(
+pub unsafe extern "C" fn rustcapx_host_pacer_create(
     abi_version: u32,
     frames_per_second: f64,
     pacer: *mut *mut PacerHandle,
@@ -87,7 +87,7 @@ pub unsafe extern "C" fn rustcap_host_pacer_create(
 /// `sample` is null or leads to a structure that is as large as its `struct_size` says and that
 /// nobody else uses during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustcap_host_pacer_wait(
+pub unsafe extern "C" fn rustcapx_host_pacer_wait(
     pacer: *mut PacerHandle,
     sample: *mut PaceSample,
 ) -> Status {
@@ -107,17 +107,17 @@ pub unsafe extern "C" fn rustcap_host_pacer_wait(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rustcap_host_pacer_reset(pacer: *mut PacerHandle) -> Status {
+pub extern "C" fn rustcapx_host_pacer_reset(pacer: *mut PacerHandle) -> Status {
     guard(|| limiter::reset(pacer.addr()))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rustcap_host_pacer_set_enabled(pacer: *mut PacerHandle, enabled: u32) -> Status {
+pub extern "C" fn rustcapx_host_pacer_set_enabled(pacer: *mut PacerHandle, enabled: u32) -> Status {
     guard(|| limiter::set_enabled(pacer.addr(), enabled))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rustcap_host_pacer_set_rate(
+pub extern "C" fn rustcapx_host_pacer_set_rate(
     pacer: *mut PacerHandle,
     frames_per_second: f64,
 ) -> Status {
@@ -125,12 +125,12 @@ pub extern "C" fn rustcap_host_pacer_set_rate(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rustcap_host_pacer_set_policy(pacer: *mut PacerHandle, policy: u32) -> Status {
+pub extern "C" fn rustcapx_host_pacer_set_policy(pacer: *mut PacerHandle, policy: u32) -> Status {
     guard(|| limiter::set_policy(pacer.addr(), policy))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rustcap_host_pacer_destroy(pacer: *mut PacerHandle) -> Status {
+pub extern "C" fn rustcapx_host_pacer_destroy(pacer: *mut PacerHandle) -> Status {
     guard(|| limiter::destroy(pacer.addr()))
 }
 
@@ -138,7 +138,7 @@ pub extern "C" fn rustcap_host_pacer_destroy(pacer: *mut PacerHandle) -> Status 
 ///
 /// `hud` is null or leads to a variable for a handle that nobody else uses during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustcap_host_hud_create(
+pub unsafe extern "C" fn rustcapx_host_hud_create(
     abi_version: u32,
     hud: *mut *mut HudHandle,
 ) -> Status {
@@ -155,7 +155,7 @@ pub unsafe extern "C" fn rustcap_host_hud_create(
 ///
 /// `json` is null or leads to `length` bytes that nobody changes during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustcap_host_hud_set_layout(
+pub unsafe extern "C" fn rustcapx_host_hud_set_layout(
     hud: *mut HudHandle,
     json: *const c_char,
     length: usize,
@@ -171,12 +171,12 @@ pub unsafe extern "C" fn rustcap_host_hud_set_layout(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rustcap_host_hud_set_rustburner(hud: *mut HudHandle, gpu_index: i32) -> Status {
+pub extern "C" fn rustcapx_host_hud_set_rustburner(hud: *mut HudHandle, gpu_index: i32) -> Status {
     guard(|| hud::set_rustburner(hud.addr(), gpu_index))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rustcap_host_hud_rustburner_status(hud: *mut HudHandle) -> Status {
+pub extern "C" fn rustcapx_host_hud_rustburner_status(hud: *mut HudHandle) -> Status {
     guard(|| hud::rustburner_status(hud.addr()))
 }
 
@@ -186,7 +186,7 @@ pub extern "C" fn rustcap_host_hud_rustburner_status(hud: *mut HudHandle) -> Sta
 ///   says. Nobody changes the first or uses the second during the call.
 /// - The arrays of `readout` have as many items as it says, which nobody changes during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustcap_host_hud_render(
+pub unsafe extern "C" fn rustcapx_host_hud_render(
     hud: *mut HudHandle,
     readout: *const Readout,
     image: *mut Image,
@@ -226,6 +226,6 @@ pub unsafe extern "C" fn rustcap_host_hud_render(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rustcap_host_hud_destroy(hud: *mut HudHandle) -> Status {
+pub extern "C" fn rustcapx_host_hud_destroy(hud: *mut HudHandle) -> Status {
     guard(|| hud::destroy(hud.addr()))
 }

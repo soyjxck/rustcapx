@@ -23,7 +23,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "fixtures" / "synthetic" / "recordings"
-BINARIES = {"rustcap.exe": 2, "rustcap-cli.exe": 3, "rustcap-mcp.exe": 3}
+BINARIES = {"rustcapx.exe": 2, "rustcapx-cli.exe": 3, "rustcapx-mcp.exe": 3}
 # The same Windows components as package.ps1, checked again on the archived bytes.
 SYSTEM_DLLS = frozenset("""
     advapi32 bcrypt bcryptprimitives comctl32 combase comdlg32 dwmapi gdi32 imm32 kernel32
@@ -268,7 +268,7 @@ def check_version(name, version, number):
     fixed = struct.unpack_from("<13I", version, 40)
     require(fixed[:6] == (0xfeef04bd, 0x10000, hi, lo, hi, lo)
             and fixed[9] == (2 if library else 1), f"{name} file type or version mismatch")
-    for field in ("RustCap", name, number, "LegalCopyright", "Copyright (c) 2026 RustCap contributors"):
+    for field in ("RustCapX", name, number, "LegalCopyright", "Copyright (c) 2026 RustCapX contributors"):
         require((field + "\0").encode("utf-16-le") in version, f"{name} missing {field}")
     require("CapFrameX".encode("utf-16-le") not in version,
             f"{name} has the name of the original app in its version resource")
@@ -329,7 +329,7 @@ def check_resources(name, payload, pe):
     require(manifest == (ROOT / "rust/windows/application.manifest").read_bytes()
             and b'<requestedExecutionLevel level="asInvoker" uiAccess="false"' in manifest,
             f"{name} unexpected application manifest")
-    if name != "rustcap.exe":
+    if name != "rustcapx.exe":
         return
     check_embedded_fonts(payload, ROOT)
     group = read(14)
@@ -470,7 +470,7 @@ def run_powershell(script, *arguments):
 
 def check_publisher(programs, publisher):
     """Let Windows check signature, timestamp, certificate chain and revocation."""
-    with tempfile.TemporaryDirectory(prefix="rustcap-", ignore_cleanup_errors=True) as folder:
+    with tempfile.TemporaryDirectory(prefix="rustcapx-", ignore_cleanup_errors=True) as folder:
         for name, payload in programs.items():
             Path(folder, name).write_bytes(payload)
         result = run_powershell(SIGNATURE_CHECK, "-SignedFolder", folder,
@@ -545,7 +545,7 @@ def verify(path, publisher=None):
             "Missing Host Grotesk font license")
     require(f"{MISSING}\nnone\n" in notices,
             "Missing supplemental notices")
-    check_asset_inventory(inventory, notices, data["rustcap.exe"], llvm_mingw=llvm_mingw)
+    check_asset_inventory(inventory, notices, data["rustcapx.exe"], llvm_mingw=llvm_mingw)
     print(f"Verified {len(FILES)} files, {len(inventory)} dependency entries and source fingerprint")
     print("The programs are unsigned" if publisher is None else
           f"The programs are signed and timestamped by {publisher}")
@@ -566,15 +566,15 @@ def smoke(path, data):
         return subprocess.run([stage / name, *args], cwd=stage, input=stdin, capture_output=True,
                               check=True, timeout=30).stdout
 
-    print(run("rustcap-cli.exe", "--version").decode().strip())
+    print(run("rustcapx-cli.exe", "--version").decode().strip())
     recording = FIXTURES / "SyntheticPresentMon.csv"
-    result = json.loads(run("rustcap-cli.exe", "analyze", recording, "--pacing", "120", "--json"))
+    result = json.loads(run("rustcapx-cli.exe", "analyze", recording, "--pacing", "120", "--json"))
     first, = result["runs"]
     require(first["metrics"]["valid"] == first["pacing"]["valid"] == 1024, "Unexpected CLI data")
     calls = [
         ("tools/list", {}),
-        ("tools/call", {"name": "rustcap_analyze_run", "arguments": {"session": 1, "run": 1}}),
-        ("tools/call", {"name": "rustcap_analyze_run", "arguments": {"session": 1, "path": "x"}}),
+        ("tools/call", {"name": "rustcapx_analyze_run", "arguments": {"session": 1, "run": 1}}),
+        ("tools/call", {"name": "rustcapx_analyze_run", "arguments": {"session": 1, "path": "x"}}),
         # The former name of the tool. A client that still uses it has to get the same answer.
         ("tools/call", {"name": "cfx_analyze_run", "arguments": {"session": 1, "run": 1}}),
     ]
@@ -583,7 +583,7 @@ def smoke(path, data):
         params["_meta"] = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
                            "io.modelcontextprotocol/clientCapabilities": {}}
         requests.append(json.dumps({"jsonrpc": "2.0", "id": i+1, "method": method, "params": params}))
-    raw = run("rustcap-mcp.exe", recording, stdin=("\n".join(requests) + "\n").encode())
+    raw = run("rustcapx-mcp.exe", recording, stdin=("\n".join(requests) + "\n").encode())
     require(recording.name.encode() not in raw and b"Pace.exe" not in raw, "MCP leaked labels")
     # A refused request has no result.
     listing, stats, invalid, former = [json.loads(line).get("result") for line in raw.splitlines()]
@@ -593,7 +593,7 @@ def smoke(path, data):
         "sensor_timeline", "frame_delivery", "latency_coverage", "diagnostics", "insights",
     }
     require(len(listing["tools"]) == len(recorded)
-            and {tool["name"] for tool in listing["tools"]} == {"rustcap_" + name for name in recorded},
+            and {tool["name"] for tool in listing["tools"]} == {"rustcapx_" + name for name in recorded},
             "Unexpected default MCP tools")
     require(stats["structuredContent"]["statistics"]["valid"] == 1024 and invalid["isError"],
             "Unexpected result or unapproved path accepted")

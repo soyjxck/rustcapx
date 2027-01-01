@@ -1,4 +1,4 @@
-//! `rustcap-cli`, the RustCap command line.
+//! `rustcapx-cli`, the RustCapX command line.
 //!
 //! Results go to standard output. Notes, warnings and progress go to standard error, so a table or
 //! a JSON document can be redirected on its own. The captures a command reads stay unchanged, and a
@@ -439,13 +439,13 @@ fn same_name(a: &str, b: &str) -> bool {
 fn ensure_new(output: &Path) -> Result<()> {
     ensure!(
         fs::symlink_metadata(output).is_err(),
-        "{} exists already. rustcap-cli never replaces a file, so choose another name",
+        "{} exists already. rustcapx-cli never replaces a file, so choose another name",
         output.display()
     );
     Ok(())
 }
 
-/// The same for a new capture. Under another name than .json it would be lost to `rustcap-cli list` and to
+/// The same for a new capture. Under another name than .json it would be lost to `rustcapx-cli list` and to
 /// the original CapFrameX, which only look for these.
 fn ensure_new_capture(output: &Path) -> Result<()> {
     ensure!(

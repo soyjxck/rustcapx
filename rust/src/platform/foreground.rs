@@ -46,6 +46,7 @@ fn eligible_name(name: &str) -> bool {
             "LockApp.exe",
             "dwm.exe",
             "rustcap.exe",
+            "rustcapx.exe",
         ]
         .iter()
         .any(|s| name.eq_ignore_ascii_case(s))
@@ -361,6 +362,7 @@ mod tests {
             "",
             "EXPLORER.EXE",
             "RustCap.exe",
+            "RustCapX.exe",
             "ApplicationFrameHost.exe",
             "SearchHost.exe",
         ] {

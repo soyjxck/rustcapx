@@ -54,7 +54,7 @@ impl Desktop {
         });
         small(
             ui,
-            "Open only trusted copies. RustCap checks the contents against the ID when you open a file. Anyone can generate an ID.",
+            "Open only trusted copies. RustCapX checks the contents against the ID when you open a file. Anyone can generate an ID.",
         );
         ui.horizontal_wrapped(|ui| {
             let width = (ui.available_width() - 110.).clamp(160., 575.);
@@ -85,7 +85,7 @@ impl Desktop {
         let online = count(Availability::OnlineOnly);
         let wrong = listing.items.len() - local - online;
         small(ui, format!("{local} local   ·   {online} online only   ·   {wrong} wrong size   ·   {} skipped", listing.ignored))
-            .on_hover_text("Skipped entries include unrelated names, links and conflict copies. RustCap leaves them in place.");
+            .on_hover_text("Skipped entries include unrelated names, links and conflict copies. RustCapX leaves them in place.");
         for (total, state) in [
             (online, Availability::OnlineOnly),
             (wrong, Availability::WrongSize),
@@ -273,7 +273,7 @@ mod tests {
         let sync = crate::sync_folder::SyncFolder::open(fixture.path()).unwrap();
         sync.create().unwrap();
         let id = "ac".repeat(32);
-        let file = sync.path().join(format!("rustcap-run-{id}.rustcap.json"));
+        let file = sync.path().join(format!("rustcapx-run-{id}.rustcapx.json"));
         std::fs::write(&file, []).unwrap();
         let (listing, exists) = folder::check(fixture.path()).unwrap();
         assert!(exists);

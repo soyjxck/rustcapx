@@ -22,7 +22,7 @@ def capture(state, slot=0, fps=60, console=False):
     ticks = [9_000_000 + slot * 3000 + round(i * 1000 / fps, 4) for i in range(2 * fps + 1)]
     data = presentmon(ticks, late=(0, 0)) if console else native(ticks)
     data["metadata"]["capture"].update(duration_s=2, covered_s=2)
-    data["metadata"]["rustcap_desktop"] = {"hud_requested": state, "obs_requested": False}
+    data["metadata"]["rustcapx_desktop"] = {"hud_requested": state, "obs_requested": False}
     return data
 
 
@@ -93,7 +93,7 @@ class HudComparison(unittest.TestCase):
 
     def test_unverified_input_reports_limits_and_never_overwrites(self):
         old = capture("off")
-        del old["metadata"]["rustcap_desktop"]
+        del old["metadata"]["rustcapx_desktop"]
         args = ["--pair", self.write("old", old), self.write("now", capture("on", 1))]
         output = self.root / "report.json"
         text = self.call(*args, "--require-evidence", "--output", output, code=3)
@@ -112,6 +112,24 @@ class HudComparison(unittest.TestCase):
         self.assertEqual(self.call(*args, "--json"), data)
         self.assertIn("new file", self.call(*args, "--output", output, code=1))
         self.assertEqual(output.read_text("ascii"), data)
+
+    def test_previous_desktop_requests_are_checked(self):
+        first = capture("off")
+        meta = first["metadata"]
+        meta["capture"]["source"] = "RustCap (DXGI events)"
+        meta["rustcap_desktop"] = meta.pop("rustcapx_desktop")
+        second = self.write(1, capture("on", 1))
+        args = ["--pair", self.write(0, first), second, "--json"]
+        report = json.loads(self.call(*args))
+        off = report["groups"]["after"]["pairs"][0]["off"]
+        self.assertEqual(off["hud_requested"], "off")
+        self.assertIs(off["obs_requested"], False)
+        meta["rustcap_desktop"]["hud_requested"] = "on"
+        self.write(0, first)
+        self.assertIn("Expected a HUD off", self.call(*args, code=1))
+        meta["rustcapx_desktop"] = {"hud_requested": "off", "obs_requested": False}
+        self.write(0, first)
+        self.assertIn("Ambiguous desktop", self.call(*args, code=1))
 
     def test_multiple_runs_require_explicit_selection(self):
         saved = capture("on", 1)
@@ -328,7 +346,7 @@ class HudComparison(unittest.TestCase):
             with self.subTest(reason=reason):
                 data = capture("on", 1)
                 meta = data["metadata"]
-                change(data, meta["capture"], data["runs"][0], meta["rustcap_desktop"])
+                change(data, meta["capture"], data["runs"][0], meta["rustcapx_desktop"])
                 error = self.call("--pair", off, self.write(1, data), code=1)
                 self.assertIn(reason, error)
                 self.assertIn("pair 1 on", error)

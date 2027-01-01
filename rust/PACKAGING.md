@@ -1,6 +1,6 @@
-# Packaging RustCap
+# Packaging RustCapX
 
-RustCap is a standalone Rust rewrite of CapFrameX. `rust/package.ps1` builds its three
+RustCapX is a standalone Rust rewrite of CapFrameX. `rust/package.ps1` builds its three
 programs and packs them into a portable ZIP. By default the ZIP is an unsigned preview for your own PCs. If
 you have a code signing certificate, the script can [sign the programs](#sign-the-programs).
 [Signing an update](#preparing-an-in-app-update) uses a separate free project key. A
@@ -49,19 +49,19 @@ in separate output directories.
 
 Cargo runs one job at a time. The [staging helper](tools/stage_eframe.py) reads the cached crates.io
 archive of eframe 0.33.3, checks it against the lockfile and the reviewed inventory, and creates
-a private build copy in `target/rustcap-eframe-v1/`. The stable location keeps random folder
+a private build copy in `target/rustcapx-eframe-v1/`. The stable location keeps random folder
 names out of the compiled programs. Before and after compilation the helper compares the
 entire copy and Cargo override with the expected bytes. If they differ, inspect the staged
 files and use a fresh checkout. The helper never repairs an existing copy in place.
-It omits the fallback artwork and replaces its loader with an empty icon. RustCap supplies its own icon. An isolated Cargo path override is used only for this
+It omits the fallback artwork and replaces its loader with an empty icon. RustCapX supplies its own icon. An isolated Cargo path override is used only for this
 build. The original registry, the lockfile and ordinary Cargo builds remain unchanged. A custom
 registry or vendored cache needs separate review before using this script.
 
 Every run creates its own folder, `target\portable\<UTC time>-<random>\`, with:
 
-- `rustcap-<version>-x64-unsigned-preview\`, the files to look at or start
-- `rustcap-<version>-x64-unsigned-preview.zip`, the same files packed
-- `rustcap-<version>-x64-unsigned-preview.zip.sha256`
+- `rustcapx-<version>-x64-unsigned-preview\`, the files to look at or start
+- `rustcapx-<version>-x64-unsigned-preview.zip`, the same files packed
+- `rustcapx-<version>-x64-unsigned-preview.zip.sha256`
 
 The last line of the output is the path of the ZIP. The script never overwrites or deletes a package, so
 remove old run folders yourself. If a check fails, the script stops with the reason and there is no `.zip`.
@@ -109,7 +109,7 @@ The license report and checksums cannot grant permission to distribute.
 
 ### Check a project-signed beta
 
-Use this route for a Windows beta whose ZIP carries the RustCap project signature and whose three
+Use this route for a Windows beta whose ZIP carries the RustCapX project signature and whose three
 programs lack Authenticode signatures. Windows can still warn about an unknown publisher or block
 the programs. If the executables have Authenticode signatures, follow the
 [publisher verification route](#compare-an-independently-verified-signed-build) instead.
@@ -117,7 +117,7 @@ the programs. If the executables have Authenticode signatures, follow the
 Start from the trusted checkout used to build the candidate. Use the SHA-256 recorded for
 `CANDIDATE.json` at review time as `$manifestHash`. Obtain it independently of the files under
 test. Keep the five candidate files unchanged. In a separate local folder place exactly the
-original `rustcap-X.Y.Z-x64-unsigned-preview.zip`, its `.zip.sha256` and its
+original `rustcapx-X.Y.Z-x64-unsigned-preview.zip`, its `.zip.sha256` and its
 [`.zip.sig`](#sign-a-reviewed-zip). Set `$zip` to the full path of that copy of the ZIP.
 
 On Windows, run the offline technical check before making any release declaration.
@@ -309,17 +309,17 @@ for a wrong publisher, a missing timestamp, a revoked or unknown certificate, a 
 Microsoft, programs that were changed after signing, checksums of the unsigned files, options that are
 empty, and a check that reports success without having checked every program.
 
-Set `$env:RUSTCAP_WINDOWS_TRUST = 1` to let Windows verify the SDK signing tool. To also test a
-signed executable, set `$env:RUSTCAP_SIGNED_SAMPLE` to the path of a trusted, signed x64 program.
+Set `$env:RUSTCAPX_WINDOWS_TRUST = 1` to let Windows verify the SDK signing tool. To also test a
+signed executable, set `$env:RUSTCAPX_SIGNED_SAMPLE` to the path of a trusted, signed x64 program.
 The trust checks use the network for revocation checks and sign nothing.
 
 ## What is in it
 
 | File | Contents |
 |---|---|
-| `rustcap.exe` | Desktop app |
-| `rustcap-cli.exe` | Command line |
-| `rustcap-mcp.exe` | Local MCP server over standard input and output. File arguments grant read-only analysis. Additional permissions require startup flags. |
+| `rustcapx.exe` | Desktop app |
+| `rustcapx-cli.exe` | Command line |
+| `rustcapx-mcp.exe` | Local MCP server over standard input and output. File arguments grant read-only analysis. Additional permissions require startup flags. |
 | `README.md` | A copy of `rust/README.md` |
 | `PACKAGING.md` | Build and distribution notes |
 | `DEVELOPER_KIT.md` | Overview of the optional host SDK and Vulkan layer supplied separately |
@@ -335,9 +335,9 @@ The trust checks use the network for revocation checks and sign nothing.
 
 The default MSVC build links the C runtime statically. The LLVM-MinGW build uses the UCRT provided by Windows. Neither package includes a runtime installer.
 
-`rustcap.exe --portable` keeps settings and recordings beside it in `RustCap-Data`. Those of an earlier
-preview stay in `CapFrameX-Data`. The ZIP contains neither folder. Pass on the ZIP and not a folder in which
-somebody used the app.
+`rustcapx.exe --portable` stores new profiles beside it in `RustCapX-Data`. Earlier previews used
+`RustCap-Data` or `CapFrameX-Data`. The ZIP excludes all three. Distribute the verified ZIP to avoid
+sharing anyone’s personal files. See the [one-time upgrade steps](README.md#upgrading-to-rustcapx).
 
 ## What the script refuses
 
@@ -383,7 +383,7 @@ everything in `rust/`. A local preview can contain substantial work beyond its b
 
 ## Preparing an in-app update
 
-RustCap verifies an ECDSA P-256 signature over the exact ZIP bytes with SHA-256. A release
+RustCapX verifies an ECDSA P-256 signature over the exact ZIP bytes with SHA-256. A release
 consists of the portable ZIP and a separate 64-byte `.zip.sig` file in IEEE P1363 format.
 The public key is embedded in the desktop at build time. The `unsigned-preview` label means
 the executables lack Windows Authenticode signatures. Both kinds of ZIP need a project
@@ -408,19 +408,20 @@ archive or an existing signature. Verification requires only the two files and a
 trusted checkout containing the correct public key. The tools never upload anything.
 
 For a release approved for distribution, publish both files together in a regular GitHub
-release at `soyjxck/rustcap` tagged `vX.Y.Z`. Use the original names
-`rustcap-X.Y.Z-x64-unsigned-preview.zip` and `rustcap-X.Y.Z-x64-unsigned-preview.zip.sig`
+release at `soyjxck/rustcapx` tagged `vX.Y.Z`. Use the original names
+`rustcapx-X.Y.Z-x64-unsigned-preview.zip` and `rustcapx-X.Y.Z-x64-unsigned-preview.zip.sig`
 (or the corresponding `signed-preview` pair). Keep the ZIP at or below 64 MiB. The
 [release API](https://docs.github.com/en/rest/releases/releases#list-releases) must report
 uploaded assets with canonical URLs, exact sizes and a SHA-256 digest for the ZIP.
-RustCap ignores drafts, prereleases, source archives, unmatched files and versions at or
+RustCapX ignores drafts, prereleases, source archives, unmatched files and versions at or
 below the installed version. It prefers the Authenticode pair at equal versions.
 A previously Authenticode-signed install requires all three programs to retain the same
 trusted, timestamped signing certificate. Keep the existing 15 files and sorted checksums.
 
 ### Protect the signing key
 
-The release account owns the named Windows CNG key `RustCap.Release.v1`. The key uses the
+The release account retains the original Windows CNG key name `RustCap.Release.v1` across the
+rename to RustCapX. The key uses the
 Microsoft Software Key Storage Provider. Signing access belongs to that Windows user, so
 keep untrusted build jobs and pull requests off the signing account. Do not store private
 key material in the source tree, release, logs or CI. The signer permits encrypted export
@@ -428,7 +429,7 @@ for backup and does not enable plaintext export. Keep a protected offline backup
 recovery before depending on the key.
 
 For a new independent project only, run `.\rust\tools\sign_update.ps1 -Initialize` once.
-It refuses to replace an existing key. Pin its public output in `$rustCapPublicKey` in
+It refuses to replace an existing key. Pin its public output in `$rustCapXPublicKey` in
 `rust/src/desktop/updates/verify.ps1` **before** the first build. The `-PublicKey` option
 prints just that public value later. Forks also need their own feed URLs and tests.
 Existing users trust only the key in their current executable. To rotate a healthy key,
@@ -449,9 +450,9 @@ The build provides a technical inventory. Distribution still requires review.
    The manifest records the upstream revision and origin of each supplemental notice.
    Each supplement is matched to the crate version and its `.cargo_vcs_info.json` commit.
    SHA-256 covers UTF-8 text with LF line endings. Update those entries when changing dependencies.
-2. **Name and logo.** The programs are called RustCap and have an icon of their own, so that nobody takes
+2. **Name and logo.** The programs are called RustCapX and have an icon of their own, so that nobody takes
    them for CapFrameX. The MIT license covers the code of CapFrameX and does not mention its name or logo.
-   Whether the name RustCap is free is a separate question. Nothing here checks it.
+   Whether the name RustCapX is free is a separate question. Nothing here checks it.
 3. **Signature.** [Verify the project-signed beta](#check-a-project-signed-beta) and disclose that
    Windows can warn about or block its unsigned programs. For an Authenticode release,
    [sign the programs](#sign-the-programs), check the finished ZIP, and publish the thumbprint
@@ -459,7 +460,7 @@ The build provides a technical inventory. Distribution still requires review.
 4. **Review.** Someone has to read the inventory of the exact build and decide. The script collects the
    licenses and judges none of them.
 
-### Where RustCap ends
+### Where RustCapX ends
 
 | Part | State |
 |---|---|

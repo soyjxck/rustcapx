@@ -4,8 +4,8 @@ The programs in these tests are a few header fields without code, and their sign
 that Windows would never accept. The PowerShell functions of package.ps1 and verify_signing.ps1 are
 tested by test_package_signing.ps1, which one of the tests runs.
 
-RUSTCAP_WINDOWS_TRUST=1 adds tests that let Windows judge real files: the signed PE file named by
-RUSTCAP_SIGNED_SAMPLE and the signtool of the installed SDK. They read the trusted roots of this PC and go online for
+RUSTCAPX_WINDOWS_TRUST=1 adds tests that let Windows judge real files: the signed PE file named by
+RUSTCAPX_SIGNED_SAMPLE and the signtool of the installed SDK. They read the trusted roots of this PC and go online for
 revocation. They use no certificate of yours, sign nothing and start neither file.
 """
 from contextlib import redirect_stderr, redirect_stdout
@@ -31,7 +31,7 @@ CHECKSUM, ENTRY = PE + 24 + 64, PE + 24 + 144
 PUBLISHER = "0123456789ABCDEF0123456789ABCDEF01234567"
 OTHER = "FEDCBA9876543210FEDCBA9876543210FEDCBA98"
 FINGERPRINT = "5" * 64
-WINDOWS_TRUST = os.environ.get("RUSTCAP_WINDOWS_TRUST") == "1"
+WINDOWS_TRUST = os.environ.get("RUSTCAPX_WINDOWS_TRUST") == "1"
 
 
 def version_block(kind, *texts, copyright=True):
@@ -41,7 +41,7 @@ def version_block(kind, *texts, copyright=True):
     block += struct.pack("<13I", 0xfeef04bd, 0x10000, 2, 0, 2, 0,
                          0x3f, 2, 0x40004, kind, 0, 0, 0)
     if copyright:
-        texts += ("LegalCopyright", "Copyright (c) 2026 RustCap contributors")
+        texts += ("LegalCopyright", "Copyright (c) 2026 RustCapX contributors")
     block += "\0".join((*texts, "0.2.0", "")).encode("utf-16-le")
     struct.pack_into("<HHH", block, 0, len(block), 52, 0)
     return block
@@ -49,11 +49,11 @@ def version_block(kind, *texts, copyright=True):
 
 class VersionTests(unittest.TestCase):
     def test_file_type_and_linked_versions_must_match_the_project(self):
-        for name, kind in (("rustcap-cli.exe", 1), ("rustcap_host.dll", 2)):
-            block = version_block(kind, "RustCap", name)
+        for name, kind in (("rustcapx-cli.exe", 1), ("rustcapx_host.dll", 2)):
+            block = version_block(kind, "RustCapX", name)
             package.check_version(name, block, "0.2.0")
             with self.assertRaisesRegex(ValueError, "missing LegalCopyright"):
-                package.check_version(name, version_block(kind, "RustCap", name, copyright=False), "0.2.0")
+                package.check_version(name, version_block(kind, "RustCapX", name, copyright=False), "0.2.0")
             for offset in (0, 6, 40, 48, 56, 76):
                 bad = bytearray(block)
                 bad[offset] ^= 1
@@ -70,11 +70,11 @@ class VersionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fallback icon"):
                 package.check_fallback_icon("test", signature + b"other" + art + b"trailing")
 
-    def test_product_and_file_have_to_carry_the_names_of_rustcap(self):
-        name = "rustcap-cli.exe"
-        for reason, *texts in (("missing RustCap", "CapFrameX Rust", name),
-                               ("missing rustcap-cli.exe", "RustCap", "cfx.exe"),
-                               ("original app", "RustCap", name, "CapFrameX command line")):
+    def test_product_and_file_have_to_carry_the_names_of_rustcapx(self):
+        name = "rustcapx-cli.exe"
+        for reason, *texts in (("missing RustCapX", "CapFrameX Rust", name),
+                               ("missing rustcapx-cli.exe", "RustCapX", "cfx.exe"),
+                               ("original app", "RustCapX", name, "CapFrameX command line")):
             with self.subTest(reason), self.assertRaisesRegex(ValueError, reason):
                 package.check_version(name, version_block(1, *texts), "0.2.0")
 
@@ -104,7 +104,7 @@ def program(name, content=b"", *, libraries=(b"KERNEL32.dll",)):
 
 
 class PortableImports(unittest.TestCase):
-    name = "rustcap.exe"
+    name = "rustcapx.exe"
     ucrt = b"API-MS-WIN-CRT-runtime-l1-1-0.dll"
 
     def check(self, data, mingw=False):
@@ -176,7 +176,7 @@ def write_package(folder, kind, programs, publisher, late=None):
 
     late replaces files after SHA256SUMS.txt was made.
     """
-    stem = f"rustcap-9.9.9-x64-{kind}-preview"
+    stem = f"rustcapx-9.9.9-x64-{kind}-preview"
     files = {name: path.read_bytes() for name, path in package.DOCUMENTS.items()} | programs
     files["RUST-STD-COPYRIGHT.html"] = b"notices"
     files["DEPENDENCIES.tsv"] = (b"name\tversion\tlicense\tlicense files\n"
@@ -185,7 +185,7 @@ def write_package(folder, kind, programs, publisher, late=None):
                                          b"none\n")
     files["THIRD-PARTY-LICENSES.txt"] += (package.EFRAME_CHANGE + "\n").encode()
     files["THIRD-PARTY-LICENSES.txt"] += (package.ROOT / "rust/fonts/OFL-HostGrotesk.txt").read_bytes()
-    lines = [f"RustCap 9.9.9, {kind} preview", f"Source fingerprint: {FINGERPRINT}",
+    lines = [f"RustCapX 9.9.9, {kind} preview", f"Source fingerprint: {FINGERPRINT}",
              "Target: x86_64-pc-windows-msvc, release profile, static C runtime",
              f"Authenticode publisher: {publisher}", package.EFRAME_CHANGE,
              *(f"{image_hash(data)}  {name}" for name, data in UNSIGNED.items())]
@@ -202,7 +202,7 @@ def write_package(folder, kind, programs, publisher, late=None):
 
 class PackageTest(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix="rustcap-", ignore_cleanup_errors=True)
+        folder = tempfile.TemporaryDirectory(prefix="rustcapx-", ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         # Icons and version resources are not the subject here. Windows is only asked where a test
@@ -271,7 +271,7 @@ class Modes(PackageTest):
         self.assertIn(f"signed and timestamped by {PUBLISHER}", self.verify(path, PUBLISHER.lower()))
 
     def test_a_package_that_only_calls_itself_signed(self):
-        self.refuse("rustcap.exe is not signed",
+        self.refuse("rustcapx.exe is not signed",
                     write_package(self.folder, "signed", UNSIGNED, PUBLISHER), PUBLISHER)
 
     def test_a_single_unsigned_program(self):
@@ -280,8 +280,8 @@ class Modes(PackageTest):
                 self.refuse_signed(f"{re.escape(name)} is not signed", {name: UNSIGNED[name]})
 
     def test_a_signature_in_an_unsigned_preview(self):
-        programs = UNSIGNED | {"rustcap-cli.exe": SIGNED["rustcap-cli.exe"]}
-        self.refuse("rustcap-cli.exe is signed, but",
+        programs = UNSIGNED | {"rustcapx-cli.exe": SIGNED["rustcapx-cli.exe"]}
+        self.refuse("rustcapx-cli.exe is signed, but",
                     write_package(self.folder, "unsigned", programs, "none"))
 
     def test_a_publisher_that_is_no_thumbprint(self):
@@ -297,7 +297,7 @@ class Modes(PackageTest):
 
 class SignedBytes(PackageTest):
     def test_signature_checks_are_never_started_for_an_unexpected_crt(self):
-        name = "rustcap-mcp.exe"
+        name = "rustcapx-mcp.exe"
         other = sign(program(name, libraries=(PortableImports.ucrt,)))
         self.refuse_signed("runtime imports", {name: other})
         self.powershell.assert_not_called()
@@ -310,19 +310,19 @@ class SignedBytes(PackageTest):
             package.check_signature_data(name, image, signature)
 
     def test_a_program_that_was_changed_after_signing(self):
-        changed = SIGNED["rustcap-cli.exe"].replace(b"rustcap-cli.exe", b"rustcap-cli.exE")
-        self.refuse_signed("rustcap-cli.exe was changed after signing", {"rustcap-cli.exe": changed})
+        changed = SIGNED["rustcapx-cli.exe"].replace(b"rustcapx-cli.exe", b"rustcapx-cli.exE")
+        self.refuse_signed("rustcapx-cli.exe was changed after signing", {"rustcapx-cli.exe": changed})
 
     def test_another_program_with_a_signature_of_its_own(self):
-        other = sign(program("rustcap-cli.exe", b" of another build"))
-        self.refuse_signed("not the one that BUILD-INFO.txt describes", {"rustcap-cli.exe": other})
+        other = sign(program("rustcapx-cli.exe", b" of another build"))
+        self.refuse_signed("not the one that BUILD-INFO.txt describes", {"rustcapx-cli.exe": other})
 
     def test_data_behind_a_signature(self):
-        self.refuse_signed("rustcap-cli.exe has other data behind its signature",
-                           {"rustcap-cli.exe": sign(UNSIGNED["rustcap-cli.exe"], b"payload")})
+        self.refuse_signed("rustcapx-cli.exe has other data behind its signature",
+                           {"rustcapx-cli.exe": sign(UNSIGNED["rustcapx-cli.exe"], b"payload")})
 
     def test_damaged_certificate_tables(self):
-        good = SIGNED["rustcap-cli.exe"]
+        good = SIGNED["rustcapx-cli.exe"]
         table, size = struct.unpack_from("<II", good, ENTRY)
 
         def altered(layout, offset, value):
@@ -340,7 +340,7 @@ class SignedBytes(PackageTest):
             "room for a second signature": altered("<I", table, size - 16),
         }.items():
             with self.subTest(what), self.assertRaisesRegex(ValueError, "damaged|exactly one"):
-                package.split_signature("rustcap-cli.exe", data)
+                package.split_signature("rustcapx-cli.exe", data)
 
     def test_checksums_from_before_signing(self):
         path = write_package(self.folder, "signed", UNSIGNED, PUBLISHER, late=SIGNED)
@@ -353,7 +353,7 @@ class AnswerOfWindows(PackageTest):
         self.path = write_package(self.folder, "signed", SIGNED, PUBLISHER)
 
     def test_a_refusal(self):
-        reason = "rustcap-cli.exe is signed with the certificate"
+        reason = "rustcapx-cli.exe is signed with the certificate"
         self.windows_answers(lambda lines: [], code=1, error=reason.encode())
         self.refuse(f"does not confirm the publisher: {reason}", self.path, PUBLISHER)
 
@@ -396,12 +396,12 @@ class PowerShell(unittest.TestCase):
         self.assertRegex(output, r"\b[1-9]\d* passed, 0 failed")
 
 
-@unittest.skipUnless(WINDOWS_TRUST, "set RUSTCAP_WINDOWS_TRUST=1 to let Windows check real files")
+@unittest.skipUnless(WINDOWS_TRUST, "set RUSTCAPX_WINDOWS_TRUST=1 to let Windows check real files")
 class RealSignature(unittest.TestCase):
     def test_only_the_certificate_that_signed_a_program_confirms_it(self):
-        sample = os.environ.get("RUSTCAP_SIGNED_SAMPLE")
+        sample = os.environ.get("RUSTCAPX_SIGNED_SAMPLE")
         if not sample:
-            self.skipTest("set RUSTCAP_SIGNED_SAMPLE to a trusted signed x64 executable")
+            self.skipTest("set RUSTCAPX_SIGNED_SAMPLE to a trusted signed x64 executable")
         signed = Path(sample).read_bytes()
 
         def refuse(reason, data, publisher):
@@ -417,7 +417,7 @@ class RealSignature(unittest.TestCase):
         changed = bytearray(signed)
         changed[len(changed) // 2] ^= 1
         refuse("HashMismatch", bytes(changed), signer)
-        refuse("no usable signature", UNSIGNED["rustcap-cli.exe"], signer)
+        refuse("no usable signature", UNSIGNED["rustcapx-cli.exe"], signer)
 
 
 if __name__ == "__main__":

@@ -251,8 +251,8 @@ def verify(tmp, cli, capframex):
     run(dotnet, "Probe.dll", "fragments", "paired-cut.json", "4", "34")
     run(cli, "merge", "dual.json", "split.json", "-o", "mixed.json")
     run(dotnet, "Probe.dll", "fragments", "mixed.json", "3", "37")
-    run(cli, "import", "mixed.json", "--archive", "-o", "mixed.rustcap.json")
-    archive = json.loads((tmp / "mixed.rustcap.json").read_bytes())
+    run(cli, "import", "mixed.json", "--archive", "-o", "mixed.rustcapx.json")
+    archive = json.loads((tmp / "mixed.rustcapx.json").read_bytes())
     if len(archive["runs"]) != 6:
         raise ValueError("Rust did not preserve the six original stream fragments")
     fixtures = sorted(FIXTURES.glob("*.csv"))
@@ -267,7 +267,7 @@ def verify(tmp, cli, capframex):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cli", type=Path, default=ROOT / "target" / "debug" / ("rustcap-cli.exe" if os.name == "nt" else "rustcap-cli"))
+    parser.add_argument("--cli", type=Path, default=ROOT / "target" / "debug" / ("rustcapx-cli.exe" if os.name == "nt" else "rustcapx-cli"))
     parser.add_argument("--model-only", action="store_true", help="Check the C# writer and reader control only")
     parser.add_argument("--capframex", type=Path, required=True,
                         help="Path to a trusted CapFrameX source checkout for this optional test")
@@ -275,7 +275,7 @@ def main():
     if not (args.capframex / "source/CapFrameX.Data/RecordManager.cs").is_file():
         parser.error("--capframex must point to the root of a CapFrameX source checkout")
     if not args.model_only and not args.cli.is_file():
-        parser.error("Build rustcap-cli first or pass --cli FILE")
+        parser.error("Build rustcapx-cli first or pass --cli FILE")
     target = ROOT / "target"
     target.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="legacy-interop-", dir=target) as workspace:

@@ -1,5 +1,5 @@
 //! Folder selection is only a proposal. Check the destination on request and
-//! create RustCap-Share only on explicit setup or the first approved export.
+//! create RustCapX-Share only on explicit setup or the first approved export.
 use super::*;
 use crate::sync_folder::SyncFolder;
 use std::path::Path;
@@ -65,7 +65,7 @@ impl Desktop {
         });
         small(
             ui,
-            "Choose your sync app’s local folder or an offline folder. Anyone with access can read copies. RustCap never signs in, watches folders or confirms cloud delivery.",
+            "Choose your sync app’s local folder or an offline folder. Anyone with access can read copies. RustCapX never signs in, watches folders or confirms cloud delivery.",
         );
         ui.horizontal_wrapped(|ui| {
             #[cfg(windows)]
@@ -105,9 +105,10 @@ impl Desktop {
             }
         });
         ui.collapsing("Set up another computer or work offline", |ui| {
-            small(ui, "On the first computer, check the destination and preview one run. You can create RustCap-Share empty or with the first copy. Your sync app controls permissions and transfer.");
-            small(ui, "On another computer, choose the same synced parent or RustCap-Share itself. Keep it available offline, refresh the list and paste the record ID. The ID grants no access.");
-            small(ui, "For offline use, choose an unsynced local folder and copy RustCap-Share yourself. Avoid virtual drives that fetch files on read. Only Windows reports supported online-only files.");
+            small(ui, "On the first computer, check the destination and preview one run. You can create RustCapX-Share empty or with the first copy. Your sync app controls permissions and transfer.");
+            small(ui, "On another computer, choose the same synced parent or RustCapX-Share itself. Keep it available offline, refresh the list and paste the record ID. The ID grants no access.");
+            small(ui, "For a previous RustCap inbox, choose RustCap-Share itself. This keeps its original filenames and summary format.");
+            small(ui, "For offline use, choose an unsynced local folder and copy RustCapX-Share yourself. Avoid virtual drives that fetch files on read. Only Windows reports supported online-only files.");
         });
         let Some(root) = &self.exchange.folder else {
             return;
@@ -134,7 +135,7 @@ impl Desktop {
                     } else {
                         badge(ui, "New folder", pal.neutral);
                         create = ui.add_enabled(idle, secondary("Create empty folder"))
-                            .on_hover_text("Create only RustCap-Share. You can also wait until the first approved write.")
+                            .on_hover_text("Create only RustCapX-Share. You can also wait until the first approved write.")
                             .clicked();
                     }
                     small(ui, format!("Last checked {at}"));

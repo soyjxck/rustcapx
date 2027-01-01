@@ -412,7 +412,7 @@ impl Live {
         }
         match self.pid.trim().parse::<u32>() {
             Ok(0) | Err(_) => Err("Use Find windows or enter a positive process ID."),
-            Ok(pid) if pid == std::process::id() => Err("Choose a window outside RustCap."),
+            Ok(pid) if pid == std::process::id() => Err("Choose a window outside RustCapX."),
             Ok(pid) => Ok(pid),
         }
     }
@@ -479,7 +479,7 @@ impl Live {
             let directory = plan.directory.clone();
             let attach = plan.attach_system;
             let worker = std::thread::Builder::new()
-                .name("rustcap-recording-folder".into())
+                .name("rustcapx-recording-folder".into())
                 .spawn(move || {
                     crate::storage::check_recording_folder(&directory)?;
                     Ok(attach.then(transition::system_details))
@@ -643,7 +643,7 @@ impl Live {
             if done.plan.saves() {
                 // A requested HUD may be occluded. Do not claim it was visible.
                 data.metadata
-                    .entry("rustcap_desktop".to_owned())
+                    .entry("rustcapx_desktop".to_owned())
                     .or_insert_with(|| {
                         serde_json::json!({
                             "hud_requested": match done.hud_requested {

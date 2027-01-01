@@ -4,8 +4,8 @@ $ErrorActionPreference = 'Stop'
 Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1')
 [void][Reflection.Assembly]::Load('System.IO.Compression, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089')
 
-# CNG ECCPUBLICBLOB. This pin travels inside rustcap.exe, never in release metadata.
-$rustCapPublicKey = 'RUNTMSAAAADsk9XiIaQWazvCEBmgPAtCtte3P/xqjUTK9Qy1cAPCkCRzXPD+CMIFhSCZL7YvQDMh9i17WN5zA++SPGelvgHX'
+# CNG ECCPUBLICBLOB. This pin travels inside rustcapx.exe, never in release metadata.
+$rustCapXPublicKey = 'RUNTMSAAAADsk9XiIaQWazvCEBmgPAtCtte3P/xqjUTK9Qy1cAPCkCRzXPD+CMIFhSCZL7YvQDMh9i17WN5zA++SPGelvgHX'
 
 function Confirm-ProjectSignature($Stream, [string]$Work) {
     $path = Get-UpdatePath ([IO.Path]::Combine($Work, 'payload.sig')) $false
@@ -16,7 +16,7 @@ function Confirm-ProjectSignature($Stream, [string]$Work) {
         if ($inputFile.Read($signature, 0, 64) -ne 64) { throw 'Short project signature' }
     } finally { $inputFile.Dispose() }
     $key = [Security.Cryptography.CngKey]::Import(
-        [Convert]::FromBase64String($rustCapPublicKey), [Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
+        [Convert]::FromBase64String($rustCapXPublicKey), [Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
     try {
         $verifier = [Security.Cryptography.ECDsaCng]::new($key)
         try {
@@ -89,11 +89,11 @@ function Confirm-UpdateProgram([string]$Path, [string]$Name, $Installed, [string
     $info = Get-UpdateVersionInfo $Path
     $product = '{0}.{1}.{2}' -f $info.ProductMajorPart, $info.ProductMinorPart, $info.ProductBuildPart
     $file = '{0}.{1}.{2}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart
-    if (!$info.ProductName.Equals('RustCap') -or !$info.OriginalFilename.Equals($Name) -or
+    if (!$info.ProductName.Equals('RustCapX') -or !$info.OriginalFilename.Equals($Name) -or
         !$info.FileVersion.Equals($file) -or !$info.ProductVersion.Equals($product) -or
         $info.ProductPrivatePart -ne 0 -or $info.FilePrivatePart -ne 0 -or !$file.Equals($product) -or
         ($null -ne $Installed -and !$product.Equals($Version))) {
-        throw 'Unexpected RustCap program or version'
+        throw 'Unexpected RustCapX program or version'
     }
     $publisher.Version = [version]$product
     return $publisher
@@ -123,7 +123,7 @@ function Get-UpdateDigest($Stream) {
 }
 
 function Confirm-UpdateDirectory($Stream, [int]$Count) {
-    # Both RustCap packagers write one ordinary uncommented ZIP. Bound its
+    # Both RustCapX packagers write one ordinary uncommented ZIP. Bound its
     # central directory before ZipArchive materializes the entry collection.
     $Stream.Position = $Stream.Length - 22
     $reader = [IO.BinaryReader]::new($Stream, [Text.Encoding]::UTF8, $true)
@@ -158,12 +158,12 @@ function Copy-UpdateEntry($Entry, [string]$Path) {
     } finally { $source.Dispose() }
 }
 
-function Confirm-RustCapUpdate {
+function Confirm-RustCapXUpdate {
     if (Test-UpdateElevation) { throw 'Updates require a non-elevated desktop' }
-    $kind = $env:RUSTCAP_UPDATE_KIND
+    $kind = $env:RUSTCAPX_UPDATE_KIND
     if ($kind -cnotin 'signed', 'unsigned') { throw 'Unexpected Windows signing mode' }
-    $version = $env:RUSTCAP_UPDATE_VERSION
-    $digest = $env:RUSTCAP_UPDATE_SHA256
+    $version = $env:RUSTCAPX_UPDATE_VERSION
+    $digest = $env:RUSTCAPX_UPDATE_SHA256
     if (!$version -or $version -cnotmatch '\A(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}\z' -or
         !$digest -or $digest -cnotmatch '\A[0-9a-f]{64}\z') {
         throw 'Invalid update version or digest'
@@ -171,13 +171,13 @@ function Confirm-RustCapUpdate {
     foreach ($component in $version.Split('.')) {
         if ([int]$component -gt 65535) { throw 'Invalid version component' }
     }
-    $current = Get-UpdatePath $env:RUSTCAP_UPDATE_CURRENT $false
-    $work = Get-UpdatePath $env:RUSTCAP_UPDATE_WORK $true
+    $current = Get-UpdatePath $env:RUSTCAPX_UPDATE_CURRENT $false
+    $work = Get-UpdatePath $env:RUSTCAPX_UPDATE_WORK $true
     $zip = Get-UpdatePath ([IO.Path]::Combine($work, 'payload.zip')) $false
     $next = [IO.Path]::Combine($work, 'next')
     if ([IO.Directory]::Exists($next) -or [IO.File]::Exists($next)) { throw 'Staging folder exists' }
 
-    $programs = 'rustcap.exe', 'rustcap-cli.exe', 'rustcap-mcp.exe'
+    $programs = 'rustcapx.exe', 'rustcapx-cli.exe', 'rustcapx-mcp.exe'
     [string[]]$files = $programs + @(
         'README.md', 'PACKAGING.md', 'DEVELOPER_KIT.md', 'WINDOWS_VALIDATION.md',
         'SOURCE_BUNDLE.md', 'Cargo.lock', 'LICENSE', 'THIRD-PARTY-LICENSES.txt',
@@ -187,7 +187,7 @@ function Confirm-RustCapUpdate {
     $locks = [Collections.Generic.List[IO.Stream]]::new()
     try {
         $locks.Add([IO.File]::OpenRead($current))
-        $installed = Confirm-UpdateProgram $current 'rustcap.exe' $null ''
+        $installed = Confirm-UpdateProgram $current 'rustcapx.exe' $null ''
         if ([version]$version -le $installed.Version) { throw 'Expected a newer version' }
 
         $stream = [IO.File]::OpenRead($zip)
@@ -200,7 +200,7 @@ function Confirm-RustCapUpdate {
         $archive = [IO.Compression.ZipArchive]::new($stream, 'Read', $true)
         try {
             $entries = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
-            $prefix = 'rustcap-' + $version + '-x64-' + $kind + '-preview/'
+            $prefix = 'rustcapx-' + $version + '-x64-' + $kind + '-preview/'
             $total = 0L
             foreach ($entry in $archive.Entries) {
                 $total += $entry.Length
@@ -247,7 +247,7 @@ function Confirm-RustCapUpdate {
             # A first Authenticode release establishes the publisher for the other two files.
             $publisher = $checked
         }
-        if (!$info[0].Equals('RustCap ' + $version + ', ' + $kind + ' preview') -or
+        if (!$info[0].Equals('RustCapX ' + $version + ', ' + $kind + ' preview') -or
             $publishers.Count -ne 1 -or !$publishers[0].Equals('Authenticode publisher: ' + $publisher.Thumbprint)) {
             throw 'Unexpected package identity'
         }
@@ -258,4 +258,4 @@ function Confirm-RustCapUpdate {
     }
 }
 
-Confirm-RustCapUpdate
+Confirm-RustCapXUpdate

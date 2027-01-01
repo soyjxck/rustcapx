@@ -1,4 +1,4 @@
-//! The full form of a run: a record with this run alone, stored as the RustCap archive of
+//! The full form of a run: a record with this run alone, stored as the RustCapX archive of
 //! [`storage`](crate::storage).
 
 use super::{MAX_RUN_BYTES, one_line};
@@ -88,7 +88,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Session> {
 }
 
 fn decode_within(bytes: &[u8], limits: &Limits) -> Result<Session> {
-    let shape: Shape = serde_json::from_slice(bytes).context("it is not a full run of RustCap")?;
+    let shape: Shape = serde_json::from_slice(bytes).context("it is not a full run of RustCapX")?;
     shape.check(limits)?;
     // The shape above is the Rust format. Decode exactly that shape, without
     // cloning the bytes or probing for a second, unrelated legacy record.

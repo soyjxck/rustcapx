@@ -42,7 +42,7 @@ impl Live {
         );
         ensure!(
             pid != 0 && pid != std::process::id(),
-            "Focus a game outside RustCap."
+            "Focus a game outside RustCapX."
         );
         // Independent of the recording form, even if the last action was a replay.
         // Explicit session sensor switches still apply. Never write an OBS feed,

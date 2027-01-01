@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const RELEASES: &str = "https://github.com/soyjxck/rustcap/releases";
+const RELEASES: &str = "https://github.com/soyjxck/rustcapx/releases";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,7 +99,7 @@ impl Updates {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         let result = thread::Builder::new()
-            .name("rustcap-update".into())
+            .name("rustcapx-update".into())
             .spawn(move || match (action, state, current) {
                 (Action::Check, _, _) => Ok(match windows::check(&flag)? {
                     Some(release) => State::Available(release),
@@ -113,7 +113,7 @@ impl Updates {
                     prepared.install()?;
                     Ok(State::Installed)
                 }
-                _ => Err(anyhow!("Check for a RustCap update first.")),
+                _ => Err(anyhow!("Check for a RustCapX update first.")),
             });
         match result {
             Ok(handle) => {
@@ -217,18 +217,18 @@ impl Desktop {
         if let Some(action) = self.updates.poll() {
             match &self.updates.state {
                 State::Available(r) => self.inform(format!(
-                    "RustCap {} is available. Open Settings → Updates.",
+                    "RustCapX {} is available. Open Settings → Updates.",
                     r.version
                 )),
                 State::Ready(v, _) => {
-                    self.inform(format!("RustCap {v} verified. Open Settings → Updates."))
+                    self.inform(format!("RustCapX {v} verified. Open Settings → Updates."))
                 }
                 State::Installed => {
                     if matches!(action, Action::Install { restart: true })
                         && self.restart_updated().is_err()
                     {
                         self.fail(anyhow!(
-                            "Update installed. Close RustCap and reopen it manually."
+                            "Update installed. Close RustCapX and reopen it manually."
                         ));
                     } else {
                         ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -263,7 +263,7 @@ impl Desktop {
                     ui.vertical_centered(|ui| {
                         ui.add_space(ui.available_height() * 0.4);
                         ui.spinner();
-                        ui.heading(lang.text("Installing RustCap"));
+                        ui.heading(lang.text("Installing RustCapX"));
                         ui.label(lang.text("Keeping a backup of the previous version."));
                     });
                 });
@@ -290,7 +290,7 @@ impl Desktop {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 section(ui, lang.text("Updates"));
-                small(ui, concat!("RustCap ", env!("CARGO_PKG_VERSION")));
+                small(ui, concat!("RustCapX ", env!("CARGO_PKG_VERSION")));
                 let check = idle && self.updates.task.is_none()
                     && !matches!(self.updates.state, State::Ready(..) | State::Installed);
                 if ui.add_enabled(check, secondary(lang.text("Check for updates"))).clicked() {
@@ -317,7 +317,7 @@ impl Desktop {
                 });
             });
             if packaged {
-                small(ui, lang.text("RustCap verifies each update with the project's signing key before installing it."));
+                small(ui, lang.text("RustCapX verifies each update with the project's signing key before installing it."));
             } else {
                 small(ui, lang.text("This copy can check for releases. Installation needs the full portable ZIP extracted to a local folder."));
             }
@@ -338,7 +338,7 @@ impl Desktop {
             match &self.updates.state {
                 State::Available(release) => {
                     ui.horizontal_wrapped(|ui| {
-                        ui.strong(format!("RustCap {} available", release.version));
+                        ui.strong(format!("RustCapX {} available", release.version));
                         let url = format!("{RELEASES}/tag/{}", release.tag);
                         ui.hyperlink_to(lang.text("Release notes"), url);
                         if packaged && ui.add_enabled(idle, action(ui, lang.text("Download and verify"))).clicked() {
@@ -348,7 +348,7 @@ impl Desktop {
                 }
                 State::Ready(version, _) => {
                     ui.horizontal_wrapped(|ui| {
-                        ui.strong(format!("RustCap {version} verified"));
+                        ui.strong(format!("RustCapX {version} verified"));
                         if ui.add_enabled(clean, action(ui, lang.text("Install and restart"))).clicked() {
                             requested = Some(Action::Install { restart: true });
                         }
@@ -361,8 +361,8 @@ impl Desktop {
                     });
                 }
                 State::Failed(reason) => { ui.colored_label(colors(ui).red, reason); }
-                State::Checked => { small(ui, lang.text("No newer RustCap update found.")); }
-                State::Installed => { small(ui, lang.text("Update installed. Reopen RustCap to use it.")); }
+                State::Checked => { small(ui, lang.text("No newer RustCapX update found.")); }
+                State::Installed => { small(ui, lang.text("Update installed. Reopen RustCapX to use it.")); }
                 State::Idle => {}
             }
         });

@@ -21,8 +21,8 @@ CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 MANIFEST = "SOURCE-FILES.sha256"  # The only file of a bundle that is not in the checkout.
 
 SCREENSHOTS = {
-    "docs/media/analysis-dark.png": "b93b1f0d70c6467bafe0d98f2d53ee63b7d306de89a6649ca401974762051580",
-    "docs/media/analysis-light.png": "8c748ec880578965d45b8121994773a996246eeaa3883eb8c01935941a80d9b1",
+    "docs/media/analysis-dark.png": "3aa3235b33d431b71db5005ba9a4663ab8ab27ab33fa9a52044d27ac75860985",
+    "docs/media/analysis-light.png": "31a66bb1348d5b9f0d808f1bd149372ac5b452a8232e5ec1bca8b2f146e0274a",
 }
 ROOT_FILES = {
     "Cargo.toml", "Cargo.lock", "LICENSE", "README.md", "RUST_MIGRATION.md",
@@ -65,8 +65,8 @@ RUST_FILE = re.compile(r"""
 REQUIRED = ROOT_FILES | FIXTURE_FILES | {MANIFEST} | set(FONTS) | {f"rust/{name}" for name in (
     "fonts/OFL-HostGrotesk.txt",
     "Cargo.toml", "build.rs", "package.ps1", "README.md", "PACKAGING.md", "SOURCE_BUNDLE.md",
-    "src/lib.rs", "src/main.rs", "src/rustcap_cli.rs", "src/rustcap_mcp.rs",
-    "host-sdk/include/rustcap_host.h", "vulkan-pacer/rustcap_vulkan_pacer.json",
+    "src/lib.rs", "src/main.rs", "src/rustcapx_cli.rs", "src/rustcapx_mcp.rs",
+    "host-sdk/include/rustcapx_host.h", "vulkan-pacer/rustcapx_vulkan_pacer.json",
     "notices/manifest.json", "notices/windows.json", "notices/gnullvm.json",
     "notices/llvm-mingw-NOTICE.txt", "windows/application.manifest",
     "tools/source_bundle.py", "tools/generate_recordings.py", "tools/check_public_history.py",
@@ -242,7 +242,7 @@ def bundle_name(files):
     _, version = package_id(files, "rust/Cargo.toml")
     require(re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}(?:-[0-9A-Za-z.]+)?", version),
             f"Unexpected version of the Rust package: {version}")
-    return f"rustcap-{version}-source"
+    return f"rustcapx-{version}-source"
 
 
 def path_pattern(folder):
@@ -256,7 +256,7 @@ def path_pattern(folder):
 def check_private(files, folders):
     """Refuse a text with the path of a folder on this PC, which mostly names its user."""
     for folder in folders:
-        if len(folder.parts) < 3:  # C:\RustCap or /root name nobody.
+        if len(folder.parts) < 3:  # C:\RustCapX or /root name nobody.
             continue
         pattern = path_pattern(folder)
         for name, data in files.items():

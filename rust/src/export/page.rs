@@ -33,7 +33,7 @@ const HEAD: &str = r#"<!doctype html>
 /// The mark of the app, as its window draws it.
 const BRAND: &str = r##"<a class="skip" href="#results">Skip to the results</a>
 <header class="wrap">
-<p class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path class="first" d="M4 30 8 17"/><path d="M11 30 15 7M18 30 22 13M25 30 29 2"/></svg>RustCap <span>Frame time report</span></p>
+<p class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path class="first" d="M4 30 8 17"/><path d="M11 30 15 7M18 30 22 13M25 30 29 2"/></svg>RustCapX <span>Frame time report</span></p>
 <h1>"##;
 
 pub(super) fn render(summary: &Summary) -> String {
@@ -867,7 +867,7 @@ fn disclose(page: &mut Markup, summary: &Summary) {
     .raw("folders, addresses and serial numbers. A title can say anything, though, so read it ")
     .raw("before you share the file.</p>\n");
     if summary.import_notes > 0 {
-        page.raw("<p>RustCap left ")
+        page.raw("<p>RustCapX left ")
             .text(amount(summary.import_notes, "note"))
             .raw(" when it opened the record. Open it there to read them.</p>\n");
     }

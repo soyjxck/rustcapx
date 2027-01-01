@@ -1,4 +1,4 @@
-//! `rustcap-cli analyze` and `rustcap-cli compare`: results as tables for people and as JSON for programs.
+//! `rustcapx-cli analyze` and `rustcapx-cli compare`: results as tables for people and as JSON for programs.
 
 use std::fmt::Write;
 use std::path::Path;

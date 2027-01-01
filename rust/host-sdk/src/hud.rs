@@ -1,20 +1,20 @@
-//! The HUDs behind the handles of `rustcap_host_hud`.
+//! The HUDs behind the handles of `rustcapx_host_hud`.
 
 use crate::HANDLES;
 use crate::abi::{self, Image, Reading};
 use crate::status::{Failure, Outcome, Status};
-use rustcap::model::{Frame, Run};
-use rustcap::overlay::host::{HostHud, HudFrame};
-use rustcap::overlay::profile::{self, Design, Profile};
-use rustcap::overlay::{Layout, Readout};
-use rustcap::rustburner::HudFeed;
+use rustcapx::model::{Frame, Run};
+use rustcapx::overlay::host::{HostHud, HudFrame};
+use rustcapx::overlay::profile::{self, Design, Profile};
+use rustcapx::overlay::{Layout, Readout};
+use rustcapx::rustburner::HudFeed;
 use std::time::{Duration, Instant};
 
-/// `RUSTCAP_HOST_MAX_IMAGE_SIDE` and `RUSTCAP_HOST_MAX_IMAGE_PIXELS`, the limits of [`HostHud`].
+/// `RUSTCAPX_HOST_MAX_IMAGE_SIDE` and `RUSTCAPX_HOST_MAX_IMAGE_PIXELS`, the limits of [`HostHud`].
 pub(crate) const MAX_IMAGE_SIDE: u32 = 8192;
 pub(crate) const MAX_IMAGE_PIXELS: u32 = 3840 * 2160;
 
-/// `RUSTCAP_HOST_READOUT_RECORDING`.
+/// `RUSTCAPX_HOST_READOUT_RECORDING`.
 pub(crate) const RECORDING: u32 = 1;
 
 /// Anything beyond, either way, is no measurement of a PC. Its digits would only blow up the HUD.
@@ -22,7 +22,7 @@ const LARGEST_READING: f64 = 1e6;
 
 type Field = fn(&mut Readout) -> &mut Option<f64>;
 
-/// The names of the readings after `RUSTCAP_HOST_READING_`, in the order of their ids from 1 on.
+/// The names of the readings after `RUSTCAPX_HOST_READING_`, in the order of their ids from 1 on.
 pub(crate) static READINGS: [(&str, Field); 20] = [
     ("FPS", |readout| &mut readout.fps),
     ("P1_FPS", |readout| &mut readout.p1),
@@ -207,7 +207,7 @@ fn read_layout(json: &[u8]) -> Outcome<Layout> {
         return Err(Failure::new(
             Status::Unsupported,
             "This is a tile design or a list of overlay entries. The HUD texture takes a layout \
-             that the overlay page of RustCap exported",
+             that the overlay page of RustCapX exported",
         ));
     };
     if visible == 0 {
@@ -299,7 +299,7 @@ mod tests {
 
     /// The text of an exported layout.
     fn exported(layout: &str) -> String {
-        format!(r#"{{"format": "rustcap-layout", "version": 1, "layout": {layout}}}"#)
+        format!(r#"{{"format": "rustcapx-layout", "version": 1, "layout": {layout}}}"#)
     }
 
     #[test]

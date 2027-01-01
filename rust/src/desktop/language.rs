@@ -350,10 +350,10 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
             "Écriture de la copie partagée",
             "Escribiendo copia compartida",
         ],
-        "Checking the local RustCap folder" => [
-            "Lokaler RustCap-Ordner wird geprüft",
-            "Vérification du dossier local RustCap",
-            "Comprobando la carpeta local de RustCap",
+        "Checking the local RustCapX folder" => [
+            "Lokaler RustCapX-Ordner wird geprüft",
+            "Vérification du dossier local RustCapX",
+            "Comprobando la carpeta local de RustCapX",
         ],
         "Verifying a shared summary" => [
             "Freigegebene Übersicht wird geprüft",
@@ -424,11 +424,11 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
             "Terminez la session avant de modifier les touches.",
             "Finaliza la sesión antes de cambiar las teclas.",
         ],
-        "Save settings to remember these keys. Enable Global hotkeys each time you open RustCap." => {
+        "Save settings to remember these keys. Enable Global hotkeys each time you open RustCapX." => {
             [
-                "Optionen speichern, um die Tasten zu behalten. Globale Tastenkürzel bei jedem Start von RustCap aktivieren.",
-                "Enregistrez les réglages pour conserver ces touches. Activez les raccourcis globaux à chaque démarrage de RustCap.",
-                "Guarda los ajustes para conservar estas teclas. Activa los atajos globales cada vez que abras RustCap.",
+                "Optionen speichern, um die Tasten zu behalten. Globale Tastenkürzel bei jedem Start von RustCapX aktivieren.",
+                "Enregistrez les réglages pour conserver ces touches. Activez les raccourcis globaux à chaque démarrage de RustCapX.",
+                "Guarda los ajustes para conservar estas teclas. Activa los atajos globales cada vez que abras RustCapX.",
             ]
         }
         "Swap keys" => ["Tasten tauschen", "Permuter", "Intercambiar"],
@@ -438,10 +438,10 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
             "Teclas predeterminadas",
         ],
         "Local preferences" => ["Lokale Optionen", "Réglages locaux", "Ajustes locales"],
-        "Saves RustCap preferences separately from CapFrameX." => [
-            "Speichert die Optionen für RustCap getrennt von CapFrameX.",
-            "Les réglages de RustCap sont enregistrés séparément de ceux de CapFrameX.",
-            "Guarda los ajustes de RustCap por separado de los de CapFrameX.",
+        "Saves RustCapX preferences separately from CapFrameX." => [
+            "Speichert die Optionen für RustCapX getrennt von CapFrameX.",
+            "Les réglages de RustCapX sont enregistrés séparément de ceux de CapFrameX.",
+            "Guarda los ajustes de RustCapX por separado de los de CapFrameX.",
         ],
         "Portable mode keeps captures beside the program. Changes to folders and executables reset on exit." => {
             [
@@ -523,10 +523,10 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
             "Options de session",
             "Opciones de sesión",
         ],
-        "These switches reset when RustCap closes." => [
+        "These switches reset when RustCapX closes." => [
             "Diese Schalter werden beim Beenden zurückgesetzt.",
-            "Ces options se réinitialisent à la fermeture de RustCap.",
-            "Estas opciones se restablecen al cerrar RustCap.",
+            "Ces options se réinitialisent à la fermeture de RustCapX.",
+            "Estas opciones se restablecen al cerrar RustCapX.",
         ],
         "Global hotkeys" => [
             "Globale Tastenkürzel",
@@ -699,10 +699,10 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
             "Vérifier chaque jour, télécharger automatiquement et installer à la fermeture normale.",
             "Comprobar a diario, descargar automáticamente e instalar al salir con normalidad.",
         ],
-        "RustCap verifies each update with the project's signing key before installing it." => [
-            "RustCap prüft jedes Update vor der Installation mit dem Signaturschlüssel des Projekts.",
-            "Avant l’installation, RustCap vérifie chaque mise à jour avec la clé de signature du projet.",
-            "RustCap verifica cada actualización con la clave de firma del proyecto antes de instalarla.",
+        "RustCapX verifies each update with the project's signing key before installing it." => [
+            "RustCapX prüft jedes Update vor der Installation mit dem Signaturschlüssel des Projekts.",
+            "Avant l’installation, RustCapX vérifie chaque mise à jour avec la clé de signature du projet.",
+            "RustCapX verifica cada actualización con la clave de firma del proyecto antes de instalarla.",
         ],
         "This copy can check for releases. Installation needs the full portable ZIP extracted to a local folder." => {
             [
@@ -722,10 +722,10 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
             "Descargando y verificando firmas…",
         ],
         "Installing…" => ["Installation läuft…", "Installation…", "Instalando…"],
-        "Installing RustCap" => [
-            "RustCap wird installiert",
-            "Installation de RustCap",
-            "Instalando RustCap",
+        "Installing RustCapX" => [
+            "RustCapX wird installiert",
+            "Installation de RustCapX",
+            "Instalando RustCapX",
         ],
         "Keeping a backup of the previous version." => [
             "Eine Sicherung der bisherigen Version bleibt erhalten.",
@@ -764,15 +764,15 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
             "Terminez les captures, puis enregistrez ou fermez celles qui ne sont pas sauvegardées.",
             "Finaliza las capturas y guarda o cierra las que estén sin guardar.",
         ],
-        "No newer RustCap update found." => [
-            "Keine neuere Version von RustCap gefunden.",
-            "Aucune version plus récente de RustCap trouvée.",
-            "No se encontró una versión más reciente de RustCap.",
+        "No newer RustCapX update found." => [
+            "Keine neuere Version von RustCapX gefunden.",
+            "Aucune version plus récente de RustCapX trouvée.",
+            "No se encontró una versión más reciente de RustCapX.",
         ],
-        "Update installed. Reopen RustCap to use it." => [
-            "Update installiert. RustCap neu öffnen, um es zu verwenden.",
-            "Mise à jour installée. Rouvrez RustCap pour l’utiliser.",
-            "Actualización instalada. Vuelve a abrir RustCap para usarla.",
+        "Update installed. Reopen RustCapX to use it." => [
+            "Update installiert. RustCapX neu öffnen, um es zu verwenden.",
+            "Mise à jour installée. Rouvrez RustCapX pour l’utiliser.",
+            "Actualización instalada. Vuelve a abrir RustCapX para usarla.",
         ],
 
         // Capture setup and actions
@@ -801,10 +801,10 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
             "Utilisez « Lister les fenêtres » ou entrez un ID de processus positif.",
             "Usa «Buscar ventanas» o introduce un ID de proceso positivo.",
         ],
-        "Choose a window outside RustCap." => [
-            "Ein Fenster außerhalb von RustCap auswählen.",
-            "Choisissez une fenêtre autre que RustCap.",
-            "Elige una ventana ajena a RustCap.",
+        "Choose a window outside RustCapX." => [
+            "Ein Fenster außerhalb von RustCapX auswählen.",
+            "Choisissez une fenêtre autre que RustCapX.",
+            "Elige una ventana ajena a RustCapX.",
         ],
         "Console executable" => [
             "Konsolenprogramm",
@@ -1476,10 +1476,10 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
             "Choisissez un autre écran que celui du jeu en plein écran.",
             "Elige una pantalla distinta a la del juego a pantalla completa.",
         ],
-        "Shows monitoring, recordings and replay. Start a session separately in RustCap." => [
-            "Zeigt Überwachung, Aufnahme und Wiedergabe. Starte die Sitzung separat in RustCap.",
-            "Affiche le suivi, la capture et la relecture. Démarrez la session dans RustCap.",
-            "Muestra la monitorización, la captura y la reproducción. Inicia la sesión en RustCap.",
+        "Shows monitoring, recordings and replay. Start a session separately in RustCapX." => [
+            "Zeigt Überwachung, Aufnahme und Wiedergabe. Starte die Sitzung separat in RustCapX.",
+            "Affiche le suivi, la capture et la relecture. Démarrez la session dans RustCapX.",
+            "Muestra la monitorización, la captura y la reproducción. Inicia la sesión en RustCapX.",
         ],
         "Show readings in a separate window for exclusive fullscreen games." => [
             "Messwerte bei Spielen im exklusiven Vollbild in einem separaten Fenster anzeigen.",
@@ -1497,10 +1497,10 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
             "Prêt pour une session",
             "Todo listo para una sesión",
         ],
-        "Start monitoring, recording or replay in RustCap." => [
-            "Starte eine Überwachung, Aufnahme oder Wiedergabe in RustCap.",
-            "Démarrez le suivi, la capture ou la relecture dans RustCap.",
-            "Inicia la monitorización, captura o reproducción en RustCap.",
+        "Start monitoring, recording or replay in RustCapX." => [
+            "Starte eine Überwachung, Aufnahme oder Wiedergabe in RustCapX.",
+            "Démarrez le suivi, la capture ou la relecture dans RustCapX.",
+            "Inicia la monitorización, captura o reproducción en RustCapX.",
         ],
         "Display" => ["Anzeige", "Affichage", "Pantalla"],
         "Present" => ["Present", "Present", "Present"],
@@ -1706,11 +1706,11 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
             "Limite de FPS au lancement",
             "Límite de FPS al iniciar el juego",
         ],
-        "Prefer the game's built-in FPS limit. Use one limiter at a time. Simulation policies apply only to RustCap." => {
+        "Prefer the game's built-in FPS limit. Use one limiter at a time. Simulation policies apply only to RustCapX." => {
             [
-                "Nutze bevorzugt das FPS-Limit im Spiel und nur einen Begrenzer gleichzeitig. Die Simulationsstrategie gilt nur für RustCap.",
-                "Privilégiez la limite de FPS du jeu. N’utilisez qu’un limiteur à la fois. La stratégie de simulation s’applique uniquement à RustCap.",
-                "Da prioridad al límite de FPS del juego. Usa un solo limitador a la vez. La estrategia de simulación solo se aplica a RustCap.",
+                "Nutze bevorzugt das FPS-Limit im Spiel und nur einen Begrenzer gleichzeitig. Die Simulationsstrategie gilt nur für RustCapX.",
+                "Privilégiez la limite de FPS du jeu. N’utilisez qu’un limiteur à la fois. La stratégie de simulation s’applique uniquement à RustCapX.",
+                "Da prioridad al límite de FPS del juego. Usa un solo limitador a la vez. La estrategia de simulación solo se aplica a RustCapX.",
             ]
         }
         "Choose a frame limit from 1 to 1000 FPS." => [
@@ -1829,19 +1829,19 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
             "Terminez la session en cours avant de lancer le jeu.",
             "Termina la sesión actual antes de iniciar un juego.",
         ],
-        "Only run a game you trust. It inherits RustCap’s permissions. The game may ignore the limit." => {
+        "Only run a game you trust. It inherits RustCapX’s permissions. The game may ignore the limit." => {
             [
-                "Starte nur ein vertrauenswürdiges Spiel. Es erbt die Rechte von RustCap und kann das Limit ignorieren.",
-                "Ne lancez qu’un jeu de confiance. Il hérite des autorisations de RustCap et peut ignorer la limite.",
-                "Inicia solo juegos de confianza. Heredan los permisos de RustCap y pueden ignorar el límite.",
+                "Starte nur ein vertrauenswürdiges Spiel. Es erbt die Rechte von RustCapX und kann das Limit ignorieren.",
+                "Ne lancez qu’un jeu de confiance. Il hérite des autorisations de RustCapX et peut ignorer la limite.",
+                "Inicia solo juegos de confianza. Heredan los permisos de RustCapX y pueden ignorar el límite.",
             ]
         }
         "Launch once" => ["Einmal starten", "Lancer une fois", "Iniciar una vez"],
-        "For direct launch, run RustCap as a normal user and paste a trusted game executable that supports standalone play." => {
+        "For direct launch, run RustCapX as a normal user and paste a trusted game executable that supports standalone play." => {
             [
-                "Starte RustCap für den Direktstart ohne Administratorrechte. Füge den Pfad zur vertrauenswürdigen Spieldatei ein, die ohne Launcher läuft.",
-                "Pour un lancement direct, ouvrez RustCap sans droits administrateur. Collez le chemin de l’exécutable d’un jeu de confiance pouvant démarrer seul.",
-                "Para el inicio directo, abre RustCap sin privilegios de administrador y pega la ruta del ejecutable de un juego de confianza que funcione sin lanzador.",
+                "Starte RustCapX für den Direktstart ohne Administratorrechte. Füge den Pfad zur vertrauenswürdigen Spieldatei ein, die ohne Launcher läuft.",
+                "Pour un lancement direct, ouvrez RustCapX sans droits administrateur. Collez le chemin de l’exécutable d’un jeu de confiance pouvant démarrer seul.",
+                "Para el inicio directo, abre RustCapX sin privilegios de administrador y pega la ruta del ejecutable de un juego de confianza que funcione sin lanzador.",
             ]
         }
         "Review launch" => ["Start prüfen", "Vérifier le lancement", "Revisar inicio"],
@@ -1884,7 +1884,7 @@ mod tests {
             [source, "Öffnen…", "Ouvrir…", "Abrir…"]
         );
         for language in Language::ALL {
-            for unknown in ["", "Open record...", "open record…", "RustCap"] {
+            for unknown in ["", "Open record...", "open record…", "RustCapX"] {
                 assert_eq!(language.text(unknown), unknown);
             }
         }

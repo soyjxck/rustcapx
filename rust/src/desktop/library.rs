@@ -430,7 +430,7 @@ impl Desktop {
                 (Output::Json, "Structured metrics for other tools"),
                 (Output::Frames, "Selected run only. Review raw identifiers before sharing."),
                 (Output::Sensors, "Selected run only. Includes all local sensor labels."),
-                (Output::Archive, "Full RustCap record with comments, hardware and identifiers."),
+                (Output::Archive, "Full RustCapX record with comments, hardware and identifiers."),
             ] {
                 ui.horizontal(|ui| {
                     if ui.add_sized([162., 33.], secondary(output.label())).clicked() {

@@ -79,7 +79,7 @@ fn with_limit(bytes: &[u8], remaining: usize) -> Result<Session> {
     if let Some(bytes) = members.archive_bytes() {
         anyhow::ensure!(
             bytes <= remaining,
-            "The expanded RustCap archive is too large. Use a shorter recording or fewer sensor tracks"
+            "The expanded RustCapX archive is too large. Use a shorter recording or fewer sensor tracks"
         );
         return serde_json::from_str(&text).context("This session cannot be read");
     }

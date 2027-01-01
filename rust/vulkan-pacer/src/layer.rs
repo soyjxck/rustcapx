@@ -19,8 +19,8 @@ use std::ffi::{CStr, c_char, c_void};
 use std::sync::{Arc, PoisonError, RwLock};
 
 /// The name by which an application enables the layer. The loader reads it from
-/// `rustcap_vulkan_pacer.json`, like the three values after it. A test compares them.
-pub(crate) const LAYER_NAME: &CStr = c"VK_LAYER_RUSTCAP_frame_pacer";
+/// `rustcapx_vulkan_pacer.json`, like the three values after it. A test compares them.
+pub(crate) const LAYER_NAME: &CStr = c"VK_LAYER_RUSTCAPX_frame_pacer";
 pub(crate) const DESCRIPTION: &CStr = c"Limits the frame rate of an application that asks for it";
 /// The newest version that was checked for functions that present. There is only
 /// `vkQueuePresentKHR`.

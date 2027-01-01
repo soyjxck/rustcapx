@@ -9,8 +9,10 @@
 //! independently from the CSV decimals. Percentiles use Hyndman-Fan type 8.
 //! FPS percentiles operate on rates. The lows convert mean tail durations to FPS.
 
-use rustcap::model::{Frame, Metrics, Run, Sample, SensorTrack, Session, StreamId, Timing, Window};
-use rustcap::{analysis, csv_import, edit, export, sensors, session_json, storage};
+use rustcapx::model::{
+    Frame, Metrics, Run, Sample, SensorTrack, Session, StreamId, Timing, Window,
+};
+use rustcapx::{analysis, csv_import, edit, export, sensors, session_json, storage};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -66,7 +68,7 @@ fn replay_uses_the_last_1500_display_intervals_and_last_second_of_latency() {
 fn check_replay(mut data: Session, p1: f64, low: f64, latency: f64) {
     let run = &mut data.runs[0];
     let end = run.frames.last().unwrap().time_s;
-    let hud = rustcap::overlay::Readout::recent(Some(run), &[], end, false);
+    let hud = rustcapx::overlay::Readout::recent(Some(run), &[], end, false);
     assert_eq!(hud.stats_timing, Timing::Display);
     assert_close(hud.p1.unwrap(), p1, 0.001, "Display P1");
     assert_close(hud.low1_fps.unwrap(), low, 0.001, "Display 1% low");
@@ -77,7 +79,7 @@ fn check_replay(mut data: Session, p1: f64, low: f64, latency: f64) {
             frame.latency_ms = None;
         }
     }
-    let missing = rustcap::overlay::Readout::recent(Some(run), &[], end, false);
+    let missing = rustcapx::overlay::Readout::recent(Some(run), &[], end, false);
     assert!(missing.latency_ms.is_none());
     assert_eq!(missing.low1_fps, hud.low1_fps);
 }

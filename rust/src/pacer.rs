@@ -117,7 +117,7 @@ pub struct SimulatedFrame {
 /// ```
 /// # let is_running = || false;
 /// # let render_and_present = || ();
-/// let mut pacer = rustcap::pacer::Pacer::new(60_000.0 / 1001.0)?;
+/// let mut pacer = rustcapx::pacer::Pacer::new(60_000.0 / 1001.0)?;
 /// while is_running() {
 ///     pacer.wait();
 ///     render_and_present();
@@ -198,7 +198,7 @@ impl Pacer {
 ///
 /// ```
 /// // A frame has 10 ms. The second one works for 25, is 15 late and skips a slot.
-/// let frames = rustcap::pacer::simulate(100.0, &[4.0, 25.0, 4.0, 4.0])?;
+/// let frames = rustcapx::pacer::simulate(100.0, &[4.0, 25.0, 4.0, 4.0])?;
 /// let intervals: Vec<f64> = frames.iter().map(|frame| frame.interval_ms).collect();
 /// assert_eq!(intervals, [10.0, 25.0, 5.0, 10.0]);
 /// assert_eq!((frames[1].late_ms, frames[1].skipped_slots), (15.0, 1));

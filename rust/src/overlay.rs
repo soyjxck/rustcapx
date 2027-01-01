@@ -297,7 +297,7 @@ fn window(
     });
 
     let builder = ViewportBuilder::default()
-        .with_title("RustCap HUD")
+        .with_title("RustCapX HUD")
         // Where a new window starts. No other place is the same at every scale, and the scale only
         // shows once there is a window.
         .with_position(Pos2::ZERO)
@@ -444,7 +444,7 @@ fn clock_id() -> Id {
 }
 
 fn window_id() -> ViewportId {
-    ViewportId::from_hash_of("RustCap HUD")
+    ViewportId::from_hash_of("RustCapX HUD")
 }
 
 /// Size in points of the monitor the HUD is on: the `stage` or, without one, that of its window.

@@ -3,7 +3,7 @@
 #![cfg(feature = "desktop")]
 
 use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
-use rustcap::{
+use rustcapx::{
     desktop::{Desktop, Page},
     model::{Frame, Run, Session},
 };

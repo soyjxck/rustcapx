@@ -1,14 +1,14 @@
 """Show side by side what a native and a PresentMon recording can prove. Offline only.
 
-Reads one or two finished recordings through rustcap-cli and never makes one. The only commands it runs
-are 'rustcap-cli import' and 'rustcap-cli analyze', on private copies under target/ that it deletes at the end.
+Reads one or two finished recordings through rustcapx-cli and never makes one. The only commands it runs
+are 'rustcapx-cli import' and 'rustcapx-cli analyze', on private copies under target/ that it deletes at the end.
 
 Two recordings are paired only if their rows show the same Present calls on one performance
 counter. All others are independent. Their figures stand side by side without a difference,
 because they describe two moments and even equal values say nothing about the collectors.
 
 Reports leave out names, IDs, dates and paths unless --include-labels asks for them. The guide is
-rust/WINDOWS_VALIDATION.md. Needs Python 3.10 or later and a built rustcap-cli, nothing else.
+rust/WINDOWS_VALIDATION.md. Needs Python 3.10 or later and a built rustcapx-cli, nothing else.
 """
 import argparse
 from bisect import bisect_left
@@ -87,7 +87,7 @@ GENERATED = {"generated", "frame generated", "amd afmf", "amd_afmf", "amd fsr-fg
              "fsr-fg", "xess-fg", "dlss-fg"}
 ORIGINS = ("application", "generated", "repeated", "unknown", "unlabelled")
 
-# Name and kind of the readings that rustcap-cli takes itself, as in rust/src/telemetry.rs. All other tracks
+# Name and kind of the readings that rustcapx-cli takes itself, as in rust/src/telemetry.rs. All other tracks
 # are only counted. The two of Windows stand in for those of NVML if no card answers that.
 SENSORS = {
     ("gpu core", "load"): "gpu_load",
@@ -162,10 +162,13 @@ ENDS = ("complete", "stopped", "frame limit", "trace session ended", "process ex
 RUNTIMES = {None: "unknown", "dxgi": "DXGI", "d3d9": "D3D9", "other": "Other",
             "synthetic": "Synthetic"}
 NATIVE_SOURCES = {
-    "RustCap (DXGI events)": "native_dxgi",
+    "RustCapX (DXGI events)": "native_dxgi",
     "CapFrameX (DXGI events)": "native_dxgi",
+    "RustCap (DXGI events)": "native_dxgi",
     "RustCap (D3D9 events)": "native_d3d9",
     "RustCap (DXGI and D3D9 events)": "native_dxgi_d3d9",
+    "RustCapX (D3D9 events)": "native_d3d9",
+    "RustCapX (DXGI and D3D9 events)": "native_dxgi_d3d9",
 }
 NATIVE_RUNTIMES = {"native_dxgi": ("DXGI",), "native_d3d9": ("D3D9",),
                    "native_dxgi_d3d9": ("DXGI", "D3D9")}
@@ -191,34 +194,34 @@ def require(condition, message):
 # Input
 # ------------------------------------------------------------------------------------------------
 
-class RustCapCli:
+class RustCapXCli:
     """The two commands this tool runs. Neither records, measures a timer or reads hardware."""
 
     def __init__(self, program, work):
-        require(program.is_file(), "Build rustcap-cli first or pass --cli FILE")
+        require(program.is_file(), "Build rustcapx-cli first or pass --cli FILE")
         self.program, self.work = program.resolve(), work
 
     def call(self, *arguments):
-        """The output of rustcap-cli, or None if it failed."""
+        """The output of rustcapx-cli, or None if it failed."""
         try:
             done = subprocess.run([self.program, *arguments], cwd=self.work, capture_output=True,
                                   stdin=subprocess.DEVNULL, timeout=TIMEOUT_S)
         except subprocess.TimeoutExpired:
-            raise EvidenceError(f"rustcap-cli did not finish within {TIMEOUT_S} s") from None
+            raise EvidenceError(f"rustcapx-cli did not finish within {TIMEOUT_S} s") from None
         except OSError:
-            raise EvidenceError("rustcap-cli could not be started") from None
+            raise EvidenceError("rustcapx-cli could not be started") from None
         return done.stdout if done.returncode == 0 else None
 
     def version(self):
         text = (self.call("--version") or b"").decode("ascii", "replace").strip()
-        require(re.fullmatch(r"rustcap-cli \d+\.\d+\.\d+\S*", text), "--cli does not name the rustcap-cli program")
+        require(re.fullmatch(r"rustcapx-cli \d+\.\d+\.\d+\S*", text), "--cli does not name the rustcapx-cli program")
         return text
 
     def archive(self, role, source):
-        """The complete recording as rustcap-cli reads it, with the details of its capture."""
-        target = self.work / f"{role}.rustcap.json"
+        """The complete recording as rustcapx-cli reads it, with the details of its capture."""
+        target = self.work / f"{role}.rustcapx.json"
         require(self.call("import", source, "--archive", "--output", target) is not None,
-                f"rustcap-cli cannot read the {ROLES[role]} recording. 'rustcap-cli analyze FILE' says why")
+                f"rustcapx-cli cannot read the {ROLES[role]} recording. 'rustcapx-cli analyze FILE' says why")
         require(target.stat().st_size <= MAX_ARCHIVE_BYTES,
                 f"The {ROLES[role]} recording is too long for this tool. Two minutes are enough")
         return decode(role, target.read_bytes())
@@ -226,13 +229,13 @@ class RustCapCli:
     def analyze(self, role, run, timing, span=None):
         """The results of a run, either all of it with its sensors or only a part."""
         part = ["--range", f"{span[0]!r}..{span[1]!r}"] if span else ["--sensors"]
-        result = self.call("analyze", f"{role}.rustcap.json", "--run", str(run),
+        result = self.call("analyze", f"{role}.rustcapx.json", "--run", str(run),
                            "--timing", timing, *part, "--json")
         require(result is not None and len(result) <= MAX_RESULT_BYTES,
-                f"rustcap-cli cannot analyze the {ROLES[role]} recording")
+                f"rustcapx-cli cannot analyze the {ROLES[role]} recording")
         runs = decode(role, result).get("runs")
         require(isinstance(runs, list) and len(runs) == 1 and isinstance(runs[0], dict),
-                f"rustcap-cli returned unknown results for the {ROLES[role]} recording")
+                f"rustcapx-cli returned unknown results for the {ROLES[role]} recording")
         return runs[0]
 
 
@@ -244,7 +247,7 @@ def decode(role, data):
         value = json.loads(data, parse_constant=refuse)
     except (ValueError, RecursionError):
         value = None
-    require(isinstance(value, dict), f"rustcap-cli returned no usable data for the {ROLES[role]} recording")
+    require(isinstance(value, dict), f"rustcapx-cli returned no usable data for the {ROLES[role]} recording")
     return value
 
 
@@ -282,12 +285,12 @@ def table(value):
 
 
 def is_interval(ms):
-    """The rule of rustcap-cli: one nanosecond to one day."""
+    """The rule of rustcapx-cli: one nanosecond to one day."""
     return ms is not None and 1e-6 <= ms <= 86_400_000
 
 
 def r8(values, probability):
-    """Hyndman and Fan's type 8, as in the percentiles of rustcap-cli."""
+    """Hyndman and Fan's type 8, as in the percentiles of rustcapx-cli."""
     data = sorted(values)
     rank = (len(data) + 1 / 3) * probability + 1 / 3
     if rank <= 1:
@@ -321,7 +324,7 @@ def recorder(session):
         base = "sum_of_intervals" if csv and not clock else "recorded_time"
     if counter in CPU_START_COLUMNS:
         return found, base, "cpu_start"
-    # PresentMon 1 stamps the Present call. A raw export of rustcap-cli has the column QPCTimeInMs, which
+    # PresentMon 1 stamps the Present call. A raw export of rustcapx-cli has the column QPCTimeInMs, which
     # does not say whose counter it was, so it stays unknown.
     return found, base, "present_start" if counter == "qpctime" else "unknown"
 
@@ -402,7 +405,7 @@ def check_role(role, found, channels):
 def losses(session, run, found):
     """What was lost while recording. None stands for a count the file does not have."""
     details = table(table(session.get("metadata")).get("capture"))
-    # rustcap-cli writes this count of a native run only if it is not 0.
+    # rustcapx-cli writes this count of a native run only if it is not 0.
     default = 0 if found in NATIVE_RUNTIMES else None
     counts = {
         "events": whole(details.get("events_lost")),
@@ -559,28 +562,28 @@ def gpu_label(session):
 
 
 def figures(role, analysis, timing):
-    """The results of rustcap-cli, or None if the run has no such intervals.
+    """The results of rustcapx-cli, or None if the run has no such intervals.
 
-    Where labels do not separate the frames of the application, rustcap-cli falls back to Present timing
+    Where labels do not separate the frames of the application, rustcapx-cli falls back to Present timing
     and says so. Those are no application figures.
     """
     found = analysis.get("metrics")
     if found is None or analysis.get("timing") != timing:
         return None
     require(all(finite(table(found).get(name)) is not None for name in METRICS),
-            f"rustcap-cli returned unknown figures for the {ROLES[role]} recording")
+            f"rustcapx-cli returned unknown figures for the {ROLES[role]} recording")
     return {name: found[name] for name in METRICS}
 
 
 def cross_check(role, intervals, metrics):
-    """This tool and rustcap-cli both read the archive and have to see the same intervals in it."""
+    """This tool and rustcapx-cli both read the archive and have to see the same intervals in it."""
     if metrics is None or not intervals:
         same = metrics is None and not intervals
     else:
         same = (metrics["valid"] == len(intervals)
                 and math.isclose(metrics["mean_ms"], statistics.fmean(intervals), rel_tol=1e-9)
                 and math.isclose(metrics["p99_ms"], r8(intervals, 0.99), rel_tol=1e-9))
-    require(same, f"rustcap-cli and its archive disagree about the {ROLES[role]} recording")
+    require(same, f"rustcapx-cli and its archive disagree about the {ROLES[role]} recording")
 
 
 def runtime_of(run):
@@ -592,7 +595,7 @@ def stream(run):
     name = table(run.get("id"))
     runtime = runtime_of(run)
     address = str(name.get("swap_chain") or "").strip()
-    # RustCap qualifies a D3D9 address only if it collided with a DXGI one.
+    # RustCapX qualifies a D3D9 address only if it collided with a DXGI one.
     if runtime == "d3d9":
         address = address.removeprefix("D3D9:")
     valid = re.fullmatch(r"(?:0[xX])?[a-fA-F0-9]{1,16}", address)
@@ -609,7 +612,7 @@ def application(run):
 class Recording:
     """One run of one file. `facts` goes into the report, the lists only feed the comparison."""
 
-    def __init__(self, role, rustcap_cli, session, number, chosen_by):
+    def __init__(self, role, rustcapx_cli, session, number, chosen_by):
         run = session["runs"][number - 1]
         frames, extras = run["frames"], table(run.get("extras"))
         metadata = table(session.get("metadata"))
@@ -642,7 +645,7 @@ class Recording:
                         or RUNTIMES.get(runtime_of(part)) in NATIVE_RUNTIMES[found]
                         for part in session["runs"]),
                     "Unknown or incompatible runtime for this native recorder")
-        analyses = {timing: rustcap_cli.analyze(role, number, timing) for timing in TIMINGS}
+        analyses = {timing: rustcapx_cli.analyze(role, number, timing) for timing in TIMINGS}
         metrics = {timing: figures(role, analyses[timing], timing) for timing in TIMINGS}
         intervals = [ms for ms in self.values["present_ms"] if is_interval(ms)]
         cross_check(role, intervals, metrics["present"])
@@ -814,7 +817,7 @@ def pair(native, presentmon):
     told = {row for _, row in presentmon.starts}
     silent = sum(1 for row, at in enumerate(presentmon.counter_ms)
                  if at is not None and begin - limit <= at <= end + limit and row not in told)
-    # The same window on the axis of each file, so that 'rustcap-cli analyze --range' repeats the figures.
+    # The same window on the axis of each file, so that 'rustcapx-cli analyze --range' repeats the figures.
     ranges = {}
     for found, side in zip(both, (left, right)):
         times = [found.time_s[row] for _, row in side]
@@ -884,7 +887,7 @@ def present_figures(metrics, paired):
     return rows
 
 
-def compare(recordings, rustcap_cli):
+def compare(recordings, rustcapx_cli):
     """What the recordings say about each other. One alone has nothing to be compared with."""
     result = {"kind": "single", "reason": None, "identity": None, "counter_gap_s": None,
               "pairing": None, "basis": "whole_recordings"}
@@ -900,7 +903,7 @@ def compare(recordings, rustcap_cli):
         if kind == "paired" and all(0 <= a < b for a, b in facts["ranges_s"].values()):
             result["basis"] = "common_window"
             for role, found in recordings.items():
-                part = rustcap_cli.analyze(role, found.number, "present", facts["ranges_s"][role])
+                part = rustcapx_cli.analyze(role, found.number, "present", facts["ranges_s"][role])
                 metrics[role] = figures(role, part, "present")
     # Figures of different programs would only invite a comparison.
     result["present_figures"] = [] if result["kind"] == "mismatched" else present_figures(
@@ -1163,21 +1166,21 @@ def labels_of(path, session, run):
     }
 
 
-def examine(options, rustcap_cli, work):
+def examine(options, rustcapx_cli, work):
     paths = {role: getattr(options, role) for role in ROLES if getattr(options, role)}
-    version = rustcap_cli.version()
+    version = rustcapx_cli.version()
     copies = {role: work / f"{role}{path.suffix.lower()}" for role, path in paths.items()}
     inputs = {role: take(role, path, copies[role]) for role, path in paths.items()}
     require(len({entry["sha256"] for entry in inputs.values()}) == len(inputs),
             "Both options name the same recording, which cannot confirm itself")
-    sessions = {role: rustcap_cli.archive(role, copy) for role, copy in copies.items()}
+    sessions = {role: rustcapx_cli.archive(role, copy) for role, copy in copies.items()}
     for role, session in sessions.items():
         runs = session.get("runs")
         require(isinstance(runs, list) and runs
                 and all(isinstance(table(run).get("frames"), list) for run in runs),
-                f"rustcap-cli returned an unknown archive for the {ROLES[role]} recording")
+                f"rustcapx-cli returned an unknown archive for the {ROLES[role]} recording")
     picks = choose_runs(sessions, {role: getattr(options, f"{role}_run") for role in ROLES})
-    recordings = {role: Recording(role, rustcap_cli, session, *picks[role])
+    recordings = {role: Recording(role, rustcapx_cli, session, *picks[role])
                   for role, session in sessions.items()}
 
     captures = dict.fromkeys(ROLES)
@@ -1188,15 +1191,15 @@ def examine(options, rustcap_cli, work):
             run = session["runs"][recording.number - 1]
             captures[role]["labels"] = labels_of(paths[role], session, run)
     report = {
-        "format": "rustcap-windows-evidence",
+        "format": "rustcapx-windows-evidence",
         "version": 1,
-        "rustcap-cli": version,
+        "rustcapx-cli": version,
         "scope": SCOPE,
         "claims_hardware_run": False,
         "rules": RULES,
         "declared": {"origin": options.origin, "same_scene": options.same_scene},
         "captures": captures,
-        "comparison": compare(recordings, rustcap_cli),
+        "comparison": compare(recordings, rustcapx_cli),
     }
     report["conclusion"] = conclude(report)
     report["checks"] = review(report)
@@ -1269,7 +1272,7 @@ def render(report):
             return number(found[name]) if found else "-"
         return cell
 
-    text("RustCap Windows evidence report", "")
+    text("RustCapX Windows evidence report", "")
     text(report["scope"], "")
     heading("RESULT")
     timing, declared = words(conclusion["present_timing"]), report["declared"]
@@ -1418,9 +1421,9 @@ def parse(arguments):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--native", type=Path, metavar="FILE",
-                        help="recording made with 'rustcap-cli capture --native'")
+                        help="recording made with 'rustcapx-cli capture --native'")
     parser.add_argument("--presentmon", type=Path, metavar="FILE",
-                        help="recording made with 'rustcap-cli capture --presentmon', or PresentMon's CSV")
+                        help="recording made with 'rustcapx-cli capture --presentmon', or PresentMon's CSV")
     for role in ROLES:
         parser.add_argument(f"--{role}-run", type=run_number, metavar="N",
                             help="run of that file, counted from 1 [default: the stream both have]")
@@ -1436,8 +1439,8 @@ def parse(arguments):
     parser.add_argument("--require-paired-evidence", action="store_true",
                         help="exit with 3 unless every condition for paired evidence is met")
     parser.add_argument("--cli", type=Path, metavar="FILE",
-                        default=TARGET / "debug" / ("rustcap-cli.exe" if os.name == "nt" else "rustcap-cli"),
-                        help="rustcap-cli program [default: the debug build of this checkout]")
+                        default=TARGET / "debug" / ("rustcapx-cli.exe" if os.name == "nt" else "rustcapx-cli"),
+                        help="rustcapx-cli program [default: the debug build of this checkout]")
     options = parser.parse_args(arguments)
 
     if not options.native and not options.presentmon:
@@ -1454,7 +1457,7 @@ def parse(arguments):
     return options
 
 
-def main(arguments=None, connect=RustCapCli):
+def main(arguments=None, connect=RustCapXCli):
     """0 for a report, 1 for none, 2 for a wrong command line, 3 for an unmet requirement."""
     options = parse(arguments)
     try:

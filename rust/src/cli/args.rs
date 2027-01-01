@@ -13,15 +13,15 @@ use crate::model::{Timing, Window};
 
 const OVERVIEW: &str = "\
 Examples:
-  rustcap-cli analyze run.json
-  rustcap-cli analyze run.json --pacing 120 --json
-  rustcap-cli compare before.json after.json --timing display
-  rustcap-cli compare before.json after.json --pacing 120
-  rustcap-cli pace --fps 120 --work-ms 4,7,12,3 --frames 120
-  rustcap-cli trim run.json --keep 10..70 --output run-cut.json
-  rustcap-cli export run-cut.json --format html --output run-cut.html
+  rustcapx-cli analyze run.json
+  rustcapx-cli analyze run.json --pacing 120 --json
+  rustcapx-cli compare before.json after.json --timing display
+  rustcapx-cli compare before.json after.json --pacing 120
+  rustcapx-cli pace --fps 120 --work-ms 4,7,12,3 --frames 120
+  rustcapx-cli trim run.json --keep 10..70 --output run-cut.json
+  rustcapx-cli export run-cut.json --format html --output run-cut.html
 
-'rustcap-cli help <COMMAND>' explains a command and all of its options.
+'rustcapx-cli help <COMMAND>' explains a command and all of its options.
 Exit codes: 0 done, 1 the command failed, 2 the command line is not valid.";
 
 const ANALYZE_HELP: &str = "\
@@ -34,56 +34,56 @@ Figures:
   Missing           frames without a value for the chosen timing
 
 Examples:
-  rustcap-cli analyze run.json
-  rustcap-cli analyze run.json --timing display --range 10..70
-  rustcap-cli analyze session.json --run 2 --sensors=power
-  rustcap-cli analyze session.json --aggregate --json";
+  rustcapx-cli analyze run.json
+  rustcapx-cli analyze run.json --timing display --range 10..70
+  rustcapx-cli analyze session.json --run 2 --sensors=power
+  rustcapx-cli analyze session.json --aggregate --json";
 
 const COMPARE_EXAMPLES: &str = "\
 Examples:
-  rustcap-cli compare before.json after.json
-  rustcap-cli compare amd.json nvidia.json --aggregate --range 5..65
+  rustcapx-cli compare before.json after.json
+  rustcapx-cli compare amd.json nvidia.json --aggregate --range 5..65
 
-A capture with several runs can be compared with itself: 'rustcap-cli compare session.json'.";
+A capture with several runs can be compared with itself: 'rustcapx-cli compare session.json'.";
 
 const TRIM_EXAMPLES: &str = "\
 Examples:
-  rustcap-cli trim run.json --keep 10..70 --output run-cut.json
-  rustcap-cli trim run.json --remove ..5 --output run-without-start.json
-  rustcap-cli trim session.json --run 1,3 --remove 30..35 --output session-cut.json";
+  rustcapx-cli trim run.json --keep 10..70 --output run-cut.json
+  rustcapx-cli trim run.json --remove ..5 --output run-without-start.json
+  rustcapx-cli trim session.json --run 1,3 --remove 30..35 --output session-cut.json";
 
 const MERGE_EXAMPLES: &str = "\
 Examples:
-  rustcap-cli merge run1.json run2.json run3.json --output session.json
-  rustcap-cli merge run1.json run2.json --title \"New driver, 1440p\" --output session.json";
+  rustcapx-cli merge run1.json run2.json run3.json --output session.json
+  rustcapx-cli merge run1.json run2.json --title \"New driver, 1440p\" --output session.json";
 
 const IMPORT_EXAMPLES: &str = "\
 Examples:
-  rustcap-cli import FrameView_Log.csv --output frameview.json
-  rustcap-cli import session.json --archive --output complete.rustcap.json";
+  rustcapx-cli import FrameView_Log.csv --output frameview.json
+  rustcapx-cli import session.json --archive --output complete.rustcapx.json";
 
 const ATTACH_EXAMPLES: &str = "\
 Examples:
-  rustcap-cli attach run.json sensors.csv --output joined.json
-  rustcap-cli attach group.json board.csv --run 2 --offset -2.5 --output with-power.json";
+  rustcapx-cli attach run.json sensors.csv --output joined.json
+  rustcapx-cli attach group.json board.csv --run 2 --offset -2.5 --output with-power.json";
 
 const EXPORT_EXAMPLES: &str = "\
 Examples:
-  rustcap-cli export run.json --format html --output run.html
-  rustcap-cli export session.json --format csv --timing display --output results.csv
-  rustcap-cli export session.json --format frames --run 2 --output run2-frames.csv
-  rustcap-cli export session.json --format sensors --run 1 --output sensors.csv";
+  rustcapx-cli export run.json --format html --output run.html
+  rustcapx-cli export session.json --format csv --timing display --output results.csv
+  rustcapx-cli export session.json --format frames --run 2 --output run2-frames.csv
+  rustcapx-cli export session.json --format sensors --run 1 --output sensors.csv";
 
 const LIST_EXAMPLES: &str = "\
 Examples:
-  rustcap-cli list
-  rustcap-cli list D:\\Captures --details";
+  rustcapx-cli list
+  rustcapx-cli list D:\\Captures --details";
 
 const CAPTURE_EXAMPLES: &str = "\
 Examples:
-  rustcap-cli capture --native --pid 4242 --duration 60 --output run.json
-  rustcap-cli capture --presentmon C:\\Tools\\PresentMon.exe --pid 4242 --duration 60 --sensors --output pm.json
-  rustcap-cli capture --try-native-first --presentmon C:\\Tools\\PresentMon.exe --pid 4242 --duration 60 --output auto.json";
+  rustcapx-cli capture --native --pid 4242 --duration 60 --output run.json
+  rustcapx-cli capture --presentmon C:\\Tools\\PresentMon.exe --pid 4242 --duration 60 --sensors --output pm.json
+  rustcapx-cli capture --try-native-first --presentmon C:\\Tools\\PresentMon.exe --pid 4242 --duration 60 --output auto.json";
 
 /// Analyze, edit, export and record frame captures
 ///
@@ -91,7 +91,7 @@ Examples:
 /// reads stay unchanged. A command that writes needs the name of a new file and refuses one that
 /// exists. Only 'capture' starts another program, the PresentMon executable you name.
 #[derive(Debug, Parser)]
-#[command(name = "rustcap-cli", version, after_help = OVERVIEW)]
+#[command(name = "rustcapx-cli", version, after_help = OVERVIEW)]
 pub(super) struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -130,14 +130,14 @@ pub(super) enum Command {
 
     /// Collect the runs of several captures in one new file
     ///
-    /// The runs stay separate, in the order of the files. 'rustcap-cli analyze --aggregate' pools them when
+    /// The runs stay separate, in the order of the files. 'rustcapx-cli analyze --aggregate' pools them when
     /// you want one result.
     #[command(after_help = MERGE_EXAMPLES)]
     Merge(MergeArgs),
 
     /// Save the log of another program as a new capture
     ///
-    /// Reads what every command reads: RustCap and CapFrameX captures and the CSV logs of PresentMon, OCAT,
+    /// Reads what every command reads: RustCapX and CapFrameX captures and the CSV logs of PresentMon, OCAT,
     /// FrameView and MangoHud. The default JSON format also opens in the original CapFrameX.
     #[command(after_help = IMPORT_EXAMPLES)]
     Import(ImportArgs),
@@ -159,14 +159,14 @@ pub(super) enum Command {
 
     /// Preview, share or receive one run through an existing local folder
     ///
-    /// No account or network connection is used by rustcap-cli. A folder managed
+    /// No account or network connection is used by rustcapx-cli. A folder managed
     /// by another program may upload a copy. Writing requires --apply.
     #[command(after_help = super::share::EXAMPLES)]
     Share(super::share::ShareArgs),
 
     /// Record a running process with native DXGI and Direct3D 9 tracing or PresentMon on Windows
     ///
-    /// Both backends need ETW tracing rights. rustcap-cli never requests elevation. Native tracing only
+    /// Both backends need ETW tracing rights. rustcapx-cli never requests elevation. Native tracing only
     /// measures DXGI and Direct3D 9 Present calls. A trusted PresentMon 2 console can also provide
     /// display timing and may see Vulkan or OpenGL presentations. It may report the runtime as Other.
     ///
@@ -232,7 +232,7 @@ pub(super) struct CompareArgs {
 
     /// Pool the selected runs of each capture into one row
     ///
-    /// Follows the rules of 'rustcap-cli analyze --aggregate'.
+    /// Follows the rules of 'rustcapx-cli analyze --aggregate'.
     #[arg(long)]
     pub aggregate: bool,
 
@@ -304,7 +304,7 @@ pub(super) struct ImportArgs {
     #[arg(long, value_parser = run_number)]
     pub run: Option<usize>,
 
-    /// Keep the full RustCap session, including individual sensor clocks.
+    /// Keep the full RustCapX session, including individual sensor clocks.
     #[arg(long)]
     pub archive: bool,
 
@@ -465,7 +465,7 @@ pub(super) struct Selection {
 
     /// Evaluate only this part of each run, in seconds: 10..70, 10.. or ..70
     ///
-    /// Both ends belong to the part and count on the run's own timeline, which 'rustcap-cli analyze' shows.
+    /// Both ends belong to the part and count on the run's own timeline, which 'rustcapx-cli analyze' shows.
     #[arg(long, value_name = "START..END")]
     pub range: Option<Span>,
 
@@ -635,7 +635,7 @@ mod tests {
             let help = command.get_after_help().unwrap().to_string();
             for line in help
                 .lines()
-                .filter(|line| line.starts_with("  rustcap-cli "))
+                .filter(|line| line.starts_with("  rustcapx-cli "))
             {
                 if let Err(error) = parse(line) {
                     panic!("{line}\n{error}");
@@ -655,15 +655,15 @@ mod tests {
     #[test]
     fn nothing_runs_without_a_command() {
         assert_eq!(
-            refusal("rustcap-cli"),
+            refusal("rustcapx-cli"),
             ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
         );
-        assert_eq!(refusal("rustcap-cli record"), ErrorKind::InvalidSubcommand);
+        assert_eq!(refusal("rustcapx-cli record"), ErrorKind::InvalidSubcommand);
     }
 
     #[test]
     fn analyze_takes_the_whole_capture_unless_told_otherwise() {
-        let args = analyze("rustcap-cli analyze run.json");
+        let args = analyze("rustcapx-cli analyze run.json");
         assert_eq!(args.file, PathBuf::from("run.json"));
         assert_eq!(args.selection.timing, Timing::Present);
         assert_eq!(args.selection.range, None);
@@ -672,7 +672,7 @@ mod tests {
         assert!(!args.aggregate && !args.json);
 
         let args = analyze(
-            "rustcap-cli analyze run.json --timing display --range 10..70 --run 1,3 --run 4 \
+            "rustcapx-cli analyze run.json --timing display --range 10..70 --run 1,3 --run 4 \
              --sensors=power --aggregate --json",
         );
         assert_eq!(args.selection.timing, Timing::Display);
@@ -684,7 +684,7 @@ mod tests {
 
     #[test]
     fn sensors_never_swallow_the_file() {
-        let args = analyze("rustcap-cli analyze --sensors run.json");
+        let args = analyze("rustcapx-cli analyze --sensors run.json");
         assert_eq!(args.sensors, Some(None));
         assert_eq!(args.file, PathBuf::from("run.json"));
     }
@@ -692,7 +692,7 @@ mod tests {
     #[test]
     fn runs_are_counted_from_one() {
         for number in ["0", "1,0", "-1", "two", "1.5", ""] {
-            let line = format!("rustcap-cli analyze run.json --run={number}");
+            let line = format!("rustcapx-cli analyze run.json --run={number}");
             assert!(parse(&line).is_err(), "{line}");
         }
     }
@@ -729,7 +729,7 @@ mod tests {
 
     #[test]
     fn trim_keeps_or_removes_one_part() {
-        let Ok(Command::Trim(args)) = parse("rustcap-cli trim run.json --remove ..5 -o cut.json")
+        let Ok(Command::Trim(args)) = parse("rustcapx-cli trim run.json --remove ..5 -o cut.json")
         else {
             panic!("no trim");
         };
@@ -740,11 +740,11 @@ mod tests {
         assert_eq!(args.output, PathBuf::from("cut.json"));
 
         assert_eq!(
-            refusal("rustcap-cli trim run.json --output cut.json"),
+            refusal("rustcapx-cli trim run.json --output cut.json"),
             ErrorKind::MissingRequiredArgument
         );
         assert_eq!(
-            refusal("rustcap-cli trim run.json --keep 1..9 --remove 2..3 --output cut.json"),
+            refusal("rustcapx-cli trim run.json --keep 1..9 --remove 2..3 --output cut.json"),
             ErrorKind::ArgumentConflict
         );
     }
@@ -752,11 +752,11 @@ mod tests {
     #[test]
     fn a_command_that_writes_needs_the_name_of_its_file() {
         for line in [
-            "rustcap-cli trim run.json --keep 1..9",
-            "rustcap-cli merge a.json b.json",
-            "rustcap-cli import log.csv",
-            "rustcap-cli export run.json --format html",
-            "rustcap-cli capture --presentmon PresentMon.exe --pid 42 --duration 60",
+            "rustcapx-cli trim run.json --keep 1..9",
+            "rustcapx-cli merge a.json b.json",
+            "rustcapx-cli import log.csv",
+            "rustcapx-cli export run.json --format html",
+            "rustcapx-cli capture --presentmon PresentMon.exe --pid 42 --duration 60",
         ] {
             assert_eq!(refusal(line), ErrorKind::MissingRequiredArgument, "{line}");
         }
@@ -764,21 +764,21 @@ mod tests {
 
     #[test]
     fn import_takes_one_file() {
-        let Ok(Command::Import(args)) = parse("rustcap-cli import log.csv --output run.json")
+        let Ok(Command::Import(args)) = parse("rustcapx-cli import log.csv --output run.json")
         else {
             panic!("no import");
         };
         assert_eq!(args.file, PathBuf::from("log.csv"));
         assert_eq!(args.output, PathBuf::from("run.json"));
         assert_eq!(
-            refusal("rustcap-cli import a.csv b.csv --output run.json"),
+            refusal("rustcapx-cli import a.csv b.csv --output run.json"),
             ErrorKind::UnknownArgument
         );
     }
 
     #[test]
     fn merge_takes_two_or_more_files_around_its_options() {
-        let line = "rustcap-cli merge a.json --output all.json b.json --title Both c.json";
+        let line = "rustcapx-cli merge a.json --output all.json b.json --title Both c.json";
         let Ok(Command::Merge(args)) = parse(line) else {
             panic!("no merge");
         };
@@ -786,21 +786,21 @@ mod tests {
         assert_eq!(args.others, ["b.json", "c.json"].map(PathBuf::from));
         assert_eq!(args.title.as_deref(), Some("Both"));
         assert_eq!(
-            refusal("rustcap-cli merge a.json --output all.json"),
+            refusal("rustcapx-cli merge a.json --output all.json"),
             ErrorKind::MissingRequiredArgument
         );
     }
 
     #[test]
     fn compare_takes_one_or_more_files() {
-        let Ok(Command::Compare(args)) = parse("rustcap-cli compare a.json --aggregate b.json")
+        let Ok(Command::Compare(args)) = parse("rustcapx-cli compare a.json --aggregate b.json")
         else {
             panic!("no comparison");
         };
         assert_eq!(args.files, ["a.json", "b.json"].map(PathBuf::from));
         assert!(args.aggregate);
         assert_eq!(
-            refusal("rustcap-cli compare"),
+            refusal("rustcapx-cli compare"),
             ErrorKind::MissingRequiredArgument
         );
     }
@@ -814,7 +814,7 @@ mod tests {
             ("frames", Format::Frames),
             ("sensors", Format::Sensors),
         ] {
-            match parse(&format!("rustcap-cli export run.json -f {name} -o result")) {
+            match parse(&format!("rustcapx-cli export run.json -f {name} -o result")) {
                 Ok(Command::Export(args)) => {
                     assert_eq!((args.format, args.timing), (format, None));
                 }
@@ -822,14 +822,14 @@ mod tests {
             }
         }
         assert_eq!(
-            refusal("rustcap-cli export run.json --format pdf --output result"),
+            refusal("rustcapx-cli export run.json --format pdf --output result"),
             ErrorKind::InvalidValue
         );
     }
 
     #[test]
     fn list_looks_in_the_current_folder_by_default() {
-        let Ok(Command::List(args)) = parse("rustcap-cli list") else {
+        let Ok(Command::List(args)) = parse("rustcapx-cli list") else {
             panic!("no list");
         };
         assert_eq!(args.folder, PathBuf::from("."));
@@ -840,7 +840,7 @@ mod tests {
     fn a_recording_names_its_executable_process_and_length() {
         let capture = |pid: &str, seconds: &str| {
             parse(&format!(
-                "rustcap-cli capture --presentmon tools/PresentMon.exe --pid={pid} --duration={seconds} \
+                "rustcapx-cli capture --presentmon tools/PresentMon.exe --pid={pid} --duration={seconds} \
                  --output run.json"
             ))
         };
@@ -865,7 +865,7 @@ mod tests {
             "--presentmon PresentMon.exe --duration 60",
             "--presentmon PresentMon.exe --pid 42",
         ] {
-            let line = format!("rustcap-cli capture {missing} --output run.json");
+            let line = format!("rustcapx-cli capture {missing} --output run.json");
             assert_eq!(refusal(&line), ErrorKind::MissingRequiredArgument, "{line}");
         }
     }
@@ -874,7 +874,7 @@ mod tests {
     fn capture_mode_is_explicit_and_sensors_are_opt_in() {
         let parse_capture = |extra: &str| {
             parse(&format!(
-                "rustcap-cli capture --pid 42 --duration 4 --output result.json {extra}"
+                "rustcapx-cli capture --pid 42 --duration 4 --output result.json {extra}"
             ))
         };
         let Ok(Command::Capture(args)) = parse_capture("--native") else {

@@ -98,9 +98,9 @@ fn version(bin: &str, description: &str, library: bool) -> Vec<u8> {
         ("FileDescription", description),
         ("FileVersion", number),
         ("InternalName", bin),
-        ("LegalCopyright", "Copyright (c) 2026 RustCap contributors"),
+        ("LegalCopyright", "Copyright (c) 2026 RustCapX contributors"),
         ("OriginalFilename", &filename),
-        ("ProductName", "RustCap"),
+        ("ProductName", "RustCapX"),
         ("ProductVersion", number),
     ]
     .map(|(key, value)| block(key, true, &wide(value), &[]));
@@ -147,12 +147,12 @@ fn write_resource(output: &Path, name: &str, bytes: &[u8], coff: bool) -> PathBu
 
 fn main() {
     let dll = match env!("CARGO_PKG_NAME") {
-        "rustcap-host" => Some(("rustcap_host", "RustCap host pacing and HUD SDK")),
-        "rustcap-vulkan-pacer" => Some((
-            "rustcap_vulkan_pacer",
-            "RustCap explicit Vulkan frame pacer",
+        "rustcapx-host" => Some(("rustcapx_host", "RustCapX host pacing and HUD SDK")),
+        "rustcapx-vulkan-pacer" => Some((
+            "rustcapx_vulkan_pacer",
+            "RustCapX explicit Vulkan frame pacer",
         )),
-        "rustcap" => None,
+        "rustcapx" => None,
         other => panic!("Unknown package for Windows resources: {other}"),
     };
     let base = if dll.is_some() { "../" } else { "" };
@@ -182,12 +182,15 @@ fn main() {
         include_bytes!("windows/application.manifest"),
     );
     for (bin, description) in [
-        ("rustcap-cli", "RustCap command line (preview)"),
-        ("rustcap-mcp", "RustCap read-only analysis server (preview)"),
-        ("rustcap", "RustCap desktop (preview)"),
+        ("rustcapx-cli", "RustCapX command line (preview)"),
+        (
+            "rustcapx-mcp",
+            "RustCapX read-only analysis server (preview)",
+        ),
+        ("rustcapx", "RustCapX desktop (preview)"),
     ] {
         let mut bytes = common.clone();
-        if bin == "rustcap" {
+        if bin == "rustcapx" {
             if env::var_os("CARGO_FEATURE_DESKTOP").is_none() {
                 continue;
             }

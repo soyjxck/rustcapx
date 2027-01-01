@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a problem with RustCap or a specific game.
+description: Report a problem with RustCapX or a specific game.
 body:
   - type: markdown
     attributes:
@@ -10,7 +10,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: RustCap build and Windows version
+      label: RustCapX build and Windows version
       description: Include the version or commit and whether you used a portable package or built from source.
       placeholder: 0.2.0 preview, source build, Windows 11
     validations:

@@ -1,12 +1,12 @@
 [package]
-name = "rustcap"
-version = "0.4.1"
+name = "rustcapx"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.89"
 publish = false
 license = "MIT"
 description = "Frame capture, timing analysis, cooperative frame pacing and a Windows overlay"
-default-run = "rustcap"
+default-run = "rustcapx"
 autobins = false
 
 [features]
@@ -77,17 +77,17 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [[bin]]
-name = "rustcap"
+name = "rustcapx"
 path = "src/main.rs"
 required-features = ["desktop"]
 
 [[bin]]
-name = "rustcap-cli"
-path = "src/rustcap_cli.rs"
+name = "rustcapx-cli"
+path = "src/rustcapx_cli.rs"
 
 [[bin]]
-name = "rustcap-mcp"
-path = "src/rustcap_mcp.rs"
+name = "rustcapx-mcp"
+path = "src/rustcapx_mcp.rs"
 
 [[example]]
 name = "hud_cost"

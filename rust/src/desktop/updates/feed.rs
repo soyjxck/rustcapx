@@ -20,7 +20,7 @@ pub(super) struct Release {
 impl Release {
     pub(super) fn download_url(&self) -> String {
         format!(
-            "https://github.com/soyjxck/rustcap/releases/download/{}/{}",
+            "https://github.com/soyjxck/rustcapx/releases/download/{}/{}",
             self.tag,
             filename(&self.version, self.authenticode)
         )
@@ -47,7 +47,7 @@ impl Release {
             .context("The Windows update has an invalid download size.")?;
         ensure!(
             signature.size == Some(64),
-            "Expected a 64-byte RustCap update signature."
+            "Expected a 64-byte RustCapX update signature."
         );
         let digest = asset
             .digest
@@ -91,7 +91,7 @@ struct Asset {
 
 fn filename(version: &str, authenticode: bool) -> String {
     let kind = if authenticode { "signed" } else { "unsigned" };
-    format!("rustcap-{version}-x64-{kind}-preview.zip")
+    format!("rustcapx-{version}-x64-{kind}-preview.zip")
 }
 
 fn unique_asset<'a>(assets: &'a [Asset], name: &str) -> Result<Option<&'a Asset>> {
@@ -116,7 +116,7 @@ pub(super) fn triplet(version: &str) -> Option<[u16; 3]> {
 }
 
 pub(super) fn latest(bytes: &[u8], current: &str) -> Result<Option<Release>> {
-    let current = triplet(current).context("Unrecognized installed RustCap version.")?;
+    let current = triplet(current).context("Unrecognized installed RustCapX version.")?;
     let entries: Vec<Entry> =
         serde_json::from_slice(bytes).context("Could not read the GitHub release list.")?;
     let mut seen = BTreeSet::new();
@@ -132,7 +132,7 @@ pub(super) fn latest(bytes: &[u8], current: &str) -> Result<Option<Release>> {
         let Some(number) = triplet(version).filter(|v| *v > current) else {
             continue;
         };
-        ensure!(seen.insert(number), "Duplicate RustCap release tag.");
+        ensure!(seen.insert(number), "Duplicate RustCapX release tag.");
         // Prefer Authenticode at the same version, but never mix the two packages.
         for authenticode in [true, false] {
             let name = filename(version, authenticode);
@@ -164,8 +164,9 @@ mod tests {
     }
 
     fn package(version: &str, kind: &str) -> Value {
-        let name = format!("rustcap-{version}-x64-{kind}-preview.zip");
-        let url = format!("https://github.com/soyjxck/rustcap/releases/download/v{version}/{name}");
+        let name = format!("rustcapx-{version}-x64-{kind}-preview.zip");
+        let url =
+            format!("https://github.com/soyjxck/rustcapx/releases/download/v{version}/{name}");
         json!({
             "tag_name": format!("v{version}"), "draft": false, "prerelease": false,
             "assets": [{
@@ -209,7 +210,7 @@ mod tests {
         assert!(!update.authenticode);
         assert_eq!(
             update.download_url(),
-            "https://github.com/soyjxck/rustcap/releases/download/v0.10.1/rustcap-0.10.1-x64-unsigned-preview.zip"
+            "https://github.com/soyjxck/rustcapx/releases/download/v0.10.1/rustcapx-0.10.1-x64-unsigned-preview.zip"
         );
         assert_eq!(
             update.signature_url(),
@@ -242,7 +243,7 @@ mod tests {
         assert!(update.authenticode);
         assert_eq!(
             update.signature_url(),
-            "https://github.com/soyjxck/rustcap/releases/download/v1.2.3/rustcap-1.2.3-x64-signed-preview.zip.sig"
+            "https://github.com/soyjxck/rustcapx/releases/download/v1.2.3/rustcapx-1.2.3-x64-signed-preview.zip.sig"
         );
         both["assets"][2]["size"] = json!(63);
         assert!(select(json!([both])).is_err());

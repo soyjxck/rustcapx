@@ -8,7 +8,9 @@
 //!
 //! # Files
 //!
-//! All files are in the folder [`FOLDER_NAME`] inside the picked one. No other folder is listed.
+//! Use [`FOLDER_NAME`] inside the selected folder, or select an inbox itself. Choosing an existing
+//! `RustCap-Share` directly keeps its previous filenames and summary format for older clients.
+//! Never search for another inbox alongside the selected one.
 //! There are two [kinds](Kind):
 //!
 //! - A **summary** is the one to offer first. It has rounded frame time statistics and a note that
@@ -58,7 +60,7 @@
 //! # Example
 //!
 //! ```no_run
-//! use rustcap::{storage, sync_folder::SyncFolder};
+//! use rustcapx::{storage, sync_folder::SyncFolder};
 //! use std::path::Path;
 //!
 //! let folder = SyncFolder::open(Path::new(r"D:\Sync"))?;
@@ -97,7 +99,14 @@ pub use content::ContentId;
 pub use summary::{SharedSummary, SharedTiming};
 
 /// The folder for shared files. The desktop can create it empty during setup.
-pub const FOLDER_NAME: &str = "RustCap-Share";
+pub const FOLDER_NAME: &str = "RustCapX-Share";
+const PREVIOUS_FOLDER: &str = "RustCap-Share";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    Current,
+    Previous,
+}
 
 /// The largest full run. Half an hour at 240 FPS takes about 160 MiB.
 pub const MAX_RUN_BYTES: u64 = 256 * 1024 * 1024;
@@ -112,16 +121,16 @@ pub const MAX_NOTE_CHARS: usize = 80;
 pub const FULL_RUN_WARNING: &str = "This file holds the whole recording: the program with its \
     process ID, title and comment, date and time, hardware, the name of the computer if the \
     record has it, every frame and every sensor. Everyone who can open the shared folder can read \
-    and copy it, and RustCap cannot take it back. Share a summary instead unless you trust all \
+    and copy it, and RustCapX cannot take it back. Share a summary instead unless you trust all \
     of them with that.";
 
 /// Why a file is not opened, and what helps.
-const ONLINE_ONLY: &str = "The sync program keeps this online, and RustCap downloads nothing. \
-    Tell it to keep the folder RustCap-Share on this computer (in Explorer: Always keep on this \
+const ONLINE_ONLY: &str = "The sync program keeps this online, and RustCapX downloads nothing. \
+    Tell it to keep the selected folder on this computer (in Explorer: Always keep on this \
     device), then list the files again.";
 
 /// What an import adds to the description of a file that this version would write differently.
-const OTHER_VERSION: &str = "Another version of RustCap wrote this file. The copy keeps all of \
+const OTHER_VERSION: &str = "Another version of RustCapX wrote this file. The copy keeps all of \
     it, but this version may not show all of it, and leaves that out when it saves the run again";
 
 /// The least digits of an ID that [`Listing::find`] takes.
@@ -148,7 +157,7 @@ pub enum State {
     Local,
     /// The sync program keeps its content online. To read it would download it, so that is refused.
     OnlineOnly,
-    /// It is empty or larger than RustCap writes one.
+    /// It is empty or larger than RustCapX writes one.
     WrongSize,
 }
 
@@ -158,7 +167,7 @@ impl State {
         match self {
             Self::Local => None,
             Self::OnlineOnly => Some(ONLINE_ONLY),
-            Self::WrongSize => Some("RustCap writes no file of this size, so it is not read."),
+            Self::WrongSize => Some("RustCapX writes no file of this size, so it is not read."),
         }
     }
 }
@@ -234,8 +243,9 @@ pub struct Applied {
 #[derive(Debug, Clone)]
 pub struct SyncFolder {
     picked: PathBuf,
-    /// [`FOLDER_NAME`] in the picked folder, or the picked one if that is its name.
+    /// The selected inbox, or [`FOLDER_NAME`] inside the chosen parent.
     path: PathBuf,
+    naming: Naming,
 }
 
 impl SyncFolder {
@@ -246,7 +256,19 @@ impl SyncFolder {
     pub fn open(picked: &Path) -> Result<Self> {
         let picked = std::path::absolute(picked).context("Pick a folder to share runs in")?;
         let path = Self::destination(&picked);
-        let folder = Self { picked, path };
+        let naming = if path
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(PREVIOUS_FOLDER))
+        {
+            Naming::Previous
+        } else {
+            Naming::Current
+        };
+        let folder = Self {
+            picked,
+            path,
+            naming,
+        };
         folder.exists()?;
         Ok(folder)
     }
@@ -254,10 +276,9 @@ impl SyncFolder {
     /// Show the destination before the user authorizes a local folder check.
     /// This is a path calculation only. Every operation still goes through `open`.
     pub(crate) fn destination(picked: &Path) -> PathBuf {
-        if picked
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case(FOLDER_NAME))
-        {
+        if picked.file_name().is_some_and(|name| {
+            name.eq_ignore_ascii_case(FOLDER_NAME) || name.eq_ignore_ascii_case(PREVIOUS_FOLDER)
+        }) {
             picked.to_owned()
         } else {
             picked.join(FOLDER_NAME)
@@ -286,7 +307,7 @@ impl SyncFolder {
                 index < max_entries,
                 "it has more than {max_entries} entries. Move old files to another folder"
             );
-            match item(&entry?) {
+            match item(&entry?, self.naming) {
                 Some(item) => listing.items.push(item),
                 None => listing.ignored += 1,
             }
@@ -318,7 +339,7 @@ impl SyncFolder {
     ) -> Result<ExportPreview> {
         let chosen = session.runs.get(run);
         let chosen = chosen.with_context(|| format!("The record has no run {}", run + 1))?;
-        let summary = SharedSummary::of(chosen, note)?;
+        let summary = SharedSummary::of(chosen, note, self.naming)?;
         let mut contents = summary.lines();
         contents.push(summary::LEFT_OUT.to_owned());
         self.preview(Kind::Summary, summary.to_bytes()?, contents)
@@ -334,7 +355,7 @@ impl SyncFolder {
 
     fn preview(&self, kind: Kind, bytes: Vec<u8>, contents: Vec<String>) -> Result<ExportPreview> {
         let id = ContentId::of(&bytes);
-        let path = self.path.join(kind.file_name(id));
+        let path = self.path.join(kind.file_name(id, self.naming));
         let presence = if self.exists()? {
             guard::presence(&path, &bytes)?
         } else {
@@ -353,7 +374,7 @@ impl SyncFolder {
 
     /// Reads and checks a full run, to open it without a local copy.
     ///
-    /// The session lacks what another version of RustCap wrote and this one does not know. An
+    /// The session lacks what another version of RustCapX wrote and this one does not know. An
     /// [import](Self::preview_import) copies the file with all of it.
     pub fn read_run(&self, item: &Item) -> Result<Session> {
         let (_, session) = self.checked_run(item)?;
@@ -400,7 +421,7 @@ impl SyncFolder {
         if !archive::is_exact(&session, &bytes) {
             contents.push(OTHER_VERSION.to_owned());
         }
-        let path = library.join(format!("RustCap-shared-{}.rustcap.json", item.id.short()));
+        let path = library.join(format!("RustCapX-shared-{}.rustcapx.json", item.id.short()));
         let presence = guard::presence(&path, &bytes)?;
         Ok(ImportPreview {
             id: item.id,
@@ -420,7 +441,7 @@ impl SyncFolder {
                 bail!(problem);
             }
             ensure!(self.exists()?, "the shared folder is gone");
-            let path = self.path.join(item.kind.file_name(item.id));
+            let path = self.path.join(item.kind.file_name(item.id, self.naming));
             guard::read(&path, item.id, item.kind.max_bytes())
         };
         read().with_context(|| format!("Could not read the shared file {}", item.id.short()))
@@ -588,8 +609,8 @@ pub(crate) fn describe_run(session: &Session) -> Vec<String> {
 }
 
 /// An entry with a name of this module. `None` for all others, which nobody looks at any further.
-fn item(entry: &DirEntry) -> Option<Item> {
-    let (kind, id) = content::parse_name(&entry.file_name())?;
+fn item(entry: &DirEntry, naming: Naming) -> Option<Item> {
+    let (kind, id) = content::parse_name(&entry.file_name(), naming)?;
     // These are the properties of the entry itself. A link is no file, whatever it leads to.
     let metadata = entry.metadata().ok().filter(Metadata::is_file)?;
     let bytes = metadata.len();

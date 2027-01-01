@@ -1,4 +1,4 @@
-"""Compare saved RustCap recordings of the same scene with the HUD off and on.
+"""Compare saved RustCapX recordings of the same scene with the HUD off and on.
 
 Repeat --pair OFF ON for each repetition. Add --before OFF ON pairs to measure how
 the on-minus-off difference changed between two builds. Alternatively, supply a
@@ -54,8 +54,8 @@ def parse(arguments):
     parser.add_argument("--json", action="store_true", help="print JSON instead of text")
     parser.add_argument("--output", type=Path, metavar="FILE", help="save JSON to a new file")
     parser.add_argument("--cli", type=Path, metavar="FILE",
-                        default=q.TARGET / "debug" / ("rustcap-cli.exe" if os.name == "nt" else "rustcap-cli"),
-                        help="rustcap-cli program [default: debug build]")
+                        default=q.TARGET / "debug" / ("rustcapx-cli.exe" if os.name == "nt" else "rustcapx-cli"),
+                        help="rustcapx-cli program [default: debug build]")
     options = parser.parse_args(arguments)
     if options.pairs_file and options.before:
         parser.error("put before pairs in --pairs-file or use --before with --pair")
@@ -95,7 +95,7 @@ def select(session, number):
     runs = session.get("runs")
     require(isinstance(runs, list) and runs
             and all(isinstance(q.table(run).get("frames"), list) for run in runs),
-            "Expected a RustCap recording with frames")
+            "Expected a RustCapX recording with frames")
     require(number is not None or len(runs) == 1,
             "Multiple streams. Append #N to the file name to select the game stream")
     require(number is None or 1 <= number <= len(runs), "No such stream in the recording")
@@ -176,9 +176,11 @@ class Comparison:
         require(not q.derived_intervals(metadata), "Reconstructed Present intervals")
         require("sources" not in metadata and "edits" not in q.table(run.get("extras")),
                 "Use original recordings, without edits or merges")
-        desktop = q.table(metadata.get("rustcap_desktop"))
+        desktop_keys = [key for key in ("rustcapx_desktop", "rustcap_desktop") if key in metadata]
+        require(len(desktop_keys) <= 1, "Ambiguous desktop requests")
+        desktop = q.table(metadata[desktop_keys[0]]) if desktop_keys else {}
         hud, obs = desktop.get("hud_requested"), desktop.get("obs_requested")
-        if "rustcap_desktop" in metadata:
+        if desktop_keys:
             require(hud != "changed", "HUD changed during recording")
             require(hud == state, f"Expected a HUD {state} request")
             require(isinstance(obs, bool), "Invalid or missing OBS request")
@@ -308,7 +310,7 @@ class Comparison:
             budget = {"max_fps_loss_pct": options.max_fps_loss_pct, "after_pairs_over_limit": exceeded,
                       "status": "insufficient_evidence" if self.limits else status}
         return {
-            "format": "rustcap-hud-comparison", "version": 1, "rustcap-cli": version,
+            "format": "rustcapx-hud-comparison", "version": 1, "rustcapx-cli": version,
             "scope": SCOPE, "claims_hardware_run": False,
             "declared": {"origin": options.origin, "same_scene": options.same_scene, "mode": options.mode},
             "groups": groups, "after_minus_before": change,
@@ -369,7 +371,7 @@ def render(report):
     return "\n".join(lines) + "\n"
 
 
-def main(arguments=None, connect=q.RustCapCli):
+def main(arguments=None, connect=q.RustCapXCli):
     options = parse(arguments)
     try:
         q.TARGET.mkdir(exist_ok=True)

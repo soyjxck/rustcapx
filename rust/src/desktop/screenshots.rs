@@ -17,7 +17,7 @@ impl Desktop {
     pub(super) fn request_screenshot(&mut self, folder: PathBuf) {
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
         self.screenshot = Some(Request {
-            path: folder.join(format!("RustCap-{stamp}-view.png")),
+            path: folder.join(format!("RustCapX-{stamp}-view.png")),
             selection: self.current,
             page: self.page,
             started: Instant::now(),

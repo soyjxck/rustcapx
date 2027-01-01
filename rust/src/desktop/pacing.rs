@@ -67,7 +67,7 @@ impl Timer {
         }
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
-            .name("rustcap-pacer-probe".into())
+            .name("rustcapx-pacer-probe".into())
             .spawn(move || {
                 let count = (fps * 2.).round().clamp(2., 2000.) as usize;
                 let _ = tx.send(probe_with_policy(fps, count, policy));
@@ -383,10 +383,10 @@ impl Desktop {
             ui.set_width(ui.available_width());
             self.pacer.timer.draw(ui, fps, self.pacer.policy, self.live.busy());
             ui.collapsing("Using a limiter in an application", |ui| {
-                small(ui, "A host app can wait once before each Present via the SDK. Vulkan apps can opt in to the explicit layer. Use one limiter at a time. RustCap never attaches one to another process.");
+                small(ui, "A host app can wait once before each Present via the SDK. Vulkan apps can opt in to the explicit layer. Use one limiter at a time. RustCapX never attaches one to another process.");
                 small(ui, "To repeat this CPU timer test in a terminal");
                 let command = format!(
-                    "rustcap-cli pace --fps {fps:.4} --policy {} --probe {} --json",
+                    "rustcapx-cli pace --fps {fps:.4} --policy {} --probe {} --json",
                     self.pacer.policy.label().to_lowercase(), (fps * 2.).round() as usize
                 );
                 ui.horizontal_wrapped(|ui| {

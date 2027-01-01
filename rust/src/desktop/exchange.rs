@@ -127,8 +127,8 @@ impl Request {
         match self {
             Self::Preview(..) => "Preparing a sharing preview",
             Self::Send(..) => "Writing a shared copy",
-            Self::List(..) => "Checking the local RustCap folder",
-            Self::Create(..) => "Creating the RustCap folder",
+            Self::List(..) => "Checking the local RustCapX folder",
+            Self::Create(..) => "Creating the RustCapX folder",
             Self::Inspect(..) => "Verifying a shared summary",
             Self::Open(..) => "Verifying a shared copy",
             Self::Import(..) => "Saving an original shared copy",
@@ -503,7 +503,7 @@ mod tests {
         value["newer_version_field"] = serde_json::json!({"kept":42});
         let bytes = serde_json::to_vec(&value).unwrap();
         let id = format!("{:x}", Sha256::digest(&bytes));
-        let incoming = sync.path().join(format!("rustcap-run-{id}.rustcap.json"));
+        let incoming = sync.path().join(format!("rustcapx-run-{id}.rustcapx.json"));
         crate::storage::write_new(&incoming, &bytes).unwrap();
         let result = Request::Import(folder, id.clone(), library.clone())
             .run()
@@ -516,7 +516,7 @@ mod tests {
                 .file_name()
                 .unwrap()
                 .to_string_lossy()
-                .starts_with(&format!("RustCap-shared-{}", &id[..8]))
+                .starts_with(&format!("RustCapX-shared-{}", &id[..8]))
         );
         assert!(!app.selected().unsaved);
         assert_eq!(std::fs::read(saved).unwrap(), bytes);

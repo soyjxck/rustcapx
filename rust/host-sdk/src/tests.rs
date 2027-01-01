@@ -4,7 +4,7 @@
 use super::*;
 use crate::limiter::Limiter;
 use crate::status::Outcome;
-use rustcap::pacer::Policy;
+use rustcapx::pacer::Policy;
 use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::hint;
@@ -12,7 +12,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const HEADER: &str = include_str!("../include/rustcap_host.h");
+const HEADER: &str = include_str!("../include/rustcapx_host.h");
 
 /// The answer to a first wait: it has nothing to measure from.
 const FIRST_WAIT: (Status, PaceSample) = (Status::Ok, PaceSample::EMPTY);
@@ -77,28 +77,28 @@ fn spend(time: Duration) {
 fn create(abi_version: u32, frames_per_second: f64) -> (Status, *mut PacerHandle) {
     let mut pacer = ptr::dangling_mut();
     // SAFETY: the variable is there and nobody else uses it.
-    let status = unsafe { rustcap_host_pacer_create(abi_version, frames_per_second, &mut pacer) };
+    let status = unsafe { rustcapx_host_pacer_create(abi_version, frames_per_second, &mut pacer) };
     (status, pacer)
 }
 
 fn wait(pacer: *mut PacerHandle) -> (Status, PaceSample) {
     let mut sample = PaceSample::EMPTY;
     // SAFETY: the sample is a whole one and nobody else uses it.
-    let status = unsafe { rustcap_host_pacer_wait(pacer, &mut sample) };
+    let status = unsafe { rustcapx_host_pacer_wait(pacer, &mut sample) };
     (status, sample)
 }
 
 fn last_error() -> String {
     // SAFETY: the text ends with a zero, and this thread has no failure while it is copied.
-    let text = unsafe { CStr::from_ptr(rustcap_host_last_error()) };
+    let text = unsafe { CStr::from_ptr(rustcapx_host_last_error()) };
     text.to_str().unwrap().to_owned()
 }
 
 #[test]
 fn the_versions_are_those_of_the_header_and_the_package() {
-    assert_eq!(rustcap_host_abi_version(), 1);
+    assert_eq!(rustcapx_host_abi_version(), 1);
     // SAFETY: the text ends with a zero and never changes.
-    let version = unsafe { CStr::from_ptr(rustcap_host_version()) };
+    let version = unsafe { CStr::from_ptr(rustcapx_host_version()) };
     assert_eq!(version.to_str(), Ok(env!("CARGO_PKG_VERSION")));
 }
 
@@ -107,46 +107,46 @@ fn a_limiter_works_until_it_is_destroyed() {
     let (status, pacer) = create(abi::VERSION, 60.0);
     assert_eq!(status, Status::Ok);
     assert_eq!(wait(pacer), FIRST_WAIT);
-    assert_eq!(rustcap_host_pacer_set_rate(pacer, 144.0), Status::Ok);
+    assert_eq!(rustcapx_host_pacer_set_rate(pacer, 144.0), Status::Ok);
     // 0 is no rate, and the reason says what to call instead.
     assert_eq!(
-        rustcap_host_pacer_set_rate(pacer, 0.0),
+        rustcapx_host_pacer_set_rate(pacer, 0.0),
         Status::InvalidArgument
     );
-    assert!(last_error().contains("rustcap_host_pacer_set_enabled"));
-    assert_eq!(rustcap_host_pacer_reset(pacer), Status::Ok);
-    assert_eq!(rustcap_host_pacer_destroy(pacer), Status::Ok);
+    assert!(last_error().contains("rustcapx_host_pacer_set_enabled"));
+    assert_eq!(rustcapx_host_pacer_reset(pacer), Status::Ok);
+    assert_eq!(rustcapx_host_pacer_destroy(pacer), Status::Ok);
 
     let late_calls = [
         wait(pacer).0,
-        rustcap_host_pacer_set_rate(pacer, 60.0),
-        rustcap_host_pacer_set_policy(pacer, limiter::STRICT),
-        rustcap_host_pacer_set_enabled(pacer, 0),
-        rustcap_host_pacer_reset(pacer),
-        rustcap_host_pacer_destroy(pacer),
+        rustcapx_host_pacer_set_rate(pacer, 60.0),
+        rustcapx_host_pacer_set_policy(pacer, limiter::STRICT),
+        rustcapx_host_pacer_set_enabled(pacer, 0),
+        rustcapx_host_pacer_reset(pacer),
+        rustcapx_host_pacer_destroy(pacer),
         wait(ptr::null_mut()).0,
     ];
     assert_eq!(late_calls, [Status::InvalidHandle; 7]);
-    assert_eq!(rustcap_host_pacer_destroy(ptr::null_mut()), Status::Ok);
+    assert_eq!(rustcapx_host_pacer_destroy(ptr::null_mut()), Status::Ok);
 }
 
 #[test]
 fn every_call_reaches_the_limiter_behind_the_handle() {
     let (pacer, calls) = noting();
     let statuses = [
-        rustcap_host_pacer_set_rate(pacer, 144.0),
-        rustcap_host_pacer_set_policy(pacer, limiter::STRICT),
-        rustcap_host_pacer_set_policy(pacer, limiter::BALANCED),
-        rustcap_host_pacer_set_policy(pacer, limiter::CADENCE),
-        rustcap_host_pacer_reset(pacer),
+        rustcapx_host_pacer_set_rate(pacer, 144.0),
+        rustcapx_host_pacer_set_policy(pacer, limiter::STRICT),
+        rustcapx_host_pacer_set_policy(pacer, limiter::BALANCED),
+        rustcapx_host_pacer_set_policy(pacer, limiter::CADENCE),
+        rustcapx_host_pacer_reset(pacer),
         wait(pacer).0,
     ];
     assert_eq!(statuses, [Status::Ok; 6]);
     let unknown = [
-        rustcap_host_pacer_set_policy(pacer, limiter::BALANCED + 1),
-        rustcap_host_pacer_set_policy(pacer, u32::MAX),
-        rustcap_host_pacer_set_enabled(pacer, 2),
-        rustcap_host_pacer_set_enabled(pacer, u32::MAX),
+        rustcapx_host_pacer_set_policy(pacer, limiter::BALANCED + 1),
+        rustcapx_host_pacer_set_policy(pacer, u32::MAX),
+        rustcapx_host_pacer_set_enabled(pacer, 2),
+        rustcapx_host_pacer_set_enabled(pacer, u32::MAX),
     ];
     assert_eq!(unknown, [Status::InvalidArgument; 4]);
     let expected = [
@@ -161,7 +161,7 @@ fn every_call_reaches_the_limiter_behind_the_handle() {
 
     // The limiter goes with its handle.
     assert_eq!(Arc::strong_count(&calls), 2);
-    assert_eq!(rustcap_host_pacer_destroy(pacer), Status::Ok);
+    assert_eq!(rustcapx_host_pacer_destroy(pacer), Status::Ok);
     assert_eq!(Arc::strong_count(&calls), 1);
 }
 
@@ -169,15 +169,15 @@ fn every_call_reaches_the_limiter_behind_the_handle() {
 fn a_limiter_that_is_off_only_measures() {
     let (pacer, calls) = noting();
     // A new one is on already, so nothing reaches it here.
-    assert_eq!(rustcap_host_pacer_set_enabled(pacer, 1), Status::Ok);
+    assert_eq!(rustcapx_host_pacer_set_enabled(pacer, 1), Status::Ok);
     assert_eq!(wait(pacer).1.wait_ms, 4.0);
 
-    assert_eq!(rustcap_host_pacer_set_enabled(pacer, 0), Status::Ok);
+    assert_eq!(rustcapx_host_pacer_set_enabled(pacer, 0), Status::Ok);
     assert_eq!(wait(pacer), FIRST_WAIT);
     for _ in 0..3 {
         spend(Duration::from_micros(50));
         // It is off already. A real change would make the next wait a first one.
-        assert_eq!(rustcap_host_pacer_set_enabled(pacer, 0), Status::Ok);
+        assert_eq!(rustcapx_host_pacer_set_enabled(pacer, 0), Status::Ok);
         let (status, sample) = wait(pacer);
         assert!(sample.interval_ms >= 0.05, "{sample:?}");
         let only_measured = PaceSample {
@@ -186,14 +186,14 @@ fn a_limiter_that_is_off_only_measures() {
         };
         assert_eq!((status, sample), (Status::Ok, only_measured));
     }
-    assert_eq!(rustcap_host_pacer_reset(pacer), Status::Ok);
+    assert_eq!(rustcapx_host_pacer_reset(pacer), Status::Ok);
     assert_eq!(wait(pacer), FIRST_WAIT);
 
     // The limiter gets its rate and policy for later, but none of these waits.
     let statuses = [
-        rustcap_host_pacer_set_rate(pacer, 30.0),
-        rustcap_host_pacer_set_policy(pacer, limiter::BALANCED),
-        rustcap_host_pacer_set_enabled(pacer, 1),
+        rustcapx_host_pacer_set_rate(pacer, 30.0),
+        rustcapx_host_pacer_set_policy(pacer, limiter::BALANCED),
+        rustcapx_host_pacer_set_enabled(pacer, 1),
     ];
     assert_eq!(statuses, [Status::Ok; 3]);
     assert_eq!(wait(pacer).1.wait_ms, 4.0);
@@ -208,7 +208,7 @@ fn a_limiter_that_is_off_only_measures() {
         Call::Wait,
     ];
     assert_eq!(*calls.lock().unwrap(), expected);
-    rustcap_host_pacer_destroy(pacer);
+    rustcapx_host_pacer_destroy(pacer);
 }
 
 #[test]
@@ -216,11 +216,11 @@ fn turning_the_limit_off_or_on_starts_over() {
     // With slots of a second, anything left from before a change would show in the next sample.
     let (_, pacer) = create(abi::VERSION, 1.0);
     for enabled in [1, 0, 1, 0, 1] {
-        assert_eq!(rustcap_host_pacer_set_enabled(pacer, enabled), Status::Ok);
+        assert_eq!(rustcapx_host_pacer_set_enabled(pacer, enabled), Status::Ok);
         spend(Duration::from_micros(50));
         assert_eq!(wait(pacer), FIRST_WAIT, "enabled is {enabled}");
     }
-    rustcap_host_pacer_destroy(pacer);
+    rustcapx_host_pacer_destroy(pacer);
 }
 
 #[test]
@@ -240,7 +240,7 @@ fn without_a_limiter_the_handle_is_null() {
         assert!(!last_error().is_empty());
     }
     // SAFETY: null is refused.
-    let status = unsafe { rustcap_host_pacer_create(version, 60.0, ptr::null_mut()) };
+    let status = unsafe { rustcapx_host_pacer_create(version, 60.0, ptr::null_mut()) };
     assert_eq!(status, Status::InvalidArgument);
 }
 
@@ -258,9 +258,9 @@ fn a_wait_passes_on_what_the_limiter_measured() {
     assert_eq!((sample.wait_ms, sample.interval_ms), (3.25, 8.5));
     assert_eq!((sample.late_ms, sample.skipped_slots), (0.125, 2));
     // SAFETY: a sample may be null.
-    let status = unsafe { rustcap_host_pacer_wait(pacer, ptr::null_mut()) };
+    let status = unsafe { rustcapx_host_pacer_wait(pacer, ptr::null_mut()) };
     assert_eq!(status, Status::Ok);
-    rustcap_host_pacer_destroy(pacer);
+    rustcapx_host_pacer_destroy(pacer);
 }
 
 #[test]
@@ -272,16 +272,16 @@ fn a_mistake_in_the_call_is_found_before_the_wait() {
         ..PaceSample::EMPTY
     };
     // SAFETY: the sample is a whole one and nobody else uses it.
-    let status = unsafe { rustcap_host_pacer_wait(pacer, &mut sample) };
+    let status = unsafe { rustcapx_host_pacer_wait(pacer, &mut sample) };
     assert_eq!(status, Status::AbiMismatch);
     assert!(last_error().contains("sample->struct_size is 0"));
     assert_eq!((sample.struct_size, sample.wait_ms), (0, 7.0));
 
     let misaligned = ptr::from_mut(&mut sample).wrapping_byte_add(1);
     // SAFETY: a misaligned pointer is refused.
-    let status = unsafe { rustcap_host_pacer_wait(pacer, misaligned) };
+    let status = unsafe { rustcapx_host_pacer_wait(pacer, misaligned) };
     assert_eq!(status, Status::InvalidArgument);
-    rustcap_host_pacer_destroy(pacer);
+    rustcapx_host_pacer_destroy(pacer);
 }
 
 #[test]
@@ -290,8 +290,8 @@ fn a_defect_ends_the_handle_and_not_the_program() {
     assert_eq!(wait(pacer).0, Status::Internal);
     assert!(last_error().contains("the clock ran backwards"));
     assert_eq!(wait(pacer).0, Status::Internal);
-    assert_eq!(rustcap_host_pacer_reset(pacer), Status::Internal);
-    assert_eq!(rustcap_host_pacer_destroy(pacer), Status::Ok);
+    assert_eq!(rustcapx_host_pacer_reset(pacer), Status::Internal);
+    assert_eq!(rustcapx_host_pacer_destroy(pacer), Status::Ok);
 }
 
 #[test]
@@ -311,16 +311,16 @@ fn a_call_during_a_wait_of_another_thread_is_refused() {
     entered.wait();
     let refused = [
         wait(pacer).0,
-        rustcap_host_pacer_reset(pacer),
-        rustcap_host_pacer_set_enabled(pacer, 0),
-        rustcap_host_pacer_set_rate(pacer, 60.0),
-        rustcap_host_pacer_set_policy(pacer, limiter::BALANCED),
-        rustcap_host_pacer_destroy(pacer),
+        rustcapx_host_pacer_reset(pacer),
+        rustcapx_host_pacer_set_enabled(pacer, 0),
+        rustcapx_host_pacer_set_rate(pacer, 60.0),
+        rustcapx_host_pacer_set_policy(pacer, limiter::BALANCED),
+        rustcapx_host_pacer_destroy(pacer),
     ];
     leave.wait();
     assert_eq!(refused, [Status::Busy; 6]);
     assert_eq!(waiting.join().unwrap(), Status::Ok);
-    assert_eq!(rustcap_host_pacer_destroy(pacer), Status::Ok);
+    assert_eq!(rustcapx_host_pacer_destroy(pacer), Status::Ok);
 }
 
 /// The names of the functions that follow each marker.
@@ -329,7 +329,7 @@ fn functions(text: &'static str, marker: &str) -> BTreeSet<&'static str> {
         .skip(1)
         .filter_map(|rest| rest.split('(').next())
         .map(str::trim)
-        .filter(|name| name.starts_with("rustcap_host_"))
+        .filter(|name| name.starts_with("rustcapx_host_"))
         .collect()
 }
 
@@ -337,7 +337,7 @@ fn functions(text: &'static str, marker: &str) -> BTreeSet<&'static str> {
 fn the_header_declares_every_exported_function_and_no_other() {
     let exported = functions(include_str!("lib.rs"), "extern \"C\" fn");
     assert_eq!(exported.len(), 16);
-    assert_eq!(functions(HEADER, "RUSTCAP_HOST_CALL"), exported);
+    assert_eq!(functions(HEADER, "RUSTCAPX_HOST_CALL"), exported);
 }
 
 #[cfg(not(feature = "hud"))]
@@ -345,13 +345,19 @@ fn the_header_declares_every_exported_function_and_no_other() {
 fn a_build_without_a_hud_says_so() {
     let mut hud = ptr::dangling_mut();
     // SAFETY: the variable is there and nobody else uses it.
-    let status = unsafe { rustcap_host_hud_create(abi::VERSION, &mut hud) };
+    let status = unsafe { rustcapx_host_hud_create(abi::VERSION, &mut hud) };
     assert_eq!(status, Status::Unsupported);
     assert!(hud.is_null());
     assert!(last_error().contains("no HUD"));
-    assert_eq!(rustcap_host_hud_set_rustburner(hud, 0), Status::Unsupported);
-    assert_eq!(rustcap_host_hud_rustburner_status(hud), Status::Unsupported);
-    assert_eq!(rustcap_host_hud_destroy(hud), Status::Ok);
+    assert_eq!(
+        rustcapx_host_hud_set_rustburner(hud, 0),
+        Status::Unsupported
+    );
+    assert_eq!(
+        rustcapx_host_hud_rustburner_status(hud),
+        Status::Unsupported
+    );
+    assert_eq!(rustcapx_host_hud_destroy(hud), Status::Ok);
 }
 
 #[cfg(feature = "hud")]
@@ -364,14 +370,14 @@ mod with_a_hud {
     fn create_hud() -> *mut HudHandle {
         let mut hud = ptr::dangling_mut();
         // SAFETY: the variable is there and nobody else uses it.
-        let status = unsafe { rustcap_host_hud_create(abi::VERSION, &mut hud) };
+        let status = unsafe { rustcapx_host_hud_create(abi::VERSION, &mut hud) };
         assert_eq!(status, Status::Ok);
         hud
     }
 
     fn set_layout(hud: *mut HudHandle, json: &str) -> Status {
         // SAFETY: the text is as long as it says.
-        unsafe { rustcap_host_hud_set_layout(hud, json.as_ptr().cast(), json.len()) }
+        unsafe { rustcapx_host_hud_set_layout(hud, json.as_ptr().cast(), json.len()) }
     }
 
     fn render(hud: *mut HudHandle, readout: &Readout) -> (Status, Image) {
@@ -380,7 +386,7 @@ mod with_a_hud {
             ..Image::EMPTY
         };
         // SAFETY: the structures are whole ones. The arrays of a readout are up to its test.
-        let status = unsafe { rustcap_host_hud_render(hud, readout, &mut image) };
+        let status = unsafe { rustcapx_host_hud_render(hud, readout, &mut image) };
         (status, image)
     }
 
@@ -392,40 +398,40 @@ mod with_a_hud {
     }
 
     fn layout(settings: &str) -> String {
-        format!(r#"{{"format": "rustcap-layout", "version": 1, "layout": {settings}}}"#)
+        format!(r#"{{"format": "rustcapx-layout", "version": 1, "layout": {settings}}}"#)
     }
 
     #[test]
     fn selecting_rustburner_is_optional_and_does_not_poll() {
         let hud = create_hud();
-        assert_eq!(rustcap_host_hud_rustburner_status(hud), Status::Failed);
+        assert_eq!(rustcapx_host_hud_rustburner_status(hud), Status::Failed);
         assert!(last_error().contains("disabled"));
         for index in [i32::MIN, -2, 32, i32::MAX] {
             assert_eq!(
-                rustcap_host_hud_set_rustburner(hud, index),
+                rustcapx_host_hud_set_rustburner(hud, index),
                 Status::InvalidArgument
             );
         }
         for index in [0, 31] {
-            let status = rustcap_host_hud_set_rustburner(hud, index);
+            let status = rustcapx_host_hud_set_rustburner(hud, index);
             if cfg!(windows) {
                 assert_eq!(status, Status::Ok);
-                assert_eq!(rustcap_host_hud_rustburner_status(hud), Status::Failed);
+                assert_eq!(rustcapx_host_hud_rustburner_status(hud), Status::Failed);
                 assert!(last_error().contains("first"));
             } else {
                 assert_eq!(status, Status::Unsupported);
             }
         }
-        assert_eq!(rustcap_host_hud_set_rustburner(hud, -1), Status::Ok);
-        assert_eq!(rustcap_host_hud_rustburner_status(hud), Status::Failed);
+        assert_eq!(rustcapx_host_hud_set_rustburner(hud, -1), Status::Ok);
+        assert_eq!(rustcapx_host_hud_rustburner_status(hud), Status::Failed);
         assert!(last_error().contains("disabled"));
-        assert_eq!(rustcap_host_hud_destroy(hud), Status::Ok);
+        assert_eq!(rustcapx_host_hud_destroy(hud), Status::Ok);
         assert_eq!(
-            rustcap_host_hud_set_rustburner(hud, -1),
+            rustcapx_host_hud_set_rustburner(hud, -1),
             Status::InvalidHandle
         );
         assert_eq!(
-            rustcap_host_hud_rustburner_status(hud),
+            rustcapx_host_hud_rustburner_status(hud),
             Status::InvalidHandle
         );
     }
@@ -456,7 +462,7 @@ mod with_a_hud {
         let (pixels, _) = pixels.as_chunks::<4>();
         assert!(pixels.iter().any(|pixel| pixel[3] > 200));
         assert!(pixels.iter().all(|[r, g, b, a]| r.max(g).max(b) <= a));
-        assert_eq!(rustcap_host_hud_destroy(hud), Status::Ok);
+        assert_eq!(rustcapx_host_hud_destroy(hud), Status::Ok);
         assert_eq!(render(hud, &readout).0, Status::InvalidHandle);
     }
 
@@ -478,18 +484,18 @@ mod with_a_hud {
         // SAFETY: null is refused, and so is a length beyond the limit.
         let statuses = unsafe {
             [
-                rustcap_host_hud_set_layout(hud, ptr::null(), 2),
-                rustcap_host_hud_set_layout(hud, c"{}".as_ptr(), MAX_LAYOUT_BYTES + 1),
+                rustcapx_host_hud_set_layout(hud, ptr::null(), 2),
+                rustcapx_host_hud_set_layout(hud, c"{}".as_ptr(), MAX_LAYOUT_BYTES + 1),
             ]
         };
         assert_eq!(statuses, [Status::InvalidArgument, Status::Limit]);
         assert_eq!(size(hud), changed);
 
         // SAFETY: null without a length stands for the standard layout.
-        let status = unsafe { rustcap_host_hud_set_layout(hud, ptr::null(), 0) };
+        let status = unsafe { rustcapx_host_hud_set_layout(hud, ptr::null(), 0) };
         assert_eq!(status, Status::Ok);
         assert_eq!(size(hud), standard);
-        rustcap_host_hud_destroy(hud);
+        rustcapx_host_hud_destroy(hud);
     }
 
     #[test]
@@ -502,7 +508,7 @@ mod with_a_hud {
         let reason = last_error();
         assert!(reason.contains("line 3 column 20"), "{reason}");
         assert_eq!(size(hud), standard);
-        rustcap_host_hud_destroy(hud);
+        rustcapx_host_hud_destroy(hud);
     }
 
     #[test]
@@ -540,7 +546,7 @@ mod with_a_hud {
 
         assert_eq!(set_layout(hud, &layout("{}")), Status::Ok);
         assert!(size(hud).0 > 0);
-        rustcap_host_hud_destroy(hud);
+        rustcapx_host_hud_destroy(hud);
     }
 
     #[test]
@@ -577,12 +583,12 @@ mod with_a_hud {
         // SAFETY: null is refused.
         let statuses = unsafe {
             [
-                rustcap_host_hud_render(hud, &Readout::EMPTY, ptr::null_mut()),
-                rustcap_host_hud_render(hud, ptr::null(), &mut image),
+                rustcapx_host_hud_render(hud, &Readout::EMPTY, ptr::null_mut()),
+                rustcapx_host_hud_render(hud, ptr::null(), &mut image),
             ]
         };
         assert_eq!(statuses, [Status::InvalidArgument; 2]);
-        rustcap_host_hud_destroy(hud);
+        rustcapx_host_hud_destroy(hud);
     }
 
     #[test]
@@ -590,15 +596,15 @@ mod with_a_hud {
         let hud = create_hud();
         let (_, pacer) = create(abi::VERSION, 60.0);
         assert_eq!(
-            rustcap_host_pacer_destroy(hud.cast()),
+            rustcapx_host_pacer_destroy(hud.cast()),
             Status::InvalidHandle
         );
         assert_eq!(
-            rustcap_host_hud_destroy(pacer.cast()),
+            rustcapx_host_hud_destroy(pacer.cast()),
             Status::InvalidHandle
         );
-        assert_eq!(rustcap_host_hud_destroy(hud), Status::Ok);
-        assert_eq!(rustcap_host_pacer_destroy(pacer), Status::Ok);
+        assert_eq!(rustcapx_host_hud_destroy(hud), Status::Ok);
+        assert_eq!(rustcapx_host_pacer_destroy(pacer), Status::Ok);
     }
 
     /// The numbers that the header gives a name, without the prefix they all have.
@@ -609,7 +615,7 @@ mod with_a_hud {
                 None => line.split_once(" = ")?,
             };
             let value = value.trim_end_matches([',', 'u']).parse::<f64>().ok()?;
-            Some((name.strip_prefix("RUSTCAP_HOST_")?, value))
+            Some((name.strip_prefix("RUSTCAPX_HOST_")?, value))
         };
         HEADER
             .lines()
@@ -668,7 +674,7 @@ mod with_a_hud {
         ] {
             let (status, pacer) = create(abi::VERSION, rate);
             assert_eq!(status, expected, "{rate}");
-            rustcap_host_pacer_destroy(pacer);
+            rustcapx_host_pacer_destroy(pacer);
         }
     }
 }

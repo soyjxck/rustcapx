@@ -30,7 +30,7 @@ def headers(exports, library=b"kernel32.dll"):
 
 class PeChecks(unittest.TestCase):
     def test_sample_must_have_waited_long_enough_to_pace_every_interval(self):
-        timing = (b"rustcap_host 0.2.0\r\n12 intervals with a limit of 60.00 frames per second:\r\n"
+        timing = (b"rustcapx_host 0.2.0\r\n12 intervals with a limit of 60.00 frames per second:\r\n"
                   b"16.667 ms on average, 4.100 ms of it waiting\r\n")
         kit.check_measurements(timing)
         kit.check_measurements(timing.replace(b"16.667", b"20.123").replace(b"\r", b""))
@@ -41,21 +41,21 @@ class PeChecks(unittest.TestCase):
                 kit.check_measurements(bad)
 
     def test_known_symbols(self):
-        host = [b"rustcap_host_pacer_create", b"rustcap_host_hud_render"]
+        host = [b"rustcapx_host_pacer_create", b"rustcapx_host_hud_render"]
         layer = [b"vkNegotiateLoaderLayerInterfaceVersion"]
-        self.assertEqual(kit.windows_library("rustcap_host", headers(host)),
-                         ["rustcap_host_hud_render", "rustcap_host_pacer_create"])
-        self.assertEqual(kit.windows_library("rustcap_vulkan_pacer", headers(layer)),
+        self.assertEqual(kit.windows_library("rustcapx_host", headers(host)),
+                         ["rustcapx_host_hud_render", "rustcapx_host_pacer_create"])
+        self.assertEqual(kit.windows_library("rustcapx_vulkan_pacer", headers(layer)),
                          [layer[0].decode()])
         with self.assertRaises(ValueError):
-            kit.windows_library("rustcap_vulkan_pacer", headers(host))
+            kit.windows_library("rustcapx_vulkan_pacer", headers(host))
 
     def test_rejects_extra_dependency_wrong_arch_or_out_of_section_references(self):
-        host = [b"rustcap_host_pacer_create", b"rustcap_host_hud_render"]
+        host = [b"rustcapx_host_pacer_create", b"rustcapx_host_hud_render"]
         for lib in (b"NVML.dll", b"VULKAN-1.dll", b"vcruntime140.dll", b"custom.dll",
                     b"api-ms-win-../../driver.dll"):
             with self.subTest(lib=lib), self.assertRaises(ValueError):
-                kit.windows_library("rustcap_host", headers(host, lib))
+                kit.windows_library("rustcapx_host", headers(host, lib))
         for offset, value in ((132, 0), (152, 0), (604, 0xFFFF_FFFF), (512+24, 10_000),
                               (560, 520), (564, 0), (580, 42), (512+20, 3),
                               (152+112+4*8, 1), (152+112+13*8, 1), (152+112+14*8, 1),
@@ -63,15 +63,15 @@ class PeChecks(unittest.TestCase):
             broken = headers(host)
             struct.pack_into("<I", broken, offset, value)
             with self.subTest(offset=offset), self.assertRaises(ValueError):
-                kit.windows_library("rustcap_host", broken)
+                kit.windows_library("rustcapx_host", broken)
 
     def test_duplicate_exports_or_missing_permitted_symbols(self):
-        for exports in ([b"rustcap_host_hud_render"],
-                        [b"rustcap_host_pacer_wait", b"rustcap_host_pacer_wait"],
-                        [b"rustcap_host_hud_render", b"rustcap_host_pacer_wait", b"other"],
+        for exports in ([b"rustcapx_host_hud_render"],
+                        [b"rustcapx_host_pacer_wait", b"rustcapx_host_pacer_wait"],
+                        [b"rustcapx_host_hud_render", b"rustcapx_host_pacer_wait", b"other"],
                         [b"cfx_host_hud_render", b"cfx_host_pacer_wait"]):  # The former names.
             with self.subTest(symbols=exports), self.assertRaises(ValueError):
-                kit.windows_library("rustcap_host", headers(exports))
+                kit.windows_library("rustcapx_host", headers(exports))
 
     def test_checksum_excludes_itself_and_depends_on_content(self):
         files = {"vulkan/manifest.json": b"{}", "host/host.h": b"v1"}
@@ -82,16 +82,16 @@ class PeChecks(unittest.TestCase):
         self.assertNotEqual(kit.checksums(files), initial)
 
     def test_export_set_follows_the_published_header(self):
-        header = (kit.RUST / "host-sdk/include/rustcap_host.h").read_bytes()
-        symbols = kit.expected_exports("rustcap_host", header)
+        header = (kit.RUST / "host-sdk/include/rustcapx_host.h").read_bytes()
+        symbols = kit.expected_exports("rustcapx_host", header)
         self.assertEqual(len(symbols), 16)
-        self.assertIn("rustcap_host_hud_set_rustburner", symbols)
-        self.assertIn("rustcap_host_hud_rustburner_status", symbols)
-        self.assertIn("rustcap_host_pacer_set_enabled", symbols)
-        self.assertIn("rustcap_host_pacer_wait", symbols)
-        self.assertIn("rustcap_host_hud_render", symbols)
+        self.assertIn("rustcapx_host_hud_set_rustburner", symbols)
+        self.assertIn("rustcapx_host_hud_rustburner_status", symbols)
+        self.assertIn("rustcapx_host_pacer_set_enabled", symbols)
+        self.assertIn("rustcapx_host_pacer_wait", symbols)
+        self.assertIn("rustcapx_host_hud_render", symbols)
         with self.assertRaises(ValueError):
-            kit.expected_exports("rustcap_host", header + header)
+            kit.expected_exports("rustcapx_host", header + header)
 
     def test_binding_notice_is_needed_even_when_missing_from_the_app(self):
         files = {"Cargo.lock": b'[[package]]\nname="ash"\nversion="0.38"\n'

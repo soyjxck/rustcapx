@@ -44,7 +44,7 @@ pub struct Tool {
 
 pub const TOOLS: &[Tool] = &[
     Tool {
-        name: "rustcap_list_sessions",
+        name: "rustcapx_list_sessions",
         title: "List the loaded captures",
         description: "Lists the runs of all loaded captures. A row holds the numbers of the \
             session and the run, which the other tools take, the count of frames, the times of \
@@ -57,7 +57,7 @@ pub const TOOLS: &[Tool] = &[
         answer: list_sessions,
     },
     Tool {
-        name: "rustcap_analyze_run",
+        name: "rustcapx_analyze_run",
         title: "Analyze a run",
         description: "Frame rate and frame time statistics of a run or a part of it. valid and \
             missing count the frames with and without a usable time. avg_fps, p1_fps and p01_fps \
@@ -71,7 +71,7 @@ pub const TOOLS: &[Tool] = &[
         answer: analyze_run,
     },
     Tool {
-        name: "rustcap_frame_samples",
+        name: "rustcapx_frame_samples",
         title: "Read frame times",
         description: "The frame times of a run or a part of it in the order of time. If all \
             frames fit into max_rows, a row is one frame. Otherwise a row sums up frames_per_row \
@@ -88,9 +88,9 @@ pub const TOOLS: &[Tool] = &[
         answer: frame_samples,
     },
     Tool {
-        name: "rustcap_compare_runs",
+        name: "rustcapx_compare_runs",
         title: "Compare runs",
-        description: "The statistics of rustcap_analyze_run for several runs and the same range. \
+        description: "The statistics of rustcapx_analyze_run for several runs and the same range. \
             The first run is the baseline, and change_pct is how far each statistic of another \
             run lies above or below it in percent, or null where that says nothing: if the \
             baseline is 0, and for stutter_ms, which adds up over the length of a run. \
@@ -105,7 +105,7 @@ pub const TOOLS: &[Tool] = &[
         answer: compare_runs,
     },
     Tool {
-        name: "rustcap_sensor_summary",
+        name: "rustcapx_sensor_summary",
         title: "Summarize the sensors",
         description: "What the sensors read during a run or a part of it. Readings from before \
             the first frame and after the last one only count if a range reaches there. A row \
@@ -128,10 +128,10 @@ pub const TOOLS: &[Tool] = &[
         answer: sensor_summary,
     },
     Tool {
-        name: "rustcap_stutters",
+        name: "rustcapx_stutters",
         title: "Locate stutters",
         description: "Lists intervals longer than factor times their moving baseline in the selected \
-            range. The default matches rustcap_analyze_run. Each row gives the frame timestamp, \
+            range. The default matches rustcapx_analyze_run. Each row gives the frame timestamp, \
             duration and moving limit. Use display timing for generated frames. Totals cover all \
             matches. Pass next_offset as offset for the next page.",
         properties: || {
@@ -144,7 +144,7 @@ pub const TOOLS: &[Tool] = &[
         answer: events::stutters,
     },
     Tool {
-        name: "rustcap_freezes",
+        name: "rustcapx_freezes",
         title: "Locate possible freezes",
         description: "Lists individual frame intervals at least threshold_ms long, in recorded \
             order. A long interval is evidence of a pause in this timing channel. Missing \
@@ -159,7 +159,7 @@ pub const TOOLS: &[Tool] = &[
         answer: events::freezes,
     },
     Tool {
-        name: "rustcap_low_fps_windows",
+        name: "rustcapx_low_fps_windows",
         title: "Find stretches below a target frame rate",
         description: "Groups consecutive intervals slower than target_fps with a one-microsecond \
             tolerance. Missing present or application intervals break a stretch. Each row gives \
@@ -177,7 +177,7 @@ pub const TOOLS: &[Tool] = &[
         answer: events::low_fps_windows,
     },
     Tool {
-        name: "rustcap_run_consistency",
+        name: "rustcapx_run_consistency",
         title: "Measure frame pacing against a target",
         description: "Measures spacing within one run. Reports frame and time shares over the \
             target period and 10% above it, excess time, longest late stretches, changes between \
@@ -193,7 +193,7 @@ pub const TOOLS: &[Tool] = &[
         answer: reports::run_consistency,
     },
     Tool {
-        name: "rustcap_regressions",
+        name: "rustcapx_regressions",
         title: "Check for regressions against a baseline",
         description: "Compares each later run with the first. Flags drops in average, P1 and 1% \
             low FPS and increases in P99 and P99.9 frame times of at least threshold_pct. A null \
@@ -209,9 +209,9 @@ pub const TOOLS: &[Tool] = &[
         answer: regressions,
     },
     Tool {
-        name: "rustcap_sensor_timeline",
+        name: "rustcapx_sensor_timeline",
         title: "Read a sensor timeline",
-        description: "Reads one sensor by number from rustcap_sensor_summary. Rows are timestamps \
+        description: "Reads one sensor by number from rustcapx_sensor_summary. Rows are timestamps \
             and recorded values in time order. Missing readings stay null. The default span \
             matches the summary. Pass next_offset as offset for the next page.",
         properties: || {
@@ -223,7 +223,7 @@ pub const TOOLS: &[Tool] = &[
         answer: reports::sensor_timeline,
     },
     Tool {
-        name: "rustcap_frame_delivery",
+        name: "rustcapx_frame_delivery",
         title: "Compare present and display cadence",
         description: "Compares measured present and display intervals and their changes. Reports \
             coverage, recorded frame origins and drop status separately. Missing display timing \
@@ -233,7 +233,7 @@ pub const TOOLS: &[Tool] = &[
         answer: reports::frame_delivery,
     },
     Tool {
-        name: "rustcap_latency_coverage",
+        name: "rustcapx_latency_coverage",
         title: "Check recorded PC latency coverage",
         description: "Counts positive finite PC latency measurements and reports their mean only \
             at 40% coverage or more. These measurements exclude mouse and monitor delay. Times \
@@ -243,7 +243,7 @@ pub const TOOLS: &[Tool] = &[
         answer: reports::latency_coverage,
     },
     Tool {
-        name: "rustcap_diagnostics",
+        name: "rustcapx_diagnostics",
         title: "Inspect capture quality and frame budgets",
         description: "Checks timestamp order, duplicates, gaps, coverage, target budgets and CPU \
             and GPU busy time. Includes the ten longest present intervals with nearby evidence \
@@ -254,12 +254,12 @@ pub const TOOLS: &[Tool] = &[
         answer: reports::diagnostics,
     },
     Tool {
-        name: "rustcap_insights",
+        name: "rustcapx_insights",
         title: "Explain pacing, workload and sensor evidence",
         description: "Checks one run for pacing problems, possible CPU or GPU limits and sensor \
             correlations. Read caveats before interpreting the findings. Compare rows with \
             total_rows to see whether only the beginning was analyzed. A correlation's track_index \
-            counts from zero. Add one to use it as sensor in rustcap_sensor_timeline.",
+            counts from zero. Add one to use it as sensor in rustcapx_sensor_timeline.",
         properties: run_number_properties,
         required: &["session"],
         answer: reports::insights,
@@ -268,16 +268,25 @@ pub const TOOLS: &[Tool] = &[
 
 /// The tool that a call names, if there is one.
 ///
-/// The names that begin with `cfx_` are those of version 0.1, whose clients still send them. They
-/// lead to the same tools and are never offered. The list is closed: a tool added since has only
-/// its own name, and one of CapFrameX, whose tools have the same prefix, is not found.
+/// Old clients can still call the read-only tools they knew by name. Keep aliases explicit:
+/// discovery, future tools and optional access grants use only the current names.
 pub fn named(name: &str) -> Option<&'static Tool> {
     let name = match name {
-        "cfx_list_sessions" => "rustcap_list_sessions",
-        "cfx_analyze_run" => "rustcap_analyze_run",
-        "cfx_frame_samples" => "rustcap_frame_samples",
-        "cfx_compare_runs" => "rustcap_compare_runs",
-        "cfx_sensor_summary" => "rustcap_sensor_summary",
+        "cfx_list_sessions" | "rustcap_list_sessions" => "rustcapx_list_sessions",
+        "cfx_analyze_run" | "rustcap_analyze_run" => "rustcapx_analyze_run",
+        "cfx_frame_samples" | "rustcap_frame_samples" => "rustcapx_frame_samples",
+        "cfx_compare_runs" | "rustcap_compare_runs" => "rustcapx_compare_runs",
+        "cfx_sensor_summary" | "rustcap_sensor_summary" => "rustcapx_sensor_summary",
+        "rustcap_stutters" => "rustcapx_stutters",
+        "rustcap_freezes" => "rustcapx_freezes",
+        "rustcap_low_fps_windows" => "rustcapx_low_fps_windows",
+        "rustcap_run_consistency" => "rustcapx_run_consistency",
+        "rustcap_regressions" => "rustcapx_regressions",
+        "rustcap_sensor_timeline" => "rustcapx_sensor_timeline",
+        "rustcap_frame_delivery" => "rustcapx_frame_delivery",
+        "rustcap_latency_coverage" => "rustcapx_latency_coverage",
+        "rustcap_diagnostics" => "rustcapx_diagnostics",
+        "rustcap_insights" => "rustcapx_insights",
         name => name,
     };
     TOOLS.iter().find(|tool| tool.name == name)

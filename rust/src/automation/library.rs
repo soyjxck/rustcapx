@@ -10,14 +10,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) const NAME: &str = "rustcap_refresh_library";
+pub(super) const NAME: &str = "rustcapx_refresh_library";
 
 pub(super) fn descriptor() -> Value {
     json!({
         "name":NAME, "title":"Discover new recordings",
         "description":"Append new CSV and JSON captures from the folder selected at startup. \
             Existing numbers stay stable. Restart the server to see edited files. \
-            Use rustcap_list_sessions to inspect results.",
+            Use rustcapx_list_sessions to inspect results.",
         "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
     })

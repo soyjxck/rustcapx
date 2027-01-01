@@ -1,24 +1,24 @@
 [package]
-name = "rustcap-host"
+name = "rustcapx-host"
 build = "../build.rs"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.89"
 publish = false
 license = "MIT"
-description = "C interface to the RustCap frame limiter and HUD texture for programs that call it"
+description = "C interface to the RustCapX frame limiter and HUD texture for programs that call it"
 
 [lib]
-name = "rustcap_host"
+name = "rustcapx_host"
 crate-type = ["cdylib"]
 
 [features]
 default = ["hud"]
 # Draws the HUD, which brings in egui with its fonts. A build without it only limits frames, but
 # exports the same functions.
-hud = ["rustcap/desktop"]
+hud = ["rustcapx/desktop"]
 
 [dependencies]
 # The feature above and not this line turns on `desktop`. Otherwise --no-default-features could not
-# turn it off, and a build of the whole workspace would never test rustcap without it.
-rustcap = { path = "..", default-features = false }
+# turn it off, and a build of the whole workspace would never test rustcapx without it.
+rustcapx = { path = "..", default-features = false }

@@ -40,7 +40,7 @@ $pinned = '0123456789ABCDEF0123456789ABCDEF01234567'
 $stranger = 'FEDCBA9876543210FEDCBA9876543210FEDCBA98'
 $codeSigning = '1.3.6.1.5.5.7.3.3'
 $counts = @{ Passed = 0; Failed = 0 }
-$scratch = Join-Path ([System.IO.Path]::GetTempPath()) "rustcap-signing-$([Guid]::NewGuid().ToString('N'))"
+$scratch = Join-Path ([System.IO.Path]::GetTempPath()) "rustcapx-signing-$([Guid]::NewGuid().ToString('N'))"
 
 # A script block sees the variables of the function that calls it before those of this script. The
 # parameters of Test-That and Assert-Throws therefore have names that no test uses.
@@ -305,7 +305,7 @@ try
     $server = 'http://timestamp.example'
     $options = [ordered]@{
         'an empty publisher' = @{ PublisherThumbprint = ''; TimestampUrl = $server }, '40 hexadecimal digits'
-        'an unusable publisher' = @{ PublisherThumbprint = 'RustCap'; TimestampUrl = $server }, '40 hexadecimal digits'
+        'an unusable publisher' = @{ PublisherThumbprint = 'RustCapX'; TimestampUrl = $server }, '40 hexadecimal digits'
         'a timestamp server without a publisher' = @{ TimestampUrl = $server; Offline = $true }, '40 hexadecimal digits'
         'a publisher without a timestamp server' = @{ PublisherThumbprint = $pinned }, 'TimestampUrl has to be'
         'an empty timestamp server' = @{ PublisherThumbprint = $pinned; TimestampUrl = '' }, 'TimestampUrl has to be'
@@ -359,23 +359,23 @@ try
     function Read-CertificateChain { param($Certificate) return New-Facts $usualChain @{} }
 
     $release = New-Folder
-    foreach ($name in 'rustcap-cli.exe', 'rustcap.exe', 'README.md') { Write-NewFile (Join-Path $release $name) $utf8.GetBytes($name) }
+    foreach ($name in 'rustcapx-cli.exe', 'rustcapx.exe', 'README.md') { Write-NewFile (Join-Path $release $name) $utf8.GetBytes($name) }
     Test-That 'every program of a folder is listed with its hash' {
-        $answers['rustcap-cli.exe'] = $answers['rustcap.exe'] = $pinned
+        $answers['rustcapx-cli.exe'] = $answers['rustcapx.exe'] = $pinned
         $records = @(Test-SignedFolder $release $pinned)
         # Where Sort-Object puts the hyphen depends on the version of PowerShell.
         $listed = ConvertTo-OrdinalOrder @($records | ForEach-Object { $_.file })
-        Assert-Equal ($listed -join ' ') 'rustcap-cli.exe rustcap.exe'
-        $record = @($records | Where-Object { $_.file -eq 'rustcap-cli.exe' })[0]
-        Assert-Equal $record.sha256 (Get-Sha256 ([System.IO.MemoryStream]::new($utf8.GetBytes('rustcap-cli.exe'))))
+        Assert-Equal ($listed -join ' ') 'rustcapx-cli.exe rustcapx.exe'
+        $record = @($records | Where-Object { $_.file -eq 'rustcapx-cli.exe' })[0]
+        Assert-Equal $record.sha256 (Get-Sha256 ([System.IO.MemoryStream]::new($utf8.GetBytes('rustcapx-cli.exe'))))
         Assert-Equal $record.publisher $pinned
     }
     Test-That 'one program of somebody else fails the folder' {
-        $answers['rustcap-cli.exe'] = $stranger
-        Assert-Throws { Test-SignedFolder $release $pinned } '^rustcap-cli\.exe is signed with the certificate'
+        $answers['rustcapx-cli.exe'] = $stranger
+        Assert-Throws { Test-SignedFolder $release $pinned } '^rustcapx-cli\.exe is signed with the certificate'
     }
     Test-That 'an unsigned library in a subfolder fails the folder' {
-        $answers['rustcap-cli.exe'] = $answers['rustcap.exe'] = $pinned
+        $answers['rustcapx-cli.exe'] = $answers['rustcapx.exe'] = $pinned
         [void][System.IO.Directory]::CreateDirectory((Join-Path $release 'sub'))
         Write-NewFile (Join-Path $release 'sub\version.dll') $utf8.GetBytes('text')
         Assert-Throws { Test-SignedFolder $release $pinned } '^sub\\version\.dll carries no usable signature'
@@ -408,7 +408,7 @@ try
     {
         param([string]$Folder, [string]$Thumbprint)
 
-        if ($fake.WrongPublisher) { throw 'rustcap.exe is signed with another certificate.' }
+        if ($fake.WrongPublisher) { throw 'rustcapx.exe is signed with another certificate.' }
         foreach ($file in @(Get-ChildItem -LiteralPath $Folder -File | Where-Object { $_.Name -ne $fake.Skips }))
         {
             $digest = Get-Sha256 ([System.IO.MemoryStream]::new([System.IO.File]::ReadAllBytes($file.FullName)))
@@ -434,7 +434,7 @@ try
         foreach ($key in $Changes.Keys) { $fake[$key] = $Changes[$key] }
         return Add-Signature $originals (New-Folder) 'signtool.exe' $pinned $server
     }
-    $originals = @{ 'rustcap.exe' = New-Program 1; 'rustcap-mcp.exe' = New-Program 2 }
+    $originals = @{ 'rustcapx.exe' = New-Program 1; 'rustcapx-mcp.exe' = New-Program 2 }
 
     Test-That 'signing returns the signed bytes and leaves the originals alone' {
         $signed = Invoke-SigningStep @{}
@@ -446,8 +446,8 @@ try
     }
     Test-That 'signtool gets the pinned certificate of the user, SHA-256 and an RFC 3161 timestamp' {
         [void](Invoke-SigningStep @{})
-        Assert-Equal $fake.Commands[0] "signtool.exe sign /fd sha256 /sha1 $pinned /s My /tr $server /td sha256 rustcap-mcp.exe rustcap.exe"
-        Assert-Equal $fake.Commands[1] "signtool.exe verify /pa /all /tw /sha1 $pinned rustcap-mcp.exe rustcap.exe"
+        Assert-Equal $fake.Commands[0] "signtool.exe sign /fd sha256 /sha1 $pinned /s My /tr $server /td sha256 rustcapx-mcp.exe rustcapx.exe"
+        Assert-Equal $fake.Commands[1] "signtool.exe verify /pa /all /tw /sha1 $pinned rustcapx-mcp.exe rustcapx.exe"
         Assert-Equal $fake.Commands.Count 2
     }
     $failures = [ordered]@{
@@ -456,7 +456,7 @@ try
         'signtool signs nothing' = @{ SignsNothing = $true }, 'did not sign'
         'signtool changes the code' = @{ ChangesCode = $true }, 'changed more'
         'the publisher is the wrong one' = @{ WrongPublisher = $true }, 'another certificate'
-        'a program was not checked' = @{ Skips = 'rustcap.exe' }, 'rustcap\.exe were not checked'
+        'a program was not checked' = @{ Skips = 'rustcapx.exe' }, 'rustcapx\.exe were not checked'
         'other bytes were checked' = @{ ChecksOtherBytes = $true }, 'were not checked'
     }
     foreach ($name in $failures.Keys)

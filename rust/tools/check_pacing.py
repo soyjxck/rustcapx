@@ -1,7 +1,7 @@
-"""Generate and verify a pair of equal-FPS captures. Uses only Python and rustcap-cli.
+"""Generate and verify a pair of equal-FPS captures. Uses only Python and rustcapx-cli.
 
-Run with --keep for a new folder under target/ that can be opened in RustCap.
-There are no clocks, delays, traces, external programs other than rustcap-cli, or device
+Run with --keep for a new folder under target/ that can be opened in RustCapX.
+There are no clocks, delays, traces, external programs other than rustcapx-cli, or device
 queries in the test. The data describes synthetic frames, never a real game.
 """
 import argparse
@@ -54,8 +54,8 @@ def verify(cli, directory):
         output = label + ".json"
         inputs.append(output)
         run("import", path.name, "-o", output)
-        run("import", output, "--archive", "-o", label + ".rustcap.json")
-        for file in [path.name, output, label + ".rustcap.json"]:
+        run("import", output, "--archive", "-o", label + ".rustcapx.json")
+        for file in [path.name, output, label + ".rustcapx.json"]:
             result, = read("analyze", file, "--pacing", "100")["runs"]
             stats, pacing = result["metrics"], result["pacing"]
             require(result["synthetic"] is True, f"Lost synthetic marker in {file}")
@@ -97,7 +97,7 @@ def verify(cli, directory):
 
     # The oracle uses exact rational nanoseconds, independent of the Rust clock.
     # No stall or catch-up occurs here. Periods should remain on the original grid.
-    cap = "limiter.rustcap.json"
+    cap = "limiter.rustcapx.json"
     trial = read("pace", "--fps", "60000/1001", "--work-ms", "5,8", "--frames", "6000",
                  "--samples", "--output", cap)
     require(trial["mode"] == "simulation", "Timer probe used in a simulation")
@@ -124,7 +124,7 @@ def verify(cli, directory):
     require(summary["policy"] == "cadence", "Default schedule changed")
     for policy, intervals in [("strict", [10, 25, 10, 10]), ("cadence", [10, 25, 5, 10]),
                               ("balanced", [10, 25, 10, 10])]:
-        saved = policy + ".rustcap.json"
+        saved = policy + ".rustcapx.json"
         late = read("pace", "--fps", "100", "--work-ms", "4,25,4,4", "--samples",
                     "--policy", policy, "--output", saved)
         require(late["summary"]["policy"] == policy, f"Wrong policy for {policy}")
@@ -165,7 +165,7 @@ def verify(cli, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, default=TARGET / "debug" /
-                        ("rustcap-cli.exe" if os.name == "nt" else "rustcap-cli"))
+                        ("rustcapx-cli.exe" if os.name == "nt" else "rustcapx-cli"))
     parser.add_argument("--keep", action="store_true", help="Keep synthetic examples under target/")
     args = parser.parse_args()
     cli = args.cli.resolve(strict=True)

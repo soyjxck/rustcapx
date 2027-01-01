@@ -25,7 +25,7 @@ CRATE = f"eframe-{VERSION}"
 NATIVE = "src/native/epi_integration.rs"
 ICON = "data/icon.png"
 ORIGINAL = b'    crate::icon_data::from_png_bytes(&include_bytes!("../../data/icon.png")[..]).unwrap()'
-REPLACEMENT = (b'    // RustCap portable build omits the fallback artwork.\n'
+REPLACEMENT = (b'    // RustCapX portable build omits the fallback artwork.\n'
                b'    egui::IconData::default()')
 
 

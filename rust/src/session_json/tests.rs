@@ -664,7 +664,7 @@ fn captures() -> [Session; 2] {
     ]
 }
 
-/// What `rustcap-cli trim --remove` leaves of a session.
+/// What `rustcapx-cli trim --remove` leaves of a session.
 fn without(session: &Session, start_s: f64, end_s: f64) -> Session {
     let (mut runs, mut original) = (Vec::new(), Vec::new());
     for (index, run) in session.runs.iter().enumerate() {

@@ -9,7 +9,7 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
-/// `RUSTCAP_HOST_MAX_HANDLES`. A program that creates handles and never destroys them gets to know
+/// `RUSTCAPX_HOST_MAX_HANDLES`. A program that creates handles and never destroys them gets to know
 /// it before the memory is full.
 pub(crate) const MAX_HANDLES: usize = 64;
 

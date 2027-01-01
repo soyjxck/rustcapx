@@ -81,7 +81,7 @@ pub(crate) fn selected_report(
 }
 
 /// The program and version in a file.
-const GENERATOR: &str = concat!("RustCap ", env!("CARGO_PKG_VERSION"));
+const GENERATOR: &str = concat!("RustCapX ", env!("CARGO_PKG_VERSION"));
 
 /// What a record can have and a summary never has.
 const LEFT_OUT: [&str; 9] = [

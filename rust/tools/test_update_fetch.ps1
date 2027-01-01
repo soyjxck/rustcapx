@@ -11,8 +11,8 @@ function New-TestReply([int]$Status, [byte[]]$Bytes = @(), [string]$Location, [i
     return $reply
 }
 
-$api = 'https://api.github.com/repos/soyjxck/rustcap/releases?per_page=30'
-$zip = 'https://github.com/soyjxck/rustcap/releases/download/v1.2.3/rustcap-1.2.3-x64-signed-preview.zip'
+$api = 'https://api.github.com/repos/soyjxck/rustcapx/releases?per_page=30'
+$zip = 'https://github.com/soyjxck/rustcapx/releases/download/v1.2.3/rustcapx-1.2.3-x64-signed-preview.zip'
 $portable = $zip.Replace('signed-', 'unsigned-')
 $sig = $portable + '.sig'
 $cdn = 'https://release-assets.githubusercontent.com/example.zip?key=example&more=1'
@@ -37,7 +37,7 @@ function Assert-Fetch([int]$Expected, [object[]]$Replies, [string]$Url = $api,
         $task.SetResult($item)
         return $task.Task
     }
-    try { $actual = Invoke-RustCapFetch $client $Directory $Url $Size }
+    try { $actual = Invoke-RustCapXFetch $client $Directory $Url $Size }
     catch {
         if ($Expected -ne 1) { throw }
         $actual = 1
@@ -47,7 +47,7 @@ function Assert-Fetch([int]$Expected, [object[]]$Replies, [string]$Url = $api,
     }
 }
 
-$handler = New-RustCapHttpHandler
+$handler = New-RustCapXHttpHandler
 try {
     if ($handler.AllowAutoRedirect -or $handler.UseCookies -or $handler.UseDefaultCredentials -or
         $handler.UseProxy -or $null -ne $handler.Credentials) { throw 'Unexpected HTTP handler defaults' }
@@ -55,6 +55,10 @@ try {
 
 [void][IO.Directory]::CreateDirectory($work)
 try {
+    # The old feed and old package names must never be accepted after a rename.
+    Assert-Fetch 1 @() ($api.Replace('/rustcapx/', '/rustcap/'))
+    Assert-Fetch 1 @() ($zip.Replace('/rustcapx/', '/rustcap/'))
+    Assert-Fetch 1 @() ($zip.Replace('/rustcapx-', '/rustcap-'))
     foreach ($bad in ($api + '&extra=1'), $zip.Replace('v1.', 'v2.'), $zip.Replace('1.2.3', '01.2.3'),
         $zip.Replace('1.2.3', '1.2.65536'), $zip.Replace('https:', 'http:'),
         $zip.Replace('signed-', 'other-'), ($zip + '?other')) {
@@ -113,10 +117,10 @@ try {
 
     $pending = [Threading.Tasks.TaskCompletionSource[int]]::new()
     $timedOut = $false
-    try { Wait-RustCapRead $pending.Task 5 }
+    try { Wait-RustCapXRead $pending.Task 5 }
     catch { $timedOut = $_.Exception.Message -eq 'Download timed out' }
     if (!$timedOut) { throw 'Unbounded read' }
-    Write-Output 'RustCap offline update download tests passed.'
+    Write-Output 'RustCapX offline update download tests passed.'
 } finally {
     [IO.File]::Delete($feedPath)
     [IO.File]::Delete($zipPath)

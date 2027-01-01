@@ -416,7 +416,7 @@ fn d3d9_times_accepted_presents_without_assuming_a_sync_interval() {
     assert_eq!(run.extras["not_visible_presents"], 1);
     assert!(!run.extras.contains_key("test_presents"));
     let capture = &session.metadata["capture"];
-    assert_eq!(capture["source"], "RustCap (D3D9 events)");
+    assert_eq!(capture["source"], "RustCapX (D3D9 events)");
     assert_eq!(capture["results"], "recorded");
     assert_eq!(capture["calls"]["frames"], 3);
     assert_eq!(capture["calls"]["no_flip_presents"], 3);
@@ -460,7 +460,7 @@ fn identical_threads_and_addresses_in_two_runtimes_stay_separate_even_in_preview
     assert!(!dxgi.extras.contains_key("still_drawing_presents"));
     assert_eq!(d3d9.extras["still_drawing_presents"], 1);
     let capture = &session.metadata["capture"];
-    assert_eq!(capture["source"], "RustCap (DXGI and D3D9 events)");
+    assert_eq!(capture["source"], "RustCapX (DXGI and D3D9 events)");
     assert_eq!(capture["return_tracking"]["DXGI"], true);
     assert_eq!(capture["return_tracking"]["D3D9"], true);
     assert_eq!(capture["swap_chains"], 2);
@@ -830,7 +830,7 @@ fn a_session_that_another_program_ends_is_still_a_recording() {
     // The counters went with the session.
     assert!(capture["events_lost"].is_null());
     assert_eq!(session.warnings.len(), 2, "{:?}", session.warnings);
-    assert!(session.warnings[0].contains("although RustCap did not stop it"));
+    assert!(session.warnings[0].contains("although RustCapX did not stop it"));
     assert!(session.warnings[1].starts_with("Windows did not say whether it lost"));
     assert_eq!(script.ended, None);
 }

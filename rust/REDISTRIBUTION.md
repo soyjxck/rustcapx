@@ -1,4 +1,4 @@
-# Reviewing a RustCap distribution
+# Reviewing a RustCapX distribution
 
 **Redistribution remains open.** Keep the review with the SHA-256 of each archive. Recheck
 the hash after rebuilding, signing or changing notices. Record which build you reviewed,
@@ -28,7 +28,7 @@ authenticates the publisher or grants permission to ship.
 | All 163 rows in [the reviewed Windows inventory](notices/windows.json), including 137 program dependencies and 26 build-only dependencies. Each name, version, role, declared license, repository and locked archive checksum must match. | The inventory covers this x64 desktop configuration. Other targets and features need their own review. Compilation alone cannot establish what the linker retained. |
 | Every one of the 440 labels must have its reviewed SHA-256 after CRLF normalization and trimming outer whitespace. Identical texts may share a block. Dropping both a TSV entry and its notice still fails. | Source ranges identify reviewed excerpts. A scan for conventional filenames cannot find every embedded work. Reinspect source and generated code on changes. |
 | Pinned upstream supplements, the [Host Grotesk notice](fonts/OFL-HostGrotesk.txt), four egui font notices, EGL and WGL headers and the eframe change notice | The Rust standard library HTML gets marker checks only. Compare it with the exact compiler used. |
-| Six expected TrueType files inside `rustcap.exe`. The two Host Grotesk instances must match this checkout. Four egui fonts must match pinned SHA-256 hashes. | This checks for the expected bytes. It cannot rule out additional fonts or artwork, or tell which assets appear on screen. |
+| Six expected TrueType files inside `rustcapx.exe`. The two Host Grotesk instances must match this checkout. Four egui fonts must match pinned SHA-256 hashes. | This checks for the expected bytes. It cannot rule out additional fonts or artwork, or tell which assets appear on screen. |
 | Recognizable text for every declared alternative and one recorded selection per required group. Unexpected terms, changed fonts and additional reported static libraries stop the check. | The checks cover the known expressions in this build. They cannot interpret arbitrary SPDX or determine compliance. |
 
 ## Recheck the source of each notice
@@ -131,7 +131,7 @@ Alongside the gl-rs Apache license, the packager includes the permission notice 
 extensions or graphics backend change.
 
 The portable packaging step omits `eframe 0.33.3`'s fallback `data/icon.png` and disables
-its fallback path. RustCap [sets its own window icon](src/desktop/startup.rs). Keep the
+its fallback path. RustCapX [sets its own window icon](src/desktop/startup.rs). Keep the
 eframe workspace licenses and the change notice in both `THIRD-PARTY-LICENSES.txt`
 and `BUILD-INFO.txt`. The executable verifier checks for the original fallback PNG.
 
@@ -173,8 +173,8 @@ and [Microsoft CRT documentation](https://learn.microsoft.com/en-us/cpp/c-runtim
   Record the publisher's eligibility, applicable downstream terms and distribution decision for
   the linked MSVC startup and runtime objects (`libcmt`, `libvcruntime`) and the SDK's `libucrt`.
   Resolve any uncertainty with the licensor or counsel before distributing binaries. Static
-  runtime updates require rebuilding. Each program carries a RustCap copyright field.
-- Review RustCap naming, the application icon and third-party marks independently. See the
+  runtime updates require rebuilding. Each program carries a RustCapX copyright field.
+- Review RustCapX naming, the application icon and third-party marks independently. See the
   [Rust Foundation trademark policy](https://rustfoundation.org/policy/rust-trademark-policy/).
   Keep the owner and Windows purpose visible to distinguish unrelated projects. The Windows
   signature check verifies publisher identity and file integrity.

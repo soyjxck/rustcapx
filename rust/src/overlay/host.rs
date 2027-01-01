@@ -68,7 +68,7 @@ const MAX_PIXELS: u32 = 3840 * 2160;
 /// Paints the HUD into memory, one picture after the other.
 ///
 /// ```
-/// use rustcap::overlay::{Layout, Readout, host::HostHud};
+/// use rustcapx::overlay::{Layout, Readout, host::HostHud};
 ///
 /// let mut hud = HostHud::default();
 /// let readout = Readout {

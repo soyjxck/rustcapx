@@ -98,7 +98,7 @@ impl Output {
             Self::Json => "Run summary JSON",
             Self::Frames => "Raw frames CSV",
             Self::Sensors => "Sensor data CSV",
-            Self::Archive => "RustCap archive",
+            Self::Archive => "RustCapX archive",
         }
     }
     fn suffix(self) -> &'static str {
@@ -108,7 +108,7 @@ impl Output {
             Self::Json => "summary.json",
             Self::Frames => "frames.csv",
             Self::Sensors => "sensors.csv",
-            Self::Archive => "archive.rustcap.json",
+            Self::Archive => "archive.rustcapx.json",
         }
     }
 }
@@ -201,7 +201,7 @@ impl Job {
                     path.extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
                         && path.is_file(),
-                    "Choose a RustCap or CapFrameX overlay design JSON file"
+                    "Choose a RustCapX or CapFrameX overlay design JSON file"
                 );
                 let reader = std::io::BufReader::new(std::fs::File::open(&path)?);
                 Completed::Template(
@@ -212,7 +212,7 @@ impl Job {
             Self::Layout(folder, layout) => {
                 std::fs::create_dir_all(&folder)?;
                 let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
-                let path = folder.join(format!("RustCap-{stamp}-layout.json"));
+                let path = folder.join(format!("RustCapX-{stamp}-layout.json"));
                 storage::write_new(&path, &crate::overlay::profile::encode(&layout)?)?;
                 Completed::Exported(path)
             }
@@ -295,7 +295,7 @@ impl Job {
             Self::Export(kind, folder, session, index, timing, include_labels) => {
                 std::fs::create_dir_all(&folder)?;
                 let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
-                let path = folder.join(format!("RustCap-{stamp}-{}", kind.suffix()));
+                let path = folder.join(format!("RustCapX-{stamp}-{}", kind.suffix()));
                 let bytes = match kind {
                     Output::Html => export::report(
                         &session,

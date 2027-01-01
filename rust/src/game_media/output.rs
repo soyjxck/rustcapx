@@ -20,7 +20,7 @@ impl Output {
             "Choose an existing destination folder."
         );
         let part = Builder::new()
-            .prefix("RustCap-")
+            .prefix("RustCapX-")
             .rand_bytes(12)
             .suffix(".part")
             .tempfile_in(folder)

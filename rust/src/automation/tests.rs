@@ -8,11 +8,11 @@ use std::io::BufReader;
 
 /// The names of the tools in version 0.1, which its clients still send, and those they have now.
 const FORMER_NAMES: [(&str, &str); 5] = [
-    ("cfx_list_sessions", "rustcap_list_sessions"),
-    ("cfx_analyze_run", "rustcap_analyze_run"),
-    ("cfx_frame_samples", "rustcap_frame_samples"),
-    ("cfx_compare_runs", "rustcap_compare_runs"),
-    ("cfx_sensor_summary", "rustcap_sensor_summary"),
+    ("cfx_list_sessions", "rustcapx_list_sessions"),
+    ("cfx_analyze_run", "rustcapx_analyze_run"),
+    ("cfx_frame_samples", "rustcapx_frame_samples"),
+    ("cfx_compare_runs", "rustcapx_compare_runs"),
+    ("cfx_sensor_summary", "rustcapx_sensor_summary"),
 ];
 
 /// A run of 1000 equal frames, and three sensors read once per second for ten seconds.
@@ -119,14 +119,14 @@ fn compare(sessions: &[Session], numbers: &[usize], timing: &str) -> Result<Valu
         .map(|number| json!({ "session": number }))
         .collect();
     let arguments = json!({ "runs": runs, "timing": timing });
-    call(sessions, "rustcap_compare_runs", arguments)
+    call(sessions, "rustcapx_compare_runs", arguments)
 }
 
 #[test]
 fn without_a_capture_there_is_only_the_usage() {
     let error = run(&[]).unwrap_err().to_string();
     assert!(
-        error.contains("Usage: rustcap-mcp <capture file>"),
+        error.contains("Usage: rustcapx-mcp <capture file>"),
         "{error}"
     );
 }
@@ -162,7 +162,7 @@ fn a_current_client_needs_no_handshake() {
             stateless(
                 3,
                 "tools/call",
-                json!({ "name": "rustcap_list_sessions", "arguments": null }),
+                json!({ "name": "rustcapx_list_sessions", "arguments": null }),
             ),
             stateless(4, "ping", json!({})),
             stateless(5, "tools/list", json!({ "cursor": "2" })),
@@ -187,7 +187,7 @@ fn a_current_client_needs_no_handshake() {
         let result = &reply["result"];
         assert_eq!(result["resultType"], "complete");
         let server = &result["_meta"]["io.modelcontextprotocol/serverInfo"];
-        assert_eq!(server["name"], "rustcap-mcp");
+        assert_eq!(server["name"], "rustcapx-mcp");
     }
     for reply in &replies[..2] {
         assert_eq!(reply["result"]["cacheScope"], "public");
@@ -230,7 +230,7 @@ fn an_older_client_begins_with_a_handshake() {
         "capabilities": {},
         "clientInfo": { "name": "test", "version": "1" },
     });
-    let analyze = json!({ "name": "rustcap_analyze_run", "arguments": { "session": 1 } });
+    let analyze = json!({ "name": "rustcapx_analyze_run", "arguments": { "session": 1 } });
     let replies = converse(
         &[steady(10.0)],
         &[
@@ -249,7 +249,7 @@ fn an_older_client_begins_with_a_handshake() {
     let welcome = &replies[1]["result"];
     assert_eq!(welcome["protocolVersion"], "2025-06-18");
     assert_eq!(welcome["capabilities"], json!({ "tools": {} }));
-    assert_eq!(welcome["serverInfo"]["name"], "rustcap-mcp");
+    assert_eq!(welcome["serverInfo"]["name"], "rustcapx-mcp");
     assert_eq!(replies[2]["result"], json!({}));
     assert!(replies[3]["result"]["tools"].is_array());
     let answer = &replies[4]["result"]["structuredContent"];
@@ -402,7 +402,7 @@ fn a_client_that_stops_reading_ends_the_server() {
 fn sessions_are_listed_in_their_order() {
     let mut sessions = [steady(10.0), steady(5.0)];
     sessions[1].warnings.push("A row was skipped".into());
-    let list = |arguments: Value| call(&sessions, "rustcap_list_sessions", arguments).unwrap();
+    let list = |arguments: Value| call(&sessions, "rustcapx_list_sessions", arguments).unwrap();
     let all = list(json!({}));
     let columns = json!([
         "session",
@@ -434,7 +434,7 @@ fn sessions_are_listed_in_their_order() {
 #[test]
 fn a_run_is_analyzed_as_a_whole_or_in_part() {
     let sessions = [steady(5.0), steady(10.0)];
-    let analyze = |arguments: Value| call(&sessions, "rustcap_analyze_run", arguments).unwrap();
+    let analyze = |arguments: Value| call(&sessions, "rustcapx_analyze_run", arguments).unwrap();
     let whole = analyze(json!({ "session": 2 }));
     assert_eq!(whole["session"], 2);
     assert_eq!(whole["run"], 1);
@@ -469,7 +469,7 @@ fn an_answer_names_the_timing_that_was_measured() {
         let arguments = json!({ "session": 1, "timing": timing });
         call(
             std::slice::from_ref(session),
-            "rustcap_analyze_run",
+            "rustcapx_analyze_run",
             arguments,
         )
     };
@@ -489,7 +489,7 @@ fn frame_times_are_summed_up_until_they_fit() {
     let mut session = steady(10.0);
     session.runs[0].frames[502].present_ms = Some(100.0);
     let sessions = [session];
-    let samples = |arguments: Value| call(&sessions, "rustcap_frame_samples", arguments);
+    let samples = |arguments: Value| call(&sessions, "rustcapx_frame_samples", arguments);
 
     let whole = samples(json!({ "session": 1 })).unwrap();
     assert_eq!(whole["frames"], 1000);
@@ -520,10 +520,10 @@ fn the_longest_tables_fit_into_a_reply() {
     run.sensors = vec![run.sensors[0].clone(); 501];
     let sessions = [session];
     let frames = json!({ "session": 1, "max_rows": 2000 });
-    let frames = call(&sessions, "rustcap_frame_samples", frames).unwrap();
+    let frames = call(&sessions, "rustcapx_frame_samples", frames).unwrap();
     assert_eq!(frames["rows"].as_array().unwrap().len(), 2000);
     let sensors = json!({ "session": 1, "max_rows": 500 });
-    let sensors = call(&sessions, "rustcap_sensor_summary", sensors).unwrap();
+    let sensors = call(&sessions, "rustcapx_sensor_summary", sensors).unwrap();
     assert_eq!(sensors["next_offset"], 500);
     let compared = compare(&sessions, &[1; 16], "present").unwrap();
     assert_eq!(compared["runs"].as_array().unwrap().len(), 16);
@@ -531,7 +531,7 @@ fn the_longest_tables_fit_into_a_reply() {
         runs: vec![Run::default(); 501],
         ..Session::default()
     }];
-    let listed = call(&many, "rustcap_list_sessions", json!({ "max_rows": 500 })).unwrap();
+    let listed = call(&many, "rustcapx_list_sessions", json!({ "max_rows": 500 })).unwrap();
     assert_eq!(listed["next_offset"], 500);
 }
 
@@ -543,27 +543,27 @@ fn event_pages_keep_whole_selection_totals_and_show_the_limit() {
     frames[500].present_ms = Some(120.);
     frames[600].present_ms = Some(50.);
     let args = json!({"session": 1, "max_rows": 1});
-    let spikes = call(&sessions, "rustcap_stutters", args.clone()).unwrap();
-    let metrics = call(&sessions, "rustcap_analyze_run", json!({"session": 1})).unwrap();
+    let spikes = call(&sessions, "rustcapx_stutters", args.clone()).unwrap();
+    let metrics = call(&sessions, "rustcapx_analyze_run", json!({"session": 1})).unwrap();
     assert_eq!(spikes["matches"], metrics["statistics"]["stutter_count"]);
     assert_eq!(spikes["time_pct"], metrics["statistics"]["stutter_pct"]);
     assert_eq!(spikes["duration_ms"], 270.);
     assert_eq!(spikes["rows"], json!([[1., 100., 25.]]));
     assert_eq!(spikes["next_offset"], 1);
-    let freezes = call(&sessions, "rustcap_freezes", args).unwrap();
+    let freezes = call(&sessions, "rustcapx_freezes", args).unwrap();
     assert_eq!(freezes["matches"], 2);
     assert_eq!(freezes["duration_ms"], 220.);
     assert_eq!(freezes["longest_ms"], 120.);
     assert_eq!(freezes["rows"], json!([[1., 100.]]));
     let next = json!({"session": 1, "offset": freezes["next_offset"]});
-    let page = call(&sessions, "rustcap_freezes", next).unwrap();
+    let page = call(&sessions, "rustcapx_freezes", next).unwrap();
     assert_eq!(page["rows"], json!([[5., 120.]]));
     assert_eq!(page["next_offset"], Value::Null);
     let part = json!({"session": 1, "threshold_ms": 50., "start_s": 6.});
-    let page = call(&sessions, "rustcap_freezes", part).unwrap();
+    let page = call(&sessions, "rustcapx_freezes", part).unwrap();
     assert_eq!(page["rows"], json!([[6., 50.]]));
     let large = json!({"session": 1, "threshold_ms": 1., "max_rows": 500});
-    let page = call(&sessions, "rustcap_freezes", large).unwrap();
+    let page = call(&sessions, "rustcapx_freezes", large).unwrap();
     assert_eq!(page["rows"].as_array().unwrap().len(), 500);
     assert_eq!(page["next_offset"], 500);
 }
@@ -572,9 +572,9 @@ fn event_pages_keep_whole_selection_totals_and_show_the_limit() {
 fn event_tools_distinguish_an_empty_page_from_an_unmeasured_channel() {
     let sessions = [steady(10.)];
     for tool in [
-        "rustcap_stutters",
-        "rustcap_freezes",
-        "rustcap_low_fps_windows",
+        "rustcapx_stutters",
+        "rustcapx_freezes",
+        "rustcapx_low_fps_windows",
     ] {
         let args = json!({"session": 1, "offset": usize::MAX});
         let answer = call(&sessions, tool, args).unwrap();
@@ -602,19 +602,19 @@ fn slow_windows_respect_gaps_and_the_same_tolerance_as_consistency() {
         frame.display_ms = Some(ms);
     }
     let args = json!({"session": 1, "timing": "application"});
-    let windows = call(&sessions, "rustcap_low_fps_windows", args.clone()).unwrap();
+    let windows = call(&sessions, "rustcapx_low_fps_windows", args.clone()).unwrap();
     assert_eq!(windows["timing"], "present");
     assert_eq!(windows["matches"], 3);
     assert_eq!(windows["duration_ms"], 110.);
     assert_eq!(windows["rows"][0], json!([0.01, 0.02, 2, 50., 40., 30.]));
     assert_eq!(windows["rows"][2], json!([0.06, 0.06, 1, 40., 25., 40.]));
-    let consistency = call(&sessions, "rustcap_run_consistency", args).unwrap();
+    let consistency = call(&sessions, "rustcapx_run_consistency", args).unwrap();
     let report = &consistency["consistency"];
     assert_eq!(report["over"]["ms"], windows["duration_ms"]);
     assert_eq!(report["longest_over_ms"], windows["longest_ms"]);
     assert_eq!(report["longest_over_frames"], 2);
     let display = json!({"session": 1, "timing": "display", "min_duration_ms": 70.});
-    let visible = call(&sessions, "rustcap_low_fps_windows", display).unwrap();
+    let visible = call(&sessions, "rustcapx_low_fps_windows", display).unwrap();
     assert_eq!(visible["matches"], 1);
     assert_eq!(visible["rows"][0], json!([0.01, 0.04, 3, 70., 42.857, 30.]));
 }
@@ -637,7 +637,7 @@ fn regression_checks_use_the_direction_of_each_metric_and_comparable_runs() {
         .map(|session| json!({"session": session}))
         .collect();
     let args = json!({"runs": runs, "threshold_pct": 50.});
-    let answer = call(&sessions, "rustcap_regressions", args).unwrap();
+    let answer = call(&sessions, "rustcapx_regressions", args).unwrap();
     let compared = &answer["runs"];
     assert_eq!(
         compared[1]["regressions"],
@@ -651,7 +651,7 @@ fn regression_checks_use_the_direction_of_each_metric_and_comparable_runs() {
     }
     label_generated(&mut sessions[1]);
     let mixed = json!({"runs": runs, "timing": "application", "end_s": 1.});
-    let mixed = call(&sessions, "rustcap_regressions", mixed).unwrap();
+    let mixed = call(&sessions, "rustcapx_regressions", mixed).unwrap();
     assert_eq!(mixed["same_timing"], false);
     assert_eq!(mixed["runs"][1]["regressions"], Value::Null);
     assert!(mixed["runs"][1]["sample_warning"].is_string());
@@ -661,7 +661,7 @@ fn regression_checks_use_the_direction_of_each_metric_and_comparable_runs() {
 fn sensor_pages_are_time_ordered_and_keep_missing_samples() {
     let mut sessions = [steady(10.)];
     sessions[0].runs[0].sensors[0].samples.reverse();
-    let timeline = |args| call(&sessions, "rustcap_sensor_timeline", args).unwrap();
+    let timeline = |args| call(&sessions, "rustcapx_sensor_timeline", args).unwrap();
     let page = timeline(json!({"session": 1, "sensor": 1, "offset": 3, "max_rows": 2}));
     assert_eq!(page["name"], "GPU Power");
     assert_eq!(page["samples"], 10);
@@ -690,7 +690,7 @@ fn delivery_and_pc_latency_keep_unknowns_and_independent_channels() {
     frames[2].until_displayed_ms = Some(12.);
     frames[3].render_complete_ms = Some(5.);
     let args = json!({"session": 1});
-    let report = call(&sessions, "rustcap_frame_delivery", args.clone()).unwrap();
+    let report = call(&sessions, "rustcapx_frame_delivery", args.clone()).unwrap();
     assert_eq!(report["origins"]["generated"], 3);
     assert_eq!(
         report["drops"],
@@ -699,7 +699,7 @@ fn delivery_and_pc_latency_keep_unknowns_and_independent_channels() {
     assert_eq!(report["present"]["avg_fps"], 100.);
     assert_eq!(report["display"]["avg_fps"], 50.);
     assert_eq!(report["coverage"]["display"], 1);
-    let all = call(&sessions, "rustcap_latency_coverage", args).unwrap();
+    let all = call(&sessions, "rustcapx_latency_coverage", args).unwrap();
     assert_eq!(all["valid"], 2);
     assert_eq!(all["valid"], report["coverage"]["latency"]);
     assert_eq!(all["until_displayed_samples"], 1);
@@ -707,11 +707,11 @@ fn delivery_and_pc_latency_keep_unknowns_and_independent_channels() {
     assert_eq!(all["sufficient"], false);
     assert_eq!(all["mean_ms"], Value::Null);
     let part = json!({"session": 1, "end_s": 0.04});
-    let part = call(&sessions, "rustcap_latency_coverage", part).unwrap();
+    let part = call(&sessions, "rustcapx_latency_coverage", part).unwrap();
     assert_eq!(part["coverage_pct"], 40.);
     assert_eq!(part["mean_ms"], 25.);
     let empty = json!({"session": 1, "start_s": 1., "end_s": 2.});
-    let empty = call(&sessions, "rustcap_latency_coverage", empty).unwrap();
+    let empty = call(&sessions, "rustcapx_latency_coverage", empty).unwrap();
     assert_eq!(empty["rows"], 0);
     assert_eq!(empty["coverage_pct"], Value::Null);
     assert_eq!(empty["sufficient"], false);
@@ -726,7 +726,7 @@ fn diagnostics_bound_the_slowest_rows_and_insights_follow_the_shared_report() {
     run.frames[57].present_ms = Some(85.);
     run.frames[58].time_s = 0.;
     let args = json!({"session": 1});
-    let result = call(&sessions, "rustcap_diagnostics", args.clone()).unwrap();
+    let result = call(&sessions, "rustcapx_diagnostics", args.clone()).unwrap();
     assert_eq!(result["import_warnings"], 1);
     assert_eq!(result["diagnostics"]["reversed_timestamps"], 1);
     assert_eq!(result["diagnostics"]["over_budget"], 1);
@@ -734,7 +734,7 @@ fn diagnostics_bound_the_slowest_rows_and_insights_follow_the_shared_report() {
     assert_eq!(slowest.len(), 10);
     assert_eq!(slowest[0]["index"], 57);
     assert!(!result.to_string().contains("untrusted"));
-    let answer = call(&sessions, "rustcap_insights", args).unwrap();
+    let answer = call(&sessions, "rustcapx_insights", args).unwrap();
     assert_eq!(answer["synthetic"], true);
     assert_eq!(
         answer["insights"],
@@ -747,48 +747,48 @@ fn recorded_analyses_reject_unknown_inputs_and_out_of_bounds_parameters() {
     let sessions = [steady(10.)];
     for (tool, args, expected) in [
         (
-            "rustcap_insights",
+            "rustcapx_insights",
             json!({"session": 1, "path": "file"}),
             "path",
         ),
         (
-            "rustcap_sensor_timeline",
+            "rustcapx_sensor_timeline",
             json!({"session": 1, "sensor": 0}),
             "sensor",
         ),
-        ("rustcap_sensor_timeline", json!({"session": 1}), "sensor"),
+        ("rustcapx_sensor_timeline", json!({"session": 1}), "sensor"),
         (
-            "rustcap_stutters",
+            "rustcapx_stutters",
             json!({"session": 1, "factor": 0.}),
             "factor",
         ),
         (
-            "rustcap_freezes",
+            "rustcapx_freezes",
             json!({"session": 1, "threshold_ms": -1.}),
             "threshold_ms",
         ),
         (
-            "rustcap_freezes",
+            "rustcapx_freezes",
             json!({"session": 1, "max_rows": 501}),
             "max_rows",
         ),
         (
-            "rustcap_low_fps_windows",
+            "rustcapx_low_fps_windows",
             json!({"session": 1, "target_fps": 0.}),
             "target_fps",
         ),
         (
-            "rustcap_run_consistency",
+            "rustcapx_run_consistency",
             json!({"session": 1, "timing": "display"}),
             "display",
         ),
         (
-            "rustcap_diagnostics",
+            "rustcapx_diagnostics",
             json!({"session": 1, "target_fps": 1001.}),
             "target_fps",
         ),
         (
-            "rustcap_regressions",
+            "rustcapx_regressions",
             json!({"runs": [], "threshold_pct": -5.}),
             "threshold_pct",
         ),
@@ -807,7 +807,7 @@ fn runs_are_compared_with_the_first() {
         session.gpu = gpu.into();
         session.runs[0].id.application = application.into();
     }
-    let compare = |runs: Value| call(&sessions, "rustcap_compare_runs", json!({ "runs": runs }));
+    let compare = |runs: Value| call(&sessions, "rustcapx_compare_runs", json!({ "runs": runs }));
     let answer = compare(json!([{ "session": 1 }, { "session": 2, "run": 1 }])).unwrap();
     assert_eq!(answer["same_application"], true);
     assert_eq!(answer["same_gpu"], false);
@@ -930,7 +930,7 @@ fn a_percentage_never_spans_two_timings() {
     // Only the percentages are withheld: the run keeps the numbers it has on its own.
     let mixed = compare(&sessions, &[1, 2], "application").unwrap();
     let alone = json!({ "session": 2, "timing": "application" });
-    let alone = call(&sessions, "rustcap_analyze_run", alone).unwrap();
+    let alone = call(&sessions, "rustcapx_analyze_run", alone).unwrap();
     assert_eq!(mixed["runs"][1]["statistics"], alone["statistics"]);
     assert_eq!(mixed["runs"][1].get("change_pct"), Some(&Value::Null));
     assert_eq!(mixed["runs"][0].get("change_pct"), None);
@@ -963,10 +963,10 @@ fn every_compared_run_needs_frame_times() {
     }
     // The frames of session 2 end after 5 s.
     let late = json!({ "runs": [{ "session": 1 }, { "session": 2 }], "start_s": 6, "end_s": 8 });
-    let error = call(&sessions, "rustcap_compare_runs", late).unwrap_err();
+    let error = call(&sessions, "rustcapx_compare_runs", late).unwrap_err();
     assert!(error.contains("Session 2 run 1 has no"), "{error}");
 
-    let list = call(&sessions, "rustcap_list_sessions", json!({})).unwrap();
+    let list = call(&sessions, "rustcapx_list_sessions", json!({})).unwrap();
     assert_eq!(list["rows"][2], json!([3, 1, 0, null, null, 0, 0, false]));
 }
 
@@ -1033,7 +1033,7 @@ fn runs_of_a_combined_capture_keep_their_own_hardware() {
     let agree = |session: &Session, run: usize| {
         let runs = json!([{ "session": 1 }, { "session": 1, "run": run }]);
         let sessions = std::slice::from_ref(session);
-        let answer = call(sessions, "rustcap_compare_runs", json!({ "runs": runs })).unwrap();
+        let answer = call(sessions, "rustcapx_compare_runs", json!({ "runs": runs })).unwrap();
         (answer["same_cpu"].as_bool(), answer["same_gpu"].as_bool())
     };
 
@@ -1082,7 +1082,7 @@ fn a_synthetic_run_says_so_in_every_answer() {
         session.runs[0].runtime = runtime.into();
         session
     });
-    let list = call(&sessions, "rustcap_list_sessions", json!({})).unwrap();
+    let list = call(&sessions, "rustcapx_list_sessions", json!({})).unwrap();
     let compared = compare(&sessions, &[1, 2, 3, 4, 5], "present").unwrap();
     for (index, (runtime, synthetic)) in runtimes.into_iter().enumerate() {
         assert_eq!(list["rows"][index][7], synthetic, "{runtime}");
@@ -1090,16 +1090,16 @@ fn a_synthetic_run_says_so_in_every_answer() {
     }
     // Nothing else depends on it.
     for tool in [
-        "rustcap_analyze_run",
-        "rustcap_frame_samples",
-        "rustcap_sensor_summary",
-        "rustcap_stutters",
-        "rustcap_freezes",
-        "rustcap_low_fps_windows",
-        "rustcap_run_consistency",
-        "rustcap_frame_delivery",
-        "rustcap_latency_coverage",
-        "rustcap_diagnostics",
+        "rustcapx_analyze_run",
+        "rustcapx_frame_samples",
+        "rustcapx_sensor_summary",
+        "rustcapx_stutters",
+        "rustcapx_freezes",
+        "rustcapx_low_fps_windows",
+        "rustcapx_run_consistency",
+        "rustcapx_frame_delivery",
+        "rustcapx_latency_coverage",
+        "rustcapx_diagnostics",
     ] {
         let mut answers = Vec::new();
         for (index, (runtime, synthetic)) in runtimes.into_iter().enumerate() {
@@ -1118,18 +1118,18 @@ fn a_saved_simulation_is_marked_and_keeps_its_names_to_itself() {
     let folder = tempfile::tempdir().unwrap();
     let trial = crate::pace_lab::Trial::new(100.0, &[2.0, 8.0, 3.0, 7.0]).unwrap();
     let simulation = trial.comparison();
-    let paths = ["Hildegard.rustcap.json", "Hildegard.json"].map(|name| folder.path().join(name));
+    let paths = ["Hildegard.rustcapx.json", "Hildegard.json"].map(|name| folder.path().join(name));
     crate::storage::save_archive(&paths[0], &simulation).unwrap();
     crate::storage::save_new(&paths[1], &simulation).unwrap();
     let sessions = load(&paths).unwrap();
 
-    let list = call(&sessions, "rustcap_list_sessions", json!({})).unwrap();
+    let list = call(&sessions, "rustcapx_list_sessions", json!({})).unwrap();
     let rows = list["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 4);
     assert!(rows.iter().all(|row| row[7] == true), "{list}");
     // The work takes 5 ms on average, and the limit of 100 FPS makes 10 ms of that.
     let runs = json!([{ "session": 1 }, { "session": 2, "run": 2 }]);
-    let compared = call(&sessions, "rustcap_compare_runs", json!({ "runs": runs })).unwrap();
+    let compared = call(&sessions, "rustcapx_compare_runs", json!({ "runs": runs })).unwrap();
     assert_eq!(compared["runs"][0]["synthetic"], true);
     assert_eq!(compared["runs"][1]["synthetic"], true);
     assert_eq!(compared["runs"][1]["change_pct"]["avg_fps"], -50.0);
@@ -1152,31 +1152,31 @@ fn known_arguments_and_fields_stay() {
     let two = json!({ "runs": [{ "session": 1 }, { "session": 2 }], "timing": "application" });
     let expected = [
         (
-            "rustcap_list_sessions",
+            "rustcapx_list_sessions",
             json!({}),
             "max_rows offset",
             "columns next_offset rows runs sessions",
         ),
         (
-            "rustcap_analyze_run",
+            "rustcapx_analyze_run",
             one.clone(),
             "end_s run session start_s timing",
             "range run session statistics timing",
         ),
         (
-            "rustcap_frame_samples",
+            "rustcapx_frame_samples",
             one.clone(),
             "end_s max_rows run session start_s timing",
             "columns frames frames_per_row range rows run session timing",
         ),
         (
-            "rustcap_compare_runs",
+            "rustcapx_compare_runs",
             two,
             "end_s runs start_s timing",
             "runs same_application same_cpu same_gpu",
         ),
         (
-            "rustcap_sensor_summary",
+            "rustcapx_sensor_summary",
             one,
             "end_s kind max_rows offset run session start_s",
             "columns next_offset range rows run sensors session",
@@ -1215,7 +1215,7 @@ fn known_arguments_and_fields_stay() {
 #[test]
 fn sensors_are_summarized_under_known_names() {
     let sessions = [steady(10.0)];
-    let summarize = |arguments: Value| call(&sessions, "rustcap_sensor_summary", arguments);
+    let summarize = |arguments: Value| call(&sessions, "rustcapx_sensor_summary", arguments);
     // The last of the eleven samples comes after the last frame.
     let power = json!([1, "GPU Power", "power", "W", 9, 1, 95.0, 95.0, 95.0, 95.0]);
     // The serial number of the drive is withheld, its temperature is not.
@@ -1249,7 +1249,7 @@ fn every_reading_of_a_mangohud_log_has_its_name_and_unit() {
     let session = crate::csv_import::read(log.as_bytes()).unwrap();
     let summary = call(
         &[session],
-        "rustcap_sensor_summary",
+        "rustcapx_sensor_summary",
         json!({ "session": 1 }),
     )
     .unwrap();
@@ -1276,7 +1276,7 @@ fn readings_around_the_frames_only_count_if_asked_for() {
     session.runs[0].sensors[0].samples = samples.collect();
     let power = |session: &Session, arguments: Value| {
         let sessions = std::slice::from_ref(session);
-        let answer = call(sessions, "rustcap_sensor_summary", arguments).unwrap();
+        let answer = call(sessions, "rustcapx_sensor_summary", arguments).unwrap();
         answer["rows"][0].clone()
     };
     let during = json!([1, "GPU Power", "power", "W", 10, 0, 95.0, 95.0, 95.0, 95.0]);
@@ -1297,64 +1297,64 @@ fn readings_around_the_frames_only_count_if_asked_for() {
 fn a_wrong_argument_is_explained() {
     let sessions = [steady(10.0), steady(5.0)];
     for (tool, arguments, reason) in [
-        ("rustcap_analyze_run", json!({}), "session is missing"),
+        ("rustcapx_analyze_run", json!({}), "session is missing"),
         (
-            "rustcap_analyze_run",
+            "rustcapx_analyze_run",
             json!({ "session": 0 }),
             "no session 0",
         ),
         (
-            "rustcap_analyze_run",
+            "rustcapx_analyze_run",
             json!({ "session": 3 }),
             "from 1 to 2",
         ),
         (
-            "rustcap_analyze_run",
+            "rustcapx_analyze_run",
             json!({ "session": 1, "run": 2 }),
             "no run 2",
         ),
         (
-            "rustcap_analyze_run",
+            "rustcapx_analyze_run",
             json!({ "session": "1" }),
             "argument session",
         ),
         (
-            "rustcap_analyze_run",
+            "rustcapx_analyze_run",
             json!({ "session": -1 }),
             "argument session",
         ),
         (
-            "rustcap_analyze_run",
+            "rustcapx_analyze_run",
             json!({ "session": 1, "path": "C:\\Windows\\win.ini" }),
             "but not path",
         ),
         (
-            "rustcap_analyze_run",
+            "rustcapx_analyze_run",
             json!({ "session": 1, "timing": "cpu" }),
             "argument timing",
         ),
         (
-            "rustcap_analyze_run",
+            "rustcapx_analyze_run",
             json!({ "session": 1, "start_s": 5, "end_s": 2 }),
             "from 5 to 2 s is empty",
         ),
         (
-            "rustcap_analyze_run",
+            "rustcapx_analyze_run",
             json!({ "session": 1, "start_s": 500, "end_s": 600 }),
             "in this range",
         ),
         (
-            "rustcap_frame_samples",
+            "rustcapx_frame_samples",
             json!({ "session": 1, "max_rows": 2001 }),
             "from 1 to 2000",
         ),
         (
-            "rustcap_sensor_summary",
+            "rustcapx_sensor_summary",
             json!({ "session": 1, "max_rows": 0 }),
             "from 1 to 500",
         ),
         (
-            "rustcap_compare_runs",
+            "rustcapx_compare_runs",
             json!({ "runs": [{ "session": 1 }, { "path": "other.json" }] }),
             "unknown field `path`",
         ),
@@ -1376,7 +1376,7 @@ fn only_a_known_tool_is_called() {
         &[
             tool("cfx_get_record", json!({ "id": "D:\\Captures\\run.json" })),
             tool(&long_name, json!({})),
-            tool("rustcap_list_sessions", json!(["D:\\Captures"])),
+            tool("rustcapx_list_sessions", json!(["D:\\Captures"])),
             stateless(1, "tools/call", json!({})),
         ],
     );
@@ -1427,6 +1427,20 @@ fn a_client_of_version_0_1_keeps_its_tool_names() {
     }
 }
 
+#[test]
+fn previous_analysis_names_resolve_to_the_same_tools() {
+    for tool in tools::TOOLS {
+        let old = tool.name.replacen("rustcapx_", "rustcap_", 1);
+        assert_eq!(tools::named(&old).unwrap().name, tool.name);
+    }
+    let sessions = [steady(10.0)];
+    let list = |name| call(&sessions, name, json!({})).unwrap();
+    assert_eq!(
+        list("rustcap_list_sessions"),
+        list("rustcapx_list_sessions")
+    );
+}
+
 /// All that a client can show its model before the first call is in these replies.
 #[test]
 fn the_former_names_are_not_offered() {
@@ -1444,7 +1458,7 @@ fn the_former_names_are_not_offered() {
     for reply in &replies {
         assert!(reply["result"].is_object(), "{reply}");
         let text = reply.to_string().to_lowercase();
-        for name in ["cfx", "capframex"] {
+        for name in ["cfx", "capframex", "rustcap_", "rustcap-mcp"] {
             assert!(!text.contains(name), "{name}: {reply}");
         }
     }
@@ -1453,7 +1467,7 @@ fn the_former_names_are_not_offered() {
     assert_eq!(list(1).len(), tools::TOOLS.len());
     for tool in list(1) {
         let name = tool["name"].as_str().unwrap();
-        assert!(name.starts_with("rustcap_"), "{name}");
+        assert!(name.starts_with("rustcapx_"), "{name}");
         assert_eq!(tools::named(name).unwrap().name, name);
     }
 }
@@ -1468,21 +1482,26 @@ fn no_other_name_leads_to_a_tool() {
         "cfx_set_config",
         "cfx_start_capture",
         // The present prefix does not lead to them either.
-        "rustcap_get_record",
         "rustcap_start_capture",
+        "rustcap_edit_overlay",
+        "rustcap_get_live_sensor_snapshot",
+        "rustcap_refresh_library",
+        "rustcap_rustcapx_list_sessions",
+        "rustcapx_get_record",
+        "rustcapx_start_capture",
         // Almost a name.
         "",
         "cfx_",
-        "rustcap_",
+        "rustcapx_",
         "list_sessions",
         "cfx-list-sessions",
         "cfx_list_session",
         "cfx_list_sessions ",
         "cfx_list_sessions\0",
         "CFX_LIST_SESSIONS",
-        "Rustcap_list_sessions",
-        "cfx_rustcap_list_sessions",
-        "rustcap_cfx_list_sessions",
+        "Rustcapx_list_sessions",
+        "cfx_rustcapx_list_sessions",
+        "rustcapx_cfx_list_sessions",
         "mcp__capframex__cfx_list_sessions",
     ];
     let calls = names.map(|name| {
@@ -1511,7 +1530,7 @@ fn tools_take_no_free_text_and_change_nothing() {
     let mut names = std::collections::BTreeSet::new();
     for tool in tools::TOOLS {
         assert!(names.insert(tool.name), "duplicate tool {}", tool.name);
-        let legacy = tool.name.replacen("rustcap_", "cfx_", 1);
+        let legacy = tool.name.replacen("rustcapx_", "cfx_", 1);
         let was_known = FORMER_NAMES.iter().any(|(_, name)| *name == tool.name);
         assert_eq!(tools::named(&legacy).is_some(), was_known, "{legacy}");
         let definition = tool.definition();
@@ -1568,11 +1587,11 @@ fn no_reply_repeats_what_a_capture_says_about_its_owner() {
     for registered in tools::TOOLS {
         let tool = registered.name;
         let arguments = match tool {
-            "rustcap_list_sessions" => json!({}),
-            "rustcap_compare_runs" | "rustcap_regressions" => {
+            "rustcapx_list_sessions" => json!({}),
+            "rustcapx_compare_runs" | "rustcapx_regressions" => {
                 json!({ "runs": [{ "session": 1 }, { "session": 2 }] })
             }
-            "rustcap_sensor_timeline" => json!({ "session": 1, "sensor": 1 }),
+            "rustcapx_sensor_timeline" => json!({ "session": 1, "sensor": 1 }),
             _ => json!({ "session": 1 }),
         };
         let answer = call(&sessions, tool, arguments).unwrap().to_string();
@@ -1580,7 +1599,7 @@ fn no_reply_repeats_what_a_capture_says_about_its_owner() {
         assert!(!answer.contains("987654321"), "{tool}: {answer}");
     }
     let display = json!({ "session": 1, "timing": "display" });
-    let error = call(&sessions, "rustcap_analyze_run", display).unwrap_err();
+    let error = call(&sessions, "rustcapx_analyze_run", display).unwrap_err();
     assert!(!error.contains(SECRET), "{error}");
 
     // The same goes for a combined capture, which describes its sources, and for runs that have no
@@ -1592,7 +1611,7 @@ fn no_reply_repeats_what_a_capture_says_about_its_owner() {
     combined.runs[1].runtime = "Synthetic".into();
     let runs = json!([{ "session": 1 }, { "session": 1, "run": 2 }]);
     let runs = json!({ "runs": runs, "timing": "application" });
-    let mixed = call(&[combined], "rustcap_compare_runs", runs).unwrap();
+    let mixed = call(&[combined], "rustcapx_compare_runs", runs).unwrap();
     assert_eq!(mixed["same_timing"], false);
     assert_eq!(mixed["same_gpu"], true);
     assert_eq!(mixed["runs"][1]["synthetic"], true);

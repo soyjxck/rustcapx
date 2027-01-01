@@ -1,8 +1,8 @@
-//! Time RustCap's frame statistics and default CPU HUD independently of a game.
+//! Time RustCapX's frame statistics and default CPU HUD independently of a game.
 //! This never starts a trace or opens a window. One warm-up precedes 20 updates.
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
-use rustcap::{
+use rustcapx::{
     model::Run,
     overlay::{Layout, Readout, host::HostHud},
     storage,

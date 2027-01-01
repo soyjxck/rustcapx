@@ -35,5 +35,8 @@ pub(crate) fn destroy(handle: usize) -> Outcome {
 }
 
 fn no_hud() -> Failure {
-    Failure::new(Status::Unsupported, "This build of rustcap_host has no HUD")
+    Failure::new(
+        Status::Unsupported,
+        "This build of rustcapx_host has no HUD",
+    )
 }

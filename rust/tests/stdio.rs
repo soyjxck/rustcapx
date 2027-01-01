@@ -25,7 +25,7 @@ fn stdio_can_only_analyze_the_specified_recording() {
         .unwrap();
     }
     std::fs::write(&input, csv).unwrap();
-    let mut process = Command::new(env!("CARGO_BIN_EXE_rustcap-mcp"))
+    let mut process = Command::new(env!("CARGO_BIN_EXE_rustcapx-mcp"))
         .arg(input)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -38,19 +38,19 @@ fn stdio_can_only_analyze_the_specified_recording() {
         ("tools/list", json!({})),
         (
             "tools/call",
-            json!({"name":"rustcap_list_sessions","arguments":{}}),
+            json!({"name":"rustcapx_list_sessions","arguments":{}}),
         ),
         (
             "tools/call",
-            json!({"name":"rustcap_analyze_run","arguments":{"session":1,"run":1}}),
+            json!({"name":"rustcapx_analyze_run","arguments":{"session":1,"run":1}}),
         ),
         (
             "tools/call",
-            json!({"name":"rustcap_analyze_run","arguments":{"session":1,"path":"other.json"}}),
+            json!({"name":"rustcapx_analyze_run","arguments":{"session":1,"path":"other.json"}}),
         ),
         (
             "tools/call",
-            json!({"name":"rustcap_start_capture","arguments":{}}),
+            json!({"name":"rustcapx_start_capture","arguments":{}}),
         ),
         (
             "tools/call",
@@ -101,7 +101,7 @@ fn stdio_can_only_analyze_the_specified_recording() {
     assert!(
         tools
             .iter()
-            .all(|t| t["name"].as_str().unwrap().starts_with("rustcap_"))
+            .all(|t| t["name"].as_str().unwrap().starts_with("rustcapx_"))
     );
     let analysis = &replies[3]["result"]["structuredContent"];
     assert_eq!(analysis["synthetic"], true);

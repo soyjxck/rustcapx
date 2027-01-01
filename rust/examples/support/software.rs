@@ -7,7 +7,7 @@
 
 use anyhow::{Context as _, Result, ensure};
 use egui::{Color32, Pos2, RawInput, Rect};
-use rustcap::overlay::software::Renderer;
+use rustcapx::overlay::software::Renderer;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;

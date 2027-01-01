@@ -5,7 +5,7 @@ mod software;
 
 use anyhow::{Result, ensure};
 use clap::Parser;
-use rustcap::desktop::{Appearance, Dashboard, Desktop, Page};
+use rustcapx::desktop::{Appearance, Dashboard, Desktop, Page};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -71,10 +71,10 @@ fn main() -> Result<()> {
             desktop.set_reference_fps(target)?;
         }
         if let Some(path) = &args.record {
-            desktop.open_session(rustcap::storage::open(path)?)?;
+            desktop.open_session(rustcapx::storage::open(path)?)?;
         }
         if let Some(path) = &args.template {
-            desktop.preview_design(rustcap::overlay::profile::decode(std::fs::File::open(
+            desktop.preview_design(rustcapx::overlay::profile::decode(std::fs::File::open(
                 path,
             )?)?);
         }

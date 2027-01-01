@@ -1010,7 +1010,7 @@ impl Desktop {
                 let dirty = self.records.iter().filter(|r| r.unsaved).map(|r| r.id).collect::<Vec<_>>();
                 if dirty.is_empty() && self.edit_dialog.is_none() && !self.jobs.editing() {
                     section(ui, "Ready to close");
-                    if choose(ui, action(ui, "Close RustCap")) {
+                    if choose(ui, action(ui, "Close RustCapX")) {
                         self.allow_close = true;
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
@@ -1147,7 +1147,7 @@ mod tests {
             let _ = labels(&ctx, &mut app, size);
             let found = labels(&ctx, &mut app, size);
             let (side, rest): (Vec<_>, Vec<_>) = found.iter().partition(|(_, r)| r.max.x < 94.);
-            for label in ["RustCap", "Settings", "Pacer", "Share"] {
+            for label in ["RustCapX", "Settings", "Pacer", "Share"] {
                 let mut hits = side.iter().filter(|(text, _)| text == label);
                 assert!(
                     hits.any(|(_, r)| window.contains_rect(*r)),

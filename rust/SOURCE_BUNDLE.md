@@ -1,8 +1,8 @@
-# RustCap source bundle
+# RustCapX source bundle
 
-`rust/tools/source_bundle.py` packs the RustCap workspace into a ZIP that builds and tests on its own. The C#
+`rust/tools/source_bundle.py` packs the RustCapX workspace into a ZIP that builds and tests on its own. The C#
 solution of CapFrameX, the prebuilt overlay DLLs, the drivers and the Git history stay out. If the extracted
-copy builds, RustCap needs none of them.
+copy builds, RustCapX needs none of them.
 
 ## Make a bundle
 
@@ -14,9 +14,9 @@ python -B rust/tools/source_bundle.py
 
 Every run creates its own folder, `target\source-check-<random>\`, with:
 
-- `rustcap-<version>-source.zip`
-- `rustcap-<version>-source\`, the ZIP extracted and compared with the checkout byte by byte
-- `rustcap-<version>-source.zip.sha256`, which is written last. A folder without it belongs to a run that did
+- `rustcapx-<version>-source.zip`
+- `rustcapx-<version>-source\`, the ZIP extracted and compared with the checkout byte by byte
+- `rustcapx-<version>-source.zip.sha256`, which is written last. A folder without it belongs to a run that did
   not finish.
 
 There is no option for another place. The script never overwrites or deletes a file, so remove old run
@@ -31,8 +31,8 @@ files stay as they are:
 ```powershell
 cargo build --workspace --bins --locked --offline -j 1 --target-dir ..\build
 cargo test --workspace --all-targets --all-features --locked --offline -j 1 --target-dir ..\build -- --test-threads=1
-python -B rust/tools/verify_metrics.py --cli ..\build\debug\rustcap-cli.exe
-python -B rust/tools/check_pacing.py --cli ..\build\debug\rustcap-cli.exe
+python -B rust/tools/verify_metrics.py --cli ..\build\debug\rustcapx-cli.exe
+python -B rust/tools/check_pacing.py --cli ..\build\debug\rustcapx-cli.exe
 python -B rust/tools/source_bundle.py --verify .
 ```
 

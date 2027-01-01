@@ -1,6 +1,6 @@
 //! Exercise the actual CLI, file formats and exit codes. No commands that start
 //! a recording, query hardware or talk to a service are invoked here.
-use rustcap::{
+use rustcapx::{
     model::{Frame, Run, Session, StreamId},
     storage,
 };
@@ -13,7 +13,7 @@ use std::{
 
 fn cli(dir: &Path, args: &[&str], exit: i32) -> Output {
     assert_ne!(args.first(), Some(&"capture"));
-    let out = Command::new(env!("CARGO_BIN_EXE_rustcap-cli"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rustcapx-cli"))
         .current_dir(dir)
         .args(args)
         .output()
@@ -116,7 +116,7 @@ fn selections_never_serialize_a_neighboring_record_or_process() {
         ("nested.json", "3"),
         ("multi.csv", "2"),
     ] {
-        let name = format!("part-{index}-{src}.rustcap.json");
+        let name = format!("part-{index}-{src}.rustcapx.json");
         cli(
             root,
             &["import", src, "--run", index, "--archive", "-o", &name],
@@ -148,8 +148,8 @@ fn selections_never_serialize_a_neighboring_record_or_process() {
         let response: Value = serde_json::from_str(&text).unwrap();
         let id = response["preview"]["item"]["id"].as_str().unwrap();
         let original = root
-            .join("exchange/RustCap-Share")
-            .join(format!("rustcap-run-{id}.rustcap.json"));
+            .join("exchange/RustCapX-Share")
+            .join(format!("rustcapx-run-{id}.rustcapx.json"));
         check(&fs::read_to_string(original).unwrap());
     }
 }
@@ -338,13 +338,13 @@ fn pacer_selects_serial_work_without_copying_source_identity() {
         "4",
         "--json",
         "--output",
-        "paced.rustcap.json",
+        "paced.rustcapx.json",
     ];
     let simulated: Value = serde_json::from_slice(&cli(root, &args, 0).stdout).unwrap();
     assert_eq!(simulated["mode"], "simulation");
     assert_eq!(simulated["summary"]["samples"], 4);
     assert_eq!(simulated["summary"]["mean_wait_ms"], 100.);
-    let path = root.join("paced.rustcap.json");
+    let path = root.join("paced.rustcapx.json");
     assert!(!fs::read_to_string(&path).unwrap().contains("private-"));
     let data = storage::open(&path).unwrap();
     assert_eq!(data.runs.len(), 2);
@@ -633,12 +633,12 @@ fn sensor_log_notes_only_travel_with_the_run_they_describe() {
             "1",
             "--archive",
             "-o",
-            "first.rustcap.json",
+            "first.rustcapx.json",
         ],
         0,
     );
     assert!(
-        !fs::read_to_string(root.join("first.rustcap.json"))
+        !fs::read_to_string(root.join("first.rustcapx.json"))
             .unwrap()
             .contains("OMITTED")
     );
@@ -690,7 +690,7 @@ fn attach_and_reopen_a_log_with_an_earlier_clock_and_missing_sample() {
     let readings = fs::read_to_string(root.join("readings.csv")).unwrap();
     assert!(!readings.contains("private-"));
     assert_eq!(
-        rustcap::power_log::read(readings.as_bytes()).unwrap()[0].samples,
+        rustcapx::power_log::read(readings.as_bytes()).unwrap()[0].samples,
         run.sensors[0].samples
     );
     cli(
@@ -700,12 +700,12 @@ fn attach_and_reopen_a_log_with_an_earlier_clock_and_missing_sample() {
             "combined.json",
             "--archive",
             "-o",
-            "full.rustcap.json",
+            "full.rustcapx.json",
         ],
         0,
     );
     assert_eq!(
-        storage::open(&root.join("full.rustcap.json")).unwrap(),
+        storage::open(&root.join("full.rustcapx.json")).unwrap(),
         data
     );
     assert_eq!(original, fs::read(root.join("input.json")).unwrap());
@@ -795,7 +795,7 @@ fn trim_compare_merge_and_export_do_not_implicitly_select_a_stream() {
 
 #[test]
 fn summaries_require_opt_in_for_names_but_never_copy_comments() {
-    use rustcap::model::{Sample, SensorTrack};
+    use rustcapx::model::{Sample, SensorTrack};
     let dir = setup();
     let root = dir.path();
     let mut session = storage::open(&root.join("input.json")).unwrap();
