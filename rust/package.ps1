@@ -495,6 +495,7 @@ if ($isSigned)
 $isMissing = { -not (Test-Path -LiteralPath (Join-Path $repositoryRoot $_) -PathType Leaf) }
 $missing = @('Cargo.toml', 'Cargo.lock', 'LICENSE', 'rust\Cargo.toml', 'rust\README.md',
     'rust\PACKAGING.md', 'rust\DEVELOPER_KIT.md', 'rust\WINDOWS_VALIDATION.md',
+    'rust\notices\capframex-NOTICE.txt', 'rust\notices\presentmon-LICENSE.txt',
     'rust\SOURCE_BUNDLE.md', 'rust\tools\stage_eframe.py', 'rust\notices\manifest.json', 'rust\notices\windows.json' | Where-Object $isMissing)
 if ($missing.Count -gt 0) { throw "The package needs these files in the repository: $($missing -join ', ')" }
 
@@ -933,9 +934,17 @@ $notices = @(
     'A component URL identifies the source of its notice. Some crates cite no exact component revision.'
     ''
     'See RUST-STD-COPYRIGHT.html for the Rust standard library and LICENSE for the project.'
-    'LICENSE also preserves historical notices for upstream CapFrameX components.'
     $runtimeText
     ''
+    # Upstream credits are separate from the per-crate inventory. Keep them
+    # in this file so existing updaters still receive exactly fifteen files.
+    foreach ($file in 'capframex-NOTICE.txt', 'presentmon-LICENSE.txt')
+    {
+        $text = [IO.File]::ReadAllText((Join-Path $noticeRoot $file)).Replace("`r`n", "`n")
+        if ([string]::IsNullOrWhiteSpace($text)) { throw "Missing upstream credit in $file." }
+        $text.TrimEnd("`n")
+        ''
+    }
     'Crates for which the package still lacks a license text'
     'none'
 )

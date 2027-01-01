@@ -325,8 +325,8 @@ The trust checks use the network for revocation checks and sign nothing.
 | `DEVELOPER_KIT.md` | Overview of the optional host SDK and Vulkan layer supplied separately |
 | `WINDOWS_VALIDATION.md` | Collecting and comparing recording evidence on Windows |
 | `SOURCE_BUNDLE.md` | Rebuilding and verifying the separate source bundle |
-| `LICENSE` | License of the repository |
-| `THIRD-PARTY-LICENSES.txt` | Collected license texts and an inventory of any missing notices |
+| `LICENSE` | MIT license with the original CapFrameX copyright |
+| `THIRD-PARTY-LICENSES.txt` | Historical CapFrameX notices, PresentMon credits, dependency and runtime licenses, and an inventory of missing texts |
 | `RUST-STD-COPYRIGHT.html` | Notices of the Rust standard library, from the installed toolchain |
 | `DEPENDENCIES.tsv` | Every compiled crate: version, license, repository, and whether it is in the programs or was only needed to build them |
 | `Cargo.lock` | Exact versions and checksums of the dependencies |
@@ -470,7 +470,9 @@ The build provides a technical inventory. Distribution still requires review.
 | Rust standard library | MIT or Apache 2.0, with the notices in `RUST-STD-COPYRIGHT.html`. |
 | C runtime | See the target in `BUILD-INFO.txt`. The MSVC build includes static Microsoft runtime code. The optional LLVM-MinGW build links MinGW startup code and uses the Windows UCRT. |
 | Windows imports | The target selects `windows_x86_64_msvc` or `windows_x86_64_gnullvm`. The static library field lists additional libraries reported by Cargo build scripts. It is separate from the toolchain runtime. |
-| PresentMon | Not in the ZIP. The user selects an installed copy, which runs as a program of its own. `rust/src/native_capture` cites its headers for the layout of an event. If code of PresentMon is ported, Intel's MIT notice has to go along. |
+| CapFrameX credits | The [historical notices](notices/capframex-NOTICE.txt) travel in `THIRD-PARTY-LICENSES.txt`. They describe the upstream project. The table below identifies excluded components. |
+| PresentMon | The user selects a separately installed console. RustCapX references event layouts, call handling and CSV data. The [reference credits](notices/presentmon-LICENSE.txt) accompany the desktop ZIP. |
+| Vulkan layer | The [loader header license](notices/vulkan-headers-LICENSE.txt) travels with the source and the separate developer kit. The desktop ZIP excludes the layer. |
 
 The following components of [upstream CapFrameX](https://github.com/CXWorld/CapFrameX/tree/46f7632635c42618b958417e90d0a9fd4fa02134)
 have separate terms. The [public source bundle](SOURCE_BUNDLE.md) excludes all these components.
@@ -489,7 +491,7 @@ Keep any original compatibility fixtures outside the public repository, includin
 `.github/workflows/rust.yml` checks the formatting, clippy, the build without the desktop feature, and all
 tests, with one compiler job and one test at a time. It runs on pushes to `main`, on pull requests
 and by manual dispatch. It can only read the repository, uses no secrets
-and uploads nothing. Only a manual dispatch builds an unsigned portable ZIP with `-Offline` and runs
+and uploads nothing. Pushes to `main` and manual runs build an unsigned portable ZIP with `-Offline` and run
 `verify_package.py --smoke` on the runner. That job also checks the dependency notices and verifies the portable archive against a newly prepared source bundle. No job signs a package. All runs check the PowerShell syntax
 and run the offline tool tests, including those for signing. A manual dispatch can also request a full
 local history check after fetching all branches and tags.

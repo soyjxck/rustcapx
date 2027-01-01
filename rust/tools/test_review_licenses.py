@@ -125,8 +125,12 @@ class ReviewTests(unittest.TestCase):
             "helper\t0.33.3\tbuild only\tMIT/Apache-2.0\thttps://example.org\tLICENSE-MIT LICENSE-APACHE",
         ]
         host = (rust / "fonts/OFL-HostGrotesk.txt").read_text("utf-8").strip()
-        sections = [f"Third-party licenses of RustCapX 0.2.0\n{verify.EFRAME_CHANGE}\n\n{review.MISSING}\nnone",
-                    f"{review.HOST}\n\n{host}"]
+        header = [f"Third-party licenses of RustCapX 0.2.0", verify.EFRAME_CHANGE]
+        for path in verify.PORTABLE_NOTICES:
+            body = (rust.parent / path).read_bytes()
+            (self.root / path).write_bytes(body)
+            header.append(body.decode().rstrip("\n"))
+        sections = ["\n\n".join([*header, review.MISSING + "\nnone"]), f"{review.HOST}\n\n{host}"]
         for p in pins:
             labels = [f"{name} 0.33.3, {p['source']}" for name in ("egui", "epaint_default_fonts")]
             labels.append("helper 0.33.3, " + p["file"].removeprefix("egui-").removesuffix(".txt"))
@@ -252,6 +256,14 @@ class ReviewTests(unittest.TestCase):
             self.assertIn("Noto Emoji and Ubuntu Light credits", output.getvalue())
             self.assertIn("Redistribution remains open", output.getvalue())
             self.assertFalse(path.with_suffix("").exists())
+
+    def test_historical_credits_must_appear_once_and_in_full(self):
+        for name in verify.PORTABLE_NOTICES:
+            text = (self.root / name).read_text("utf-8").rstrip("\n")
+            for replacement in ("", text[1:], text + "\n\n" + text):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "upstream notice"):
+                    changed = self.notices.replace(text, replacement)
+                    review.review(self.package(**{"THIRD-PARTY-LICENSES.txt": changed.encode()}))
 
     def test_malformed_inventory_and_unknown_terms(self):
         original = "\n".join(self.rows)

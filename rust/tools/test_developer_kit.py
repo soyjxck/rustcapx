@@ -3,6 +3,7 @@ import struct
 import unittest
 
 import developer_kit as kit
+from source_bundle import PORTABLE_NOTICES
 
 
 def headers(exports, library=b"kernel32.dll"):
@@ -94,7 +95,10 @@ class PeChecks(unittest.TestCase):
             kit.expected_exports("rustcapx_host", header + header)
 
     def test_binding_notice_is_needed_even_when_missing_from_the_app(self):
-        files = {"Cargo.lock": b'[[package]]\nname="ash"\nversion="0.38"\n'
+        texts = [(kit.ROOT / name).read_bytes() for name in PORTABLE_NOTICES]
+        files = {"LICENSE": (kit.ROOT / "LICENSE").read_bytes(),
+                 "THIRD-PARTY-LICENSES.txt": b"\n" + b"\n".join(texts) + b"\n",
+                 "Cargo.lock": b'[[package]]\nname="ash"\nversion="0.38"\n'
                                b'source="registry+https://github.com/rust-lang/crates.io-index"\n',
                  "SDK-DEPENDENCIES.tsv": b"name\tversion\tlicense\nash\t0.38\tMIT\n",
                  "DEPENDENCIES.tsv": b"name\tversion\tlicense files\n"}
@@ -105,6 +109,27 @@ class PeChecks(unittest.TestCase):
         files["SDK-DEPENDENCIES.tsv"] += b"other\t1\tMIT\n"
         with self.assertRaises(ValueError):
             kit.check_notices(files)
+
+    def test_kit_must_retain_portable_upstream_credits(self):
+        for missing in PORTABLE_NOTICES:
+            texts = [(kit.ROOT / n).read_bytes() for n in PORTABLE_NOTICES if n != missing]
+            files = {"LICENSE": (kit.ROOT / "LICENSE").read_bytes(),
+                     "THIRD-PARTY-LICENSES.txt": b"\n" + b"\n".join(texts) + b"\n"}
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "upstream notice"):
+                kit.check_notices(files)
+
+    def test_loader_terms_are_checked_separately_from_ash(self):
+        files = kit.source_files()
+        name = "notices/vulkan-headers-LICENSE.txt"
+        self.assertIn(b"Apache License", files[name])
+        self.assertIn(b"../notices/vulkan-headers-LICENSE.txt", files["vulkan-pacer/README.md"])
+        for content in (None, b"unrelated license"):
+            if content is None:
+                del files[name]
+            else:
+                files[name] = content
+            with self.subTest(content=content), self.assertRaisesRegex(ValueError, "vulkan-headers"):
+                kit.inspect(files)
 
 
 if __name__ == "__main__":

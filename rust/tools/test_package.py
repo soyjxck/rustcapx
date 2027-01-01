@@ -171,7 +171,7 @@ UNSIGNED = {name: program(name) for name in package.BINARIES}
 SIGNED = {name: sign(data) for name, data in UNSIGNED.items()}
 
 
-def write_package(folder, kind, programs, publisher, late=None):
+def write_package(folder, kind, programs, publisher, late=None, *, omit_notice=None):
     """Write a package that is right in everything but its programs and what it says about them.
 
     late replaces files after SHA256SUMS.txt was made.
@@ -181,8 +181,8 @@ def write_package(folder, kind, programs, publisher, late=None):
     files["RUST-STD-COPYRIGHT.html"] = b"notices"
     files["DEPENDENCIES.tsv"] = (b"name\tversion\tlicense\tlicense files\n"
                                  b"example\t1.0.0\tMIT\tLICENSE\n")
-    files["THIRD-PARTY-LICENSES.txt"] = (b"Crates for which the package still lacks a license text\n"
-                                         b"none\n")
+    texts = [(package.ROOT / name).read_bytes() for name in package.PORTABLE_NOTICES if name != omit_notice]
+    files["THIRD-PARTY-LICENSES.txt"] = b"\n" + b"\n".join(texts) + b"\n" + package.MISSING.encode() + b"\nnone\n"
     files["THIRD-PARTY-LICENSES.txt"] += (package.EFRAME_CHANGE + "\n").encode()
     files["THIRD-PARTY-LICENSES.txt"] += (package.ROOT / "rust/fonts/OFL-HostGrotesk.txt").read_bytes()
     lines = [f"RustCapX 9.9.9, {kind} preview", f"Source fingerprint: {FINGERPRINT}",
@@ -243,6 +243,13 @@ class PackageTest(unittest.TestCase):
 
 class Modes(PackageTest):
     """The caller decides what has to be proven. A package cannot talk the check into less."""
+
+    def test_upstream_notices_are_required_even_with_recomputed_checksums(self):
+        self.assertEqual(len(package.FILES), 15)
+        for name in package.PORTABLE_NOTICES:
+            with self.subTest(name=name):
+                path = write_package(self.folder, "unsigned", UNSIGNED, "none", omit_notice=name)
+                self.refuse("upstream notice", path)
 
     def test_receipt_and_zip_checks_use_the_same_bytes(self):
         path = write_package(self.folder, "unsigned", UNSIGNED, "none")

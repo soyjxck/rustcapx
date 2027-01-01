@@ -19,7 +19,7 @@ import zlib
 sys.dont_write_bytecode = True
 from verify_package import (EFRAME_CHANGE, EGUI_FONTS, FILES, FONT_CRATE, MISSING, REGISTRY_CRATE,
                             REGISTRY_NOTICES, ROOT, check_asset_notices, check_embedded_fonts,
-                            check_llvm_mingw_notice, check_reviewed_inventory, notice_blocks,
+                            check_llvm_mingw_notice, check_project_notices, check_reviewed_inventory, notice_blocks,
                             require, sha, supplements_for, uses_llvm_mingw, windows_inventory)
 
 HEADER = "name\tversion\tused in\tlicense\trepository\tlicense files"
@@ -291,7 +291,9 @@ def review(path):
     require(all(s in standard for s in ("Rust Standard Library", "Apache License, Version 2.0", "MIT",
                                         "Out-of-tree dependencies", "</html>")),
             "Check the Rust standard library notice")
-    notices = notice_index(files["THIRD-PARTY-LICENSES.txt"].decode(), version, llvm_mingw=llvm_mingw)
+    text = files["THIRD-PARTY-LICENSES.txt"].decode()
+    check_project_notices(files["LICENSE"], text, ROOT)
+    notices = notice_index(text, version, llvm_mingw=llvm_mingw)
     reviewed = check_inventory(files["DEPENDENCIES.tsv"].decode(), files["Cargo.lock"].decode(),
                                version, notices, llvm_mingw=llvm_mingw)
     rows = {label: (p["role"], p["license"]) for label, p in reviewed.items()}

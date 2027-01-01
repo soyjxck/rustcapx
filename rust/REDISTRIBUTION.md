@@ -95,13 +95,62 @@ crate selections. In particular, keep the following evidence with the ZIP.
   preserves `emath`’s reference to the signed-zero trick in `ordered-float`,
   `tempfile`’s standard library credit and both `typenum` references to `num::pow::pow`.
   These last two crates do not identify exact revisions for those references.
-- `zmij` carries its original MIT text, its README reference to the C++ port's source,
-  and [Victor Zverovich's MIT notice](notices/zmij-cpp-LICENSE.txt) from the cited revision.
+- The [Rust implementation of zmij 1.0.23](https://github.com/dtolnay/zmij/blob/7b7cc48b58028e8af7be87e94c0c1c8936f1a57c/README.md#L11-L14)
+  identifies the original C++ implementation by revision. Its
+  [published MIT grant](https://github.com/dtolnay/zmij/blob/7b7cc48b58028e8af7be87e94c0c1c8936f1a57c/LICENSE-MIT)
+  matches the locked crate byte for byte and has no named copyright holder. Preserve
+  that text verbatim and the package author metadata in their separate entries.
+  [Victor Zverovich's MIT notice](notices/zmij-cpp-LICENSE.txt) applies to the
+  [C++ source](https://github.com/vitaut/zmij/blob/b32688a1849d1b8f092c1740c61a6b05ea4679ae/LICENSE).
 - `winit` and `cursor-icon` carry the W3C license, short notices and original document
   references from their keyboard and cursor headers. Other retained credits include
   the `tracing-core` spin license, the joint `memoffset` raw-field MIT header and
-  `clap_builder`'s textwrap and vec-map sources. Check the upstream revision for
-  unversioned component references before redistribution.
+  `clap_builder`'s textwrap and vec-map sources. Keep the distinction between a
+  pinned notice revision and the version from which a contributor took code.
+
+### Source references without a version
+
+The following comparisons support the Apache-2.0 choices recorded above. The
+crate comments do not identify a unique originating commit. The comparison
+revisions below show matching code patterns and the terms available at the time.
+
+| Locked source and retained credit | Earlier comparison |
+| --- | --- |
+| [typenum 1.20.1](https://github.com/paholg/typenum/blob/0db9a0f731981f29266b63586c29fa07e4477b1a/src/type_operators.rs#L105-L146) names `num::pow::pow` twice. Both credits already appear in the [2016 implementation](https://github.com/paholg/typenum/blob/33175142ad8da2b84ba120a49a241ced8438bb81/src/type_operators.rs#L77-L114). | [num's repeated squaring](https://github.com/rust-num/num/blob/8489f0c388baf529c559b93ffe86b841160f68c2/traits/src/pow.rs#L15-L34) has the same sequence of operations. The [crate manifest](https://github.com/rust-num/num/blob/8489f0c388baf529c559b93ffe86b841160f68c2/traits/Cargo.toml) offers MIT or Apache-2.0. |
+| [tempfile 3.27.0](https://github.com/Stebalien/tempfile/blob/5c8fa12eb584931b4f1bccfde87eb72fbfa7dc61/src/spooled.rs#L216-L224) credits the Rust standard library for a [2023 vectored-write check](https://github.com/Stebalien/tempfile/blob/141c773eb71e110a54168f88880a0d80183e3163/src/spooled.rs#L175). | [Rust 1.68.2 cursor code](https://github.com/rust-lang/rust/blob/9eb3afe9ebe9c7d2b84b71002d44f4a0edac95e0/library/std/src/io/cursor.rs#L502) also sums lengths with saturating arithmetic. The [Rust copyright file](https://github.com/rust-lang/rust/blob/9eb3afe9ebe9c7d2b84b71002d44f4a0edac95e0/COPYRIGHT) states the dual license. |
+
+The Apache terms through the end of the conditions match those shipped with
+each crate after whitespace normalization. Neither comparison repository had
+a top-level NOTICE file at the cited revision.
+
+## Capture and loader references
+
+The Windows ZIP includes the [PresentMon reference credits](notices/presentmon-LICENSE.txt)
+in `THIRD-PARTY-LICENSES.txt`. The optional console runs as a separate,
+user-selected process. RustCapX includes neither that executable nor its drivers.
+The credits retain Intel and NVIDIA file headers and the
+[PresentMon MIT grant](https://github.com/GameTechDev/PresentMon/blob/aa8aef7d0b206c59b1ca9c5af7d276bf76da7c54/LICENSE.txt).
+They cover the following interoperability references.
+
+- [DXGI event layouts](src/native_capture/events.rs) refer to the
+  [1.7.0 packed payloads](https://github.com/GameTechDev/PresentMon/blob/47669ad0efaddc9787772d5e4900734417b2c07c/PresentData/ETW/Microsoft_Windows_DXGI.h)
+  and [reviewed event descriptors](https://github.com/GameTechDev/PresentMon/blob/aa8aef7d0b206c59b1ca9c5af7d276bf76da7c54/PresentData/ETW/Microsoft_Windows_DXGI.h).
+- [Call matching](src/native_capture/calls.rs) references
+  [thread matching](https://github.com/GameTechDev/PresentMon/blob/aa8aef7d0b206c59b1ca9c5af7d276bf76da7c54/PresentData/PresentMonTraceConsumer.cpp)
+  and [return filtering](https://github.com/GameTechDev/PresentMon/blob/aa8aef7d0b206c59b1ca9c5af7d276bf76da7c54/PresentMon/OutputThread.cpp).
+- [CSV columns](src/csv_import/row.rs) reference the
+  [1.9.2 column guide](https://github.com/GameTechDev/PresentMon/blob/9e3ffa42bae83007f4bad5d1f1ce5b34fdf3bd54/README.md#csv-columns)
+  and [CSV writer](https://github.com/GameTechDev/PresentMon/blob/aa8aef7d0b206c59b1ca9c5af7d276bf76da7c54/PresentMon/CsvOutput.cpp).
+  [Timing reconstruction](src/csv_import/presents.rs) also references the
+  [2.2.0 calculations](https://github.com/GameTechDev/PresentMon/blob/535b0032a685b9dd74bc7ef518779c21966f8b52/PresentMon/OutputThread.cpp).
+
+The [optional Vulkan layer](vulkan-pacer/README.md#loader-interface-credits)
+adapts portions of the loader header in [interface.rs](vulkan-pacer/src/interface.rs).
+The source archive and separate developer kit include the layer credits and
+[Apache-2.0 text](notices/vulkan-headers-LICENSE.txt). The text matches the
+[Vulkan-Headers license](https://github.com/KhronosGroup/Vulkan-Headers/blob/b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2/LICENSES/Apache-2.0.txt)
+at the reviewed revision. That tree contains no separate NOTICE file. The
+portable desktop ZIP omits the layer.
 
 ## Embedded fonts and graphics
 
@@ -158,11 +207,9 @@ and [Microsoft CRT documentation](https://learn.microsoft.com/en-us/cpp/c-runtim
 ## Decisions for the portable ZIP
 
 - Keep the original CapFrameX MIT attribution and permission text in [LICENSE](../LICENSE).
-  The later notices in that file refer to upstream components. Their presence alone says
-  nothing about which code this build contains. Review any new ports, especially code taken
-  from PresentMon, hardware libraries, drivers or vendor SDKs. The optional PresentMon console
-  is supplied separately. Check the references in [native capture](src/native_capture/events.rs)
-  and [call matching](src/native_capture/calls.rs) if those implementations change.
+  The [historical component notices](notices/capframex-NOTICE.txt) travel separately
+  in `THIRD-PARTY-LICENSES.txt`. Use the build inventory to identify what ships.
+  Review any new code taken from PresentMon, hardware libraries, drivers or vendor SDKs.
 - Recheck the recorded selections and component notices against the exact build. Check
   upstream NOTICE files, change notices and generated bindings even for build-only crates.
 - Confirm that the installed Rust toolchain notice matches the one in the ZIP.

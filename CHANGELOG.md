@@ -1,5 +1,11 @@
 # RustCapX changelog
 
+## 0.5.1 — Source preview
+
+- Separate the MIT license from historical CapFrameX notices and verify the attribution files when packaging. Include PresentMon credits in the desktop package and Vulkan header notices in the developer kit.
+- Check the portable ZIP on a fresh Windows runner before release. Keep the signed update files and release key outside CI.
+- Document [which games and test windows were checked](RUST_MIGRATION.md#rtx-4090-validation-plan) and [how to test shortcuts, a second monitor and recovery](rust/WINDOWS_VALIDATION.md#public-tester-checklist).
+
 ## 0.5.0 — Source preview
 
 - RustCap is now **RustCapX**. Use the [one-time upgrade guide](rust/README.md#upgrading-to-rustcapx) to bring your recordings and preferences with you.

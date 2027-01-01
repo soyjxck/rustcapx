@@ -10,7 +10,13 @@ If verification fails, keep the current installation and avoid running files fro
 
 ## Report privately
 
-Use **Security → Report a vulnerability** if that option appears in this repository. If the button is missing, keep the details private until the maintainers publish a private reporting channel. Avoid posting vulnerability details in issues, pull requests or discussions.
+Sign in to GitHub and [report a vulnerability privately](https://github.com/soyjxck/rustcapx/security/advisories/new). You can also open **Security → Report a vulnerability** in the RustCapX repository.
+
+If the form is unavailable, [check existing issues](https://github.com/soyjxck/rustcapx/issues) for a request to enable reporting. If needed, open a blank issue with only the following text in the title and body.
+
+> Please enable GitHub private vulnerability reporting for RustCapX.
+
+Leave out the affected feature, version, reproduction steps and attachments. Wait for the private form or a private channel published in this policy before sending details. Keep them out of public issues, pull requests and discussions.
 
 Include what you can safely share.
 

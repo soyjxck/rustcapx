@@ -20,6 +20,19 @@ ROOT = Path(__file__).resolve().parents[2]
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 MANIFEST = "SOURCE-FILES.sha256"  # The only file of a bundle that is not in the checkout.
 
+# Upstream licenses are independent of the checked-out or bundled hash manifest.
+# The project MIT text stays in LICENSE. The Windows ZIP carries the following
+# two texts in THIRD-PARTY-LICENSES.txt, preserving the installer's file list.
+PORTABLE_NOTICES = {
+    "rust/notices/capframex-NOTICE.txt": "872f7b833925fe63ffb1dde5a7749177d6e19893f8b1e079500f53209908b936",
+    "rust/notices/presentmon-LICENSE.txt": "c2e703c5d769cf989d3189b668370b39b52c6e99a96f6b7501295ed1231e2cd6",
+}
+PROJECT_LICENSES = {
+    "LICENSE": "e2f1ea2dc7dc666cac54bf486c24ee363c2472a1b3341041f9f6680213836f12",
+    **PORTABLE_NOTICES,
+    "rust/notices/vulkan-headers-LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+}
+
 SCREENSHOTS = {
     "docs/media/analysis-dark.png": "3aa3235b33d431b71db5005ba9a4663ab8ab27ab33fa9a52044d27ac75860985",
     "docs/media/analysis-light.png": "31a66bb1348d5b9f0d808f1bd149372ac5b452a8232e5ec1bca8b2f146e0274a",
@@ -62,7 +75,7 @@ RUST_FILE = re.compile(r"""
     | rust/(?:notices|vulkan-pacer)/ [\w-]+\.json
     """, re.ASCII | re.VERBOSE)
 
-REQUIRED = ROOT_FILES | FIXTURE_FILES | {MANIFEST} | set(FONTS) | {f"rust/{name}" for name in (
+REQUIRED = ROOT_FILES | FIXTURE_FILES | {MANIFEST} | set(FONTS) | set(PROJECT_LICENSES) | {f"rust/{name}" for name in (
     "fonts/OFL-HostGrotesk.txt",
     "Cargo.toml", "build.rs", "package.ps1", "README.md", "PACKAGING.md", "SOURCE_BUNDLE.md",
     "src/lib.rs", "src/main.rs", "src/rustcapx_cli.rs", "src/rustcapx_mcp.rs",
@@ -226,6 +239,8 @@ def check_bundle(files):
             "Two names differ only in upper and lower case")
     for name, expected in FONTS.items():
         require(sha(files[name]) == expected, f"Unexpected font contents: {name}")
+    for name, expected in PROJECT_LICENSES.items():
+        require(sha(files[name]) == expected, f"Unexpected upstream license contents: {name}")
     for name, expected in SCREENSHOTS.items():
         require(sha(files[name]) == expected, f"Unexpected preview contents: {name}")
     binary = [name for name, data in files.items()

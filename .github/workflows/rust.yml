@@ -3,7 +3,7 @@
 # The job only reads the repository. It has no secrets, needs no hardware, driver or PresentMon,
 # installs nothing (the runner image brings Rust) and uploads nothing. Portable previews are built
 # locally with rust/package.ps1. A test that needs a device or a running game has to be #[ignore]d:
-# nothing here runs ignored tests. A manual run also checks an unsigned package on the runner.
+# nothing here runs ignored tests. Main and manual runs check an unsigned package on the runner.
 
 name: RustCapX CI
 
@@ -135,7 +135,7 @@ jobs:
 
       # Validate the actual archive without storing it in Actions or exposing signing credentials.
       - name: Build and smoke-test an unsigned preview on a clean runner
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         shell: powershell
         run: |
           $zip = & .\rust\package.ps1 -Offline

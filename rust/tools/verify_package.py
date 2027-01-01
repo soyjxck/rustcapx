@@ -21,6 +21,9 @@ import sys
 import tempfile
 import zipfile
 
+sys.dont_write_bytecode = True
+from source_bundle import PORTABLE_NOTICES, PROJECT_LICENSES
+
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "fixtures" / "synthetic" / "recordings"
 BINARIES = {"rustcapx.exe": 2, "rustcapx-cli.exe": 3, "rustcapx-mcp.exe": 3}
@@ -211,6 +214,19 @@ def check_reviewed_inventory(inventory, blocks, root, check_terms=None, *, llvm_
     require(not notices, f"Unlisted notice {next(iter(notices), '')}")
     require(seen == reviewed.keys(), f"Missing reviewed dependencies: {sorted(reviewed.keys() - seen)}")
     return reviewed
+
+
+def check_project_notices(license_bytes, notices, root):
+    """Verify non-crate credits before parsing the inventory and its per-crate notices."""
+    require(sha(license_bytes) == PROJECT_LICENSES["LICENSE"], "Unexpected project MIT license")
+    text = notices.replace("\r\n", "\n")
+    preamble = text.partition("\n\n" + "=" * 100 + "\n")[0].partition(MISSING + "\n")[0]
+    for path, digest in PORTABLE_NOTICES.items():
+        data = (root / path).read_bytes()
+        require(sha(data) == digest, f"Unexpected upstream license contents: {path}")
+        body = data.decode("utf-8").rstrip("\n")
+        require(f"\n{body}\n" in preamble and text.count(body) == 1,
+                f"Missing, duplicate or changed upstream notice: {path}")
 
 
 def check_asset_inventory(inventory, notices, desktop, *, llvm_mingw=False):
@@ -538,6 +554,7 @@ def verify(path, publisher=None):
     require(inventory and all(row["license"] and row["license files"] for row in inventory),
             "Check the dependency license inventory")
     notices = data["THIRD-PARTY-LICENSES.txt"].decode("utf-8").replace("\r\n", "\n")
+    check_project_notices(data["LICENSE"], notices, ROOT)
     font_license = (ROOT / "rust/fonts/OFL-HostGrotesk.txt").read_text("utf-8").strip()
     require(EFRAME_CHANGE in notices.splitlines() and EFRAME_CHANGE in metadata,
             "Missing eframe change notice")

@@ -1,8 +1,17 @@
-//! What the loader and a layer say to each other: the parts of the Khronos header
-//! `vulkan/vk_layer.h` that this layer needs, which ash does not have, and lookups that give a
-//! function its type. The header and the rules for it:
+//! RustCapX adaptation of selected declarations from `vulkan/vk_layer.h`.
+//! The Rust definitions use ash types, rename fields and combine the two link-info
+//! prefixes in `LayerCreateInfo<T>`. Only the active layer link of the C union is read.
+//! The chain traversal and typed lookups below are RustCapX code.
 //!
-//! - <https://github.com/KhronosGroup/Vulkan-Headers/blob/main/include/vulkan/vk_layer.h>
+//! Upstream header credits (Apache-2.0, see `rust/notices/vulkan-headers-LICENSE.txt`):
+//!
+//! - Copyright 2015-2023 The Khronos Group Inc.
+//! - Copyright 2015-2023 Valve Corporation
+//! - Copyright 2015-2023 LunarG, Inc.
+//!
+//! References:
+//!
+//! - <https://github.com/KhronosGroup/Vulkan-Headers/blob/b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2/include/vulkan/vk_layer.h>
 //! - <https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderLayerInterface.md>
 
 use ash::vk;

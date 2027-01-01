@@ -23,7 +23,9 @@ import tomllib
 import zipfile
 
 sys.dont_write_bytecode = True
-from verify_package import ROOT, check_resources, require, sha, source_fingerprint, verify as verify_app
+from source_bundle import PROJECT_LICENSES
+from verify_package import (ROOT, check_project_notices, check_resources, require,
+                            sha, source_fingerprint, verify as verify_app)
 
 TRIPLE = "x86_64-pc-windows-msvc"
 TARGET = ROOT / "target"
@@ -117,10 +119,15 @@ def source_files():
     files = {"README.md": (RUST / "DEVELOPER_KIT.md").read_bytes()}
     for name in ("host-sdk/include/rustcapx_host.h", "host-sdk/README.md",
                  "host-sdk/examples/host_loop.c", "host-sdk/tests/abi.c",
-                 "vulkan-pacer/README.md", "vulkan-pacer/rustcapx_vulkan_pacer.json"):
+                 "vulkan-pacer/README.md", "vulkan-pacer/rustcapx_vulkan_pacer.json",
+                 "notices/vulkan-headers-LICENSE.txt"):
         path = RUST / name
         require(path.resolve(strict=True) == path and path.is_file(), f"Missing or linked kit source {name}")
         files[name] = path.read_bytes()
+    # vk_layer.h declarations live in interface.rs outside the ash dependency.
+    require(sha(files["notices/vulkan-headers-LICENSE.txt"])
+            == PROJECT_LICENSES["rust/notices/vulkan-headers-LICENSE.txt"],
+            "Different Vulkan-Headers Apache license")
     manifests = [p for p in files if p.startswith("vulkan-pacer/") and p.endswith(".json")]
     require(len(manifests) == 1 and manifests[0].count("/") == 1, "Expected one layer manifest")
     layer = json.loads(files[manifests[0]])["layer"]
@@ -226,6 +233,7 @@ def expected_exports(name, header):
 def check_notices(files):
     def rows(name):
         return list(csv.DictReader(io.StringIO(files[name].decode()), delimiter="\t"))
+    check_project_notices(files["LICENSE"], files["THIRD-PARTY-LICENSES.txt"].decode("utf-8"), ROOT)
     items = rows("SDK-DEPENDENCIES.tsv")
     supplied = {(r["name"], r["version"]) for r in rows("DEPENDENCIES.tsv") if r["license files"]}
     locked = {(p["name"], p["version"]) for p in tomllib.loads(files["Cargo.lock"].decode())["package"]
@@ -245,7 +253,7 @@ def check_notices(files):
 def inspect(files):
     expected = source_files()
     for name, content in expected.items():
-        require(files[name] == content, f"{name} changed")
+        require(files.get(name) == content, f"{name} changed")
     required = set(expected) | set(NOTICES) | {"SDK-DEPENDENCIES.tsv", "BUILD.json",
                 "host-sdk/rustcapx_host.dll.lib", "SHA256SUMS.txt"}
     required.update(f"{folder}/{name}.dll" for name, folder in DLLS.items())

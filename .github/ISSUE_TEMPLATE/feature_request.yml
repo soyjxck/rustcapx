@@ -5,7 +5,7 @@ body:
     attributes:
       value: |
         Check existing requests first. Keep recordings, private paths and credentials out of this public form.
-        Report suspected vulnerabilities privately using SECURITY.md.
+        For suspected vulnerabilities or data disclosure, follow the [private reporting instructions](https://github.com/soyjxck/rustcapx/security/policy#report-privately).
   - type: textarea
     id: goal
     attributes:

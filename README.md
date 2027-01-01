@@ -14,7 +14,7 @@ Record frame times, compare runs and watch a live HUD on Windows. No RTSS, drive
 &nbsp;
 <a href="https://ko-fi.com/soyjack"><img src="docs/media/kofi.svg" height="42" alt="Support RustCapX on Ko-fi"></a>
 
-[![Source preview 0.5.0](https://img.shields.io/badge/source%20preview-0.5.0-ff8974?labelColor=282C34)](CHANGELOG.md)
+[![Source preview 0.5.1](https://img.shields.io/badge/source%20preview-0.5.1-ff8974?labelColor=282C34)](CHANGELOG.md)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D6?labelColor=282C34)](#get-started)
 [![Rust and egui](https://img.shields.io/badge/Rust-egui-b75e31?labelColor=282C34)](rust/Cargo.toml)
 [![License MIT](https://img.shields.io/badge/license-MIT-298168?labelColor=282C34)](LICENSE)
@@ -32,7 +32,7 @@ The example above averages **125.4 FPS**, yet the longest frame interval takes *
 
 ## Get started
 
-**RustCapX 0.5.0 is a source preview.** Build it from [soyjxck/rustcapx](https://github.com/soyjxck/rustcapx). There’s no public Windows download yet. Already using RustCap? [Upgrade manually once](rust/README.md#upgrading-to-rustcapx) to keep your settings and recordings.
+**RustCapX 0.5.1 is a source preview.** Build from source below or check [GitHub Releases](https://github.com/soyjxck/rustcapx/releases) for portable builds. If a release has no Windows ZIP, use the source instructions. Already using RustCap? [Upgrade manually once](rust/README.md#upgrading-to-rustcapx) to keep your settings and recordings.
 
 On Windows x64, install stable [Rust](https://rustup.rs/) with the MSVC toolchain, the Visual Studio C++ build tools and a Windows SDK. The desktop needs OpenGL. Open PowerShell at the root of the extracted source or checkout and run the following command.
 
@@ -74,7 +74,7 @@ You can also save a screenshot or video of a selected window or show sensor read
 | Frame generation and latency | Present calls alone cannot establish displayed FPS or input latency. **Frame delivery** shows which measurements your source actually provides. |
 | Frame limiting | [Request a limit at launch](rust/README.md#limit-a-compatible-game) for supported Source, Godot or DXVK titles. Changing the reference FPS in Analysis only changes the comparison budget. |
 
-See [what was tested on Windows](RUST_MIGRATION.md#updated-standalone-preview-30-december-2026). Keep game protections enabled. Check the game's rules before using monitoring tools.
+See [test results by version](RUST_MIGRATION.md#rtx-4090-validation-plan) and the [Windows tester checklist](rust/WINDOWS_VALIDATION.md#public-tester-checklist). Keep game protections enabled. Check the game's rules before using monitoring tools.
 
 ## Updates
 
@@ -82,7 +82,7 @@ Open **Settings → Updates**. **Manual** is the default. Use **Check for update
 
 With the complete portable package, choose **Download and verify** followed by **Install and restart**. For automatic downloads and installation when you quit, select **Install on exit**. RustCapX verifies each update with its built-in public key and keeps a backup. No paid Windows signing certificate is required.
 
-Running directly from Cargo lets you check for updates only. See [first install and recovery](rust/README.md#updates-and-recovery).
+GitHub prereleases require a manual download. The updater checks regular releases only. Running directly from Cargo lets you check for updates only. See [first install and recovery](rust/README.md#updates-and-recovery).
 
 ## Analyze an existing recording
 
@@ -111,6 +111,6 @@ The workspace builds independently of CapFrameX. See [offline verification](rust
 
 ## Origins and licenses
 
-RustCapX is an independent Rust rewrite based on the public [CapFrameX source](https://github.com/CXWorld/CapFrameX/tree/46f7632635c42618b958417e90d0a9fd4fa02134). The original MIT notice is preserved in [LICENSE](LICENSE). RustCapX has no affiliation with the Rust Project, Rust Foundation, Facepunch or CapFrameX.
+RustCapX is an independent Rust rewrite based on the public [CapFrameX source](https://github.com/CXWorld/CapFrameX/tree/46f7632635c42618b958417e90d0a9fd4fa02134). The [MIT license](LICENSE) retains the original copyright. The [historical notices](rust/notices/capframex-NOTICE.txt) cover components of the original application. See the [distribution guide](rust/PACKAGING.md#where-rustcapx-ends) for what this build includes. RustCapX has no affiliation with the Rust Project, Rust Foundation, Facepunch or CapFrameX.
 
 Public tests use original synthetic inputs. The [fonts](rust/fonts/README.md) and [dependency notices](rust/notices/) have their own terms. See [redistribution review](rust/REDISTRIBUTION.md) before sharing a build.

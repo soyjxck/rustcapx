@@ -85,11 +85,23 @@ The build writes `target\release\rustcapx_vulkan_pacer.dll`. Copy the manifest b
 
 They cover the negotiation, the loader's `pNext` chain, failed creations, lookups with and without a limit, several instances, devices and queues, results of presents, the order of a teardown, locks during a wait and limiters that fail.
 
+## Loader interface credits
+
+RustCapX adapts selected declarations in the Khronos
+[`vk_layer.h` header](https://github.com/KhronosGroup/Vulkan-Headers/blob/b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2/include/vulkan/vk_layer.h)
+to Rust using ash types, Rust field names and a shared structure for the two
+link-info prefixes. The reference matches the Vulkan SDK 1.4.341.1 header
+after line-ending normalization. Retain these credits and the
+[Apache License 2.0](../notices/vulkan-headers-LICENSE.txt) with the layer.
+
+- Copyright 2015-2023 The Khronos Group Inc.
+- Copyright 2015-2023 Valve Corporation
+- Copyright 2015-2023 LunarG, Inc.
+
 ## Sources
 
 - [LoaderLayerInterface.md](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderLayerInterface.md): the rules for layers, their manifest and the negotiation
 - [LoaderApplicationInterface.md](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderApplicationInterface.md) and [LoaderInterfaceArchitecture.md](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderInterfaceArchitecture.md): explicit layers and the loader's variables
-- [vk_layer.h](https://github.com/KhronosGroup/Vulkan-Headers/blob/main/include/vulkan/vk_layer.h) (Apache-2.0): the structures in `interface.rs`, compared with the header of SDK 1.4.341
 - [loader.c](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/loader/loader.c) and [trampoline.c](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/loader/trampoline.c): the chains that the tests imitate, and when the dispatch pointers are set
 - [Vulkan specification](https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html): `vkQueuePresentKHR`, and what the two lookups return
 - [ash 0.38](https://docs.rs/ash/0.38.0+1.3.281/ash/): the bindings

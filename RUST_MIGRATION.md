@@ -1,6 +1,6 @@
 # Migrating from CapFrameX to RustCapX
 
-RustCapX 0.5.0 is a Windows x64 source preview. You can keep your existing CapFrameX installation and try RustCapX with copies of your recordings. The two apps have separate settings. RustCapX can capture frame times, analyze runs and display a floating HUD without RTSS.
+RustCapX 0.5.1 is a Windows x64 source preview. You can keep your existing CapFrameX installation and try RustCapX with copies of your recordings. The two apps have separate settings. RustCapX can capture frame times, analyze runs and display a floating HUD without RTSS.
 
 **The closest match is CapFrameX’s Hook-Free overlay.** The RustCapX desktop draws a separate window. It cannot force a HUD into exclusive fullscreen or apply a frame cap or scanline sync to an arbitrary game.
 
@@ -39,9 +39,9 @@ The file limit is 512 MiB per input. See [storage, export and upgrade notes](rus
 
 ## Coverage and remaining differences
 
-| CapFrameX workflow | RustCapX 0.5.0 |
+| CapFrameX workflow | RustCapX 0.5.1 |
 | --- | --- |
-| Hook-Free HUD | **Overlay → Set up game HUD** enables a click-through window and selects **Monitor only**. Choose a display in the editor. **Large view** uses RustCapX’s main window on a second display. |
+| Hook-Free HUD | **Overlay → Set up game HUD** enables a click-through window and selects **Monitor only**. Choose a display in the editor. **Companion** opens a separate dashboard. **Large view** uses RustCapX’s main window on a second display. |
 | Integrated DirectX or Vulkan overlay | Exclusive fullscreen or protected surfaces may hide the desktop HUD. A cooperating host can draw the [SDK overlay](rust/host-sdk/README.md) itself. The [Vulkan layer](rust/vulkan-pacer/README.md) provides pacing only. |
 | RTSS frame limit | [Compatible games](rust/README.md#limit-a-compatible-game) can receive a launch option for Source, Godot or DXVK. Other games need their own limiter or a driver setting. The sidebar **Ref. FPS** sets the analysis budget. |
 | Capture without an overlay | Leave **External overlay** off. [Native Windows](rust/README.md#live-capture-on-windows) listens for Direct3D 9 and DXGI Present calls. For other graphics paths, try a separately installed, trusted PresentMon 2 console and verify that it reports the required data. |
@@ -94,6 +94,31 @@ RustCapX builds its own [overlay renderer](rust/src/overlay.rs) and [layout read
 
 ## RTX 4090 validation plan
 
+Use the [public tester checklist](rust/WINDOWS_VALIDATION.md#public-tester-checklist) for **0.5.1**. The results below belong to earlier builds. Repeat the shortcut sequence on the new package. A second display and a clean Windows desktop installation remain untested.
+
+### RustCapX 0.5.0, 1 January 2027
+
+The rename build (`5531d7a`) opened the Harbor example in both themes and started with existing preferences. The local package passed all 15 file checks, project signature verification and CLI and MCP smoke tests. The old and new CLIs returned identical metrics and pacing for all 56 intervals in a saved 57-frame test-window recording. This checked file compatibility. No public update download was exercised.
+
+In a separate test of the same build, a tester used the physical shortcuts with RustCapX minimized and the *Trails from Zero* title screen in focus. **Alt+O** opened the HUD. **F11** started recording and a second **F11** stopped it after 0.94 seconds. The HUD disappeared during capture, returned after saving and closed with **Alt+O**. The game retained focus and the trace closed. One file matched the game process, with 110 DXGI calls, 109 positive intervals, no failed calls and no reported event or buffer loss. This verified the HUD window state and manual stop. It did not measure legibility, automatic stop, gameplay or overhead.
+
+### RustCap 0.4.1, 1 January 2027
+
+These checks used one Windows installation with an RTX 4090 and one physical display (build `98dc0c1`).
+
+| Target | Observation | Limit |
+| --- | --- | --- |
+| *Trails from Zero* title screen, 3840 × 2160 | Capture by PID recorded 464 DXGI calls on one swap chain in four seconds, with no failed calls or reported event or buffer loss. | Another window had focus. Gameplay and in-game HUD visibility remain untested by this run. |
+| Focused D3D11 test window | Monitoring opened the HUD. Recording hid it, saved 57 frames in two seconds and resumed monitoring. Dismissal closed the trace. | Messages went directly to the registered Alt+F21 and F11 handlers. This bypassed physical keys and the default Alt+O binding. |
+| Minimized replay over a test window | All nine hit tests reached the host in each mode (500 × 300 windowed and 3840 × 2160 borderless). The HUD never took focus. | These were window hit tests. Physical clicks in a game still need checking. |
+| D3D12 test window | The host and native CLI agreed on 84 calls and 83 intervals over six seconds. | One instrumented host. |
+| Vulkan test window | The host logged 118 successful submissions over its lifetime. Native capture saw 70 DXGI calls during four seconds. | The windows differed in time. This was indirect DXGI observation, so the counts cannot establish Vulkan coverage or losses. |
+| DXGI test window with both collectors | Native and PresentMon matched 168 of 168 calls over 5.839 shared seconds. The maximum absolute interval difference was 0.0032 ms. | Both ran concurrently. Automatic fallback and display timing were outside this comparison. |
+
+Six separate two-second replay samples on a lightweight host gave median rates of 28.93 Present calls/s with the HUD off and 28.77 with it on. CPU accounting was coarse and only five of nine points hit the host in the last sample. These samples cannot quantify game overhead or establish a regression.
+
+Eight isolated 0.4.0 → 0.4.1 update cases covered restart, backup restoration, rollback, busy-state refusal and tamper rejection using local transfers on the same Windows installation.
+
 ### Updated standalone preview, 30 December 2026
 
 The following checks used local Windows x64 builds from before the rename to RustCapX. They establish what was measured on one machine. They do not qualify every game, driver or display mode.
@@ -123,6 +148,6 @@ Use the [Windows validation worksheet](rust/WINDOWS_VALIDATION.md#rtx-4090-works
 
 ## Offline checks
 
-The [offline verification guide](rust/README.md#offline-verification) uses nine [synthetic recordings](fixtures/synthetic/recordings/). The preview passed 1,584 independent checks across 4,433 frames. The [source bundle](rust/SOURCE_BUNDLE.md) includes the generator. Original third-party recordings and layouts are unnecessary for these checks.
+The [offline verification guide](rust/README.md#offline-verification) uses nine [synthetic recordings](fixtures/synthetic/recordings/). The RustCapX 0.5.0 package passed 1,584 independent checks across 4,433 frames. The [source bundle](rust/SOURCE_BUNDLE.md) includes the generator. Original third-party recordings and layouts are unnecessary for these checks.
 
 Two local builds of the same revision on one machine produced byte-identical unsigned Windows ZIPs with LLVM-MinGW UCRT. One build used a fresh checkout and an empty build directory. For another build, follow the [package verification steps](rust/PACKAGING.md#compare-two-builds) and keep the source unchanged between packaging and verification.

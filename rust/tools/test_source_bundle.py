@@ -44,7 +44,9 @@ dependencies = ["rustcapx"]
 def workspace():
     """The files of a small checkout with everything that a bundle needs."""
     files = {name: f"{name}\n".encode() for name in bundle.REQUIRED - {bundle.MANIFEST}}
-    files.update({name: (Path(__file__).resolve().parents[2] / name).read_bytes() for name in (*bundle.FONTS, *bundle.SCREENSHOTS)})
+    root = Path(__file__).resolve().parents[2]
+    for name in (*bundle.FONTS, *bundle.SCREENSHOTS, *bundle.PROJECT_LICENSES):
+        files[name] = (root / name).read_bytes()
     files.update({
         "Cargo.toml": b'[workspace]\nmembers = ["rust", "rust/host-sdk"]\n',
         "Cargo.lock": LOCK,
@@ -246,7 +248,7 @@ class Archive(unittest.TestCase):
         self.refuse(bundle.pack(NAME, changed), bundle.MANIFEST)
         added = {**self.files, "rust/src/added.rs": b"// added\n"}
         self.refuse(bundle.pack(NAME, added), bundle.MANIFEST)
-        for name in ("LICENSE", "rust/src/rustcapx_cli.rs", "rust/src/rustcapx_mcp.rs",
+        for name in (*bundle.PROJECT_LICENSES, "rust/src/rustcapx_cli.rs", "rust/src/rustcapx_mcp.rs",
                      "rust/host-sdk/include/rustcapx_host.h",
                      "rust/vulkan-pacer/rustcapx_vulkan_pacer.json",
                      "fixtures/synthetic/recordings/SyntheticShort.csv"):
@@ -254,6 +256,12 @@ class Archive(unittest.TestCase):
             self.refuse(bundle.pack(NAME, files), f"missing:\n  {name}")
         del self.files[bundle.MANIFEST]
         self.refuse(bundle.pack(NAME, self.files), "missing")
+
+    def test_recomputed_manifest_cannot_hide_a_changed_upstream_license(self):
+        for name in bundle.PROJECT_LICENSES:
+            with self.subTest(name=name):
+                changed = complete({**self.files, name: b"Missing credit"})
+                self.refuse(bundle.pack(NAME, changed), "upstream license contents")
 
     def test_the_folder_carries_the_version(self):
         name = "rustcapx-9.9.9-source"

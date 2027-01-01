@@ -6,7 +6,18 @@ The validation scripts and migration notes are in the [source bundle](SOURCE_BUN
 
 For a game with the floating overlay off and on, use the separate [HUD comparison](#compare-hud-off-and-on) and [game compatibility worksheet](#game-compatibility-worksheet).
 
-**Status on 30 December 2026** · Local RTX 4090 tests covered a lightweight D3D11 program with timed Present calls, native capture, a comparison with PresentMon, multiple swap chains and a click-through overlay in windowed and 3840×2160 borderless modes. See `RUST_MIGRATION.md` in the source root for the test results. The [game worksheet](#rtx-4090-worksheet) remains open. The test program cannot establish game compatibility, exclusive fullscreen visibility, VRR, frame generation or input latency.
+**RustCapX 0.5.1 test plan** · The [earlier results](../RUST_MIGRATION.md#rtx-4090-validation-plan) cover several builds. RustCap 0.4.1 captured 464 DXGI calls in four seconds on the *Trails from Zero* title screen while another window had focus. Its HUD, shortcut and paired collector checks used test windows. RustCapX 0.5.0 also passed a physical Alt+O and F11 test on the focused title screen. A second F11 stopped recording at 110 frames, monitoring resumed and Alt+O closed the HUD. Neither result qualifies 0.5.1 for gameplay, exclusive fullscreen, VRR, frame generation, input latency or overhead.
+
+## Public tester checklist
+
+Use any supported Windows x64 PC. Mark each item **pass**, **fail**, **blocked** or **not run**. A replay is enough for the first checks. Only try live capture where permitted. If tracing is denied, report the error and skip the live steps.
+
+- [ ] **Clean Windows start.** On a separate Windows installation without an existing profile, extract the complete trusted ZIP into a fresh writable folder. Record the version and build target from `BUILD-INFO.txt`. Launch `.\rustcapx.exe --portable` as a standard user. Check that Harbor opens, switch themes, exit and relaunch the same way. Verify the theme persists and settings stay in `RustCapX-Data`. Flag any missing runtime or graphics error.
+- [ ] **Replay.** Close the app and run `.\rustcapx.exe --portable --demo-hud`. Check that the HUD updates with the main window minimized and clicks reach the window beneath. Exit and reopen normally in portable mode before testing keys.
+- [ ] **Physical keys in a game.** Enable **Overlay → Game shortcut** and **Settings → Session controls → Global hotkeys**. Note any registration conflict. Minimize RustCapX, focus a permitted windowed or borderless game and physically press **Alt+O**. Check the HUD updates without taking focus. Press **F11** once and keep the game focused for the default 20 seconds. Expect the HUD to hide during recording and monitoring to resume after saving. Repeat with a second **F11** to stop early. Press **Alt+O** to dismiss monitoring. Check both files in **Library** for the renderer, duration and frames. Monitoring alone should add no file.
+- [ ] **Second physical display.** Use an extended desktop and record both resolutions and scaling factors. In **Capture** or **Overlay**, choose the other screen under **Companion**. Start replay or monitoring separately. Minimize the main window and check placement, readability, updates and game focus. Close the companion and check the session continues. During replay, reopen it and disconnect that display if practical. The companion should close without moving onto the first screen. Test **Large view** separately by moving the main window to display two during replay and pressing **Esc** to return.
+- [ ] **Update and recovery.** Use a disposable portable copy with a backed-up profile and a sample recording. If a newer regular release with a signed ZIP is available, follow [Updates and recovery](README.md#updates-and-recovery). Verify discovery, download, restart, version, preferences and reopening the sample. Test restoration in a fresh folder with the verified earlier package and copied profile. Mark unavailable steps **not run**. Prereleases are skipped.
+- [ ] **Report the result.** Include the build, Windows version, GPU and driver, steps, expected and actual behavior, and any error text. For live tests add the [game worksheet](#game-compatibility-worksheet) and distinguish title screen from gameplay. Keep originals private and redact paths, account names and identifying labels from shared material.
 
 ## Try it without a game
 
@@ -217,7 +228,7 @@ The desktop HUD uses a separate window. It may be hidden in exclusive fullscreen
 
 ## RTX 4090 worksheet
 
-The rows below cover game qualification. The Windows smoke test described in `RUST_MIGRATION.md` under **What the Windows smoke test covered** used a small local window. It covered target exit, interruption of an individual recorder, a second recording and exact trace cleanup separately from these game checks. Record one row at a time and keep the originals beside the JSON report.
+The rows below are blank tests for 0.5.1. The Windows smoke test described in `RUST_MIGRATION.md` under **What the Windows smoke test covered** used a small local window. It covered target exit, interruption of an individual recorder, a second recording and exact trace cleanup separately from these game checks. Record one row at a time and keep the originals beside the JSON report.
 
 | Test | Look for | Result |
 |---|---|---|
@@ -229,7 +240,7 @@ The rows below cover game qualification. The Windows smoke test described in `RU
 | Both with `--sensors` | GPU readings from NVML, coverage near 100% | Not run |
 | A capture using only `--logical-cpu` | Individual processor tracks, no GPU reads, and a heat map on replay | Not run |
 | `--hwinfo` with an existing feed, then with sharing unavailable | Distinct readings when available, gaps and warnings otherwise | Not run |
-| A Vulkan game | Native finds no frame and says what can cause it, PresentMon reports the API `Other` | Not run |
+| A Vulkan game | Record whether native sees indirect DXGI calls or no frames. Check the PresentMon stream and API label separately. | Not run |
 | An account without trace rights | A clear error and no file | Not run |
 | Three runs each without and with a collector | The game's own benchmark result stays within the spread of repeated runs | Not run |
 

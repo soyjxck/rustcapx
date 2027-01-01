@@ -1,0 +1,51 @@
+PresentMon reference materials
+
+RustCapX uses PresentMon documentation, event descriptions and CSV semantics
+for interoperability. The Windows package does not include the PresentMon
+console, service or drivers.
+
+https://github.com/GameTechDev/PresentMon
+References and original copyright lines
+
+v1.7.0, PresentData/ETW/Microsoft_Windows_DXGI.h
+Copyright 2020 Intel Corporation
+
+v1.9.2, README.md (CSV columns)
+Copyright (C) 2017-2022 Intel Corporation
+
+v2.2.0, PresentMon/OutputThread.cpp and PresentMon/CsvOutput.cpp
+Copyright (C) 2017-2024 Intel Corporation
+
+Revision aa8aef7d0b206c59b1ca9c5af7d276bf76da7c54
+PresentData/ETW/Microsoft_Windows_DXGI.h
+Copyright (C) 2017-2024 Intel Corporation
+
+PresentData/PresentMonTraceConsumer.cpp
+Copyright (C) 2017-2026 Intel Corporation
+Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved
+
+PresentMon/OutputThread.cpp and PresentMon/CsvOutput.cpp
+Copyright (C) 2017-2024 Intel Corporation
+Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved
+
+PresentMon MIT license (LICENSE.txt at the revision above)
+
+Copyright (C) 2017-2024 Intel Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom
+the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES
+OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
+OR OTHER DEALINGS IN THE SOFTWARE.
