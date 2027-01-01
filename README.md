@@ -10,11 +10,11 @@ Record frame times, compare runs and watch a live HUD on Windows. No RTSS, drive
 
 <a href="#get-started"><img src="docs/media/start.svg" height="42" alt="Get started"></a>
 &nbsp;
-<a href="rust/PACKAGING.md#build-the-zip"><img src="docs/media/portable.svg" height="42" alt="Build a portable ZIP"></a>
+<a href="https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1"><img src="https://img.shields.io/badge/Download-Windows%20x64-ff8974?style=for-the-badge&amp;labelColor=282C34" height="38" alt="Download the Windows x64 beta"></a>
 &nbsp;
 <a href="https://ko-fi.com/soyjack"><img src="docs/media/kofi.svg" height="42" alt="Support RustCapX on Ko-fi"></a>
 
-[![Source preview 0.5.1](https://img.shields.io/badge/source%20preview-0.5.1-ff8974?labelColor=282C34)](CHANGELOG.md)
+[![Portable beta 0.5.1](https://img.shields.io/badge/beta-0.5.1-ff8974?labelColor=282C34)](CHANGELOG.md)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D6?labelColor=282C34)](#get-started)
 [![Rust and egui](https://img.shields.io/badge/Rust-egui-b75e31?labelColor=282C34)](rust/Cargo.toml)
 [![License MIT](https://img.shields.io/badge/license-MIT-298168?labelColor=282C34)](LICENSE)
@@ -32,7 +32,9 @@ The example above averages **125.4 FPS**, yet the longest frame interval takes *
 
 ## Get started
 
-**RustCapX 0.5.1 is a source preview.** Build from source below or check [GitHub Releases](https://github.com/soyjxck/rustcapx/releases) for portable builds. If a release has no Windows ZIP, use the source instructions. Already using RustCap? [Upgrade manually once](rust/README.md#upgrading-to-rustcapx) to keep your settings and recordings.
+**[Download the Windows x64 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1)** and follow the verification steps on the release page. Extract the entire ZIP into a writable folder, then run `rustcapx.exe` or `.\rustcapx.exe --portable`. The ZIP carries a project signature. Windows may warn about an unknown publisher. This prerelease requires a manual download.
+
+Already using RustCap? [Upgrade manually once](rust/README.md#upgrading-to-rustcapx) to keep your settings and recordings. You can also [build a portable ZIP](rust/PACKAGING.md#build-the-zip) or run from source.
 
 On Windows x64, install stable [Rust](https://rustup.rs/) with the MSVC toolchain, the Visual Studio C++ build tools and a Windows SDK. The desktop needs OpenGL. Open PowerShell at the root of the extracted source or checkout and run the following command.
 
