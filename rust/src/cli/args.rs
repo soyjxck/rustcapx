@@ -85,7 +85,7 @@ Examples:
   rustcapx-cli capture --presentmon C:\\Tools\\PresentMon.exe --pid 4242 --duration 60 --sensors --output pm.json
   rustcapx-cli capture --try-native-first --presentmon C:\\Tools\\PresentMon.exe --pid 4242 --duration 60 --output auto.json";
 
-/// Analyze, edit, export and record frame captures
+/// RustCapX CLI — Record, analyze, edit and export frame times
 ///
 /// Results go to standard output, notes and progress to standard error. The captures a command
 /// reads stay unchanged. A command that writes needs the name of a new file and refuses one that

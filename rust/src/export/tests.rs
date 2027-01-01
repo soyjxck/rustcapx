@@ -189,6 +189,7 @@ fn a_report_is_a_complete_page() {
         assert!(html.starts_with("<!doctype html>\n<html lang=\"en\">"));
         assert!(html.ends_with("</html>\n"));
         assert_well_formed(&html);
+        assert!(html.contains(include_str!("../../../docs/site/mark.svg")));
         for part in [
             "Example game",
             "game.exe",
@@ -329,6 +330,8 @@ fn text_of_a_record_stays_text() {
 #[test]
 fn a_report_needs_no_network() {
     let html = html(&record(), Timing::Present).unwrap();
+    // The embedded SVG's XML namespace identifies its format and makes no request.
+    let html = html.replace(r#" xmlns="http://www.w3.org/2000/svg""#, "");
     for source in [
         "://", "url(", "@import", "<link", "<iframe", "<object", "<form", " src=",
     ] {

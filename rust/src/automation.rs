@@ -36,7 +36,7 @@ pub fn run(paths: &[PathBuf]) -> Result<()> {
 #[command(
     name = "rustcapx-mcp",
     version,
-    about = "Analyze selected frame recordings via local MCP over stdio"
+    about = "RustCapX MCP server — Analyze selected frame recordings over stdio"
 )]
 struct Options {
     /// Explicit files to serve, in session order.

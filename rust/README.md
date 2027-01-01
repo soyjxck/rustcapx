@@ -2,7 +2,7 @@
 
 Project source is [soyjxck/rustcapx](https://github.com/soyjxck/rustcapx). Check `BUILD-INFO.txt` in the portable package for the build target and Windows Authenticode status.
 
-**Windows x64 preview** · Rust desktop, CLI and read-only analysis over standard input and output. The original public CapFrameX code at `46f7632635c42618b958417e90d0a9fd4fa02134` is the reference for file compatibility and measurements.
+**Windows x64 beta** · RustCapX includes a desktop app, a CLI and an MCP server. The MCP server is read-only by default. The original public CapFrameX code at `46f7632635c42618b958417e90d0a9fd4fa02134` is the reference for file compatibility and measurements.
 
 The desktop measures frame timing, simulates pacing and tests timer accuracy. The target in Analysis is a reference for computing lateness. Compatible games can receive a frame limit at launch. Developer integrations can use the Rust API, C interface or explicit Vulkan pacing layer. Moving a slider in this UI never sets a system or game profile.
 
@@ -79,7 +79,7 @@ For [MCP](#local-mcp-server), change the client command to `rustcapx-mcp.exe`, k
 
 Open **Settings → Updates**. **Check for updates** works on demand. The complete portable package supports automatic installation, even when its filename ends in `-x64-unsigned-preview.zip`. Here `unsigned` refers to the Windows executables. RustCapX verifies a separate project signature on every update ZIP. This works without a paid Windows certificate.
 
-**First install.** This source preview has no public Windows download yet. [Build the portable ZIP](PACKAGING.md#build-the-zip) from a trusted checkout and extract the whole package into a fresh, writable local folder outside Cargo’s `target` directory. Running a standalone executable from Cargo lets you check for releases only. For an earlier preview, follow the [one-time upgrade steps](#upgrading-to-rustcapx).
+**First install.** [Download the 0.5.1 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1) and follow the verification steps on the release page, or [build the portable ZIP](PACKAGING.md#build-the-zip) from a trusted checkout. Extract the whole package into a fresh, writable local folder outside Cargo’s `target` directory. Running a standalone executable from Cargo lets you check for releases only. For an earlier preview, follow the [one-time upgrade steps](#upgrading-to-rustcapx).
 
 | Choice | What happens |
 | --- | --- |

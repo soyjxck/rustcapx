@@ -45,6 +45,7 @@ ROOT_FILES = {
     "Cargo.toml", "Cargo.lock", "LICENSE", "README.md", "RUST_MIGRATION.md",
     "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md",
     "docs/media/header.svg", "docs/media/start.svg", "docs/media/portable.svg", "docs/media/kofi.svg",
+    "docs/media/coffee.svg", ".github/FUNDING.yml",
     ".gitignore", ".gitattributes", ".github/workflows/rust.yml", ".github/ISSUE_TEMPLATE/bug_report.yml",
     ".github/ISSUE_TEMPLATE/feature_request.yml", ".github/PULL_REQUEST_TEMPLATE.md",
     "docs/.nojekyll", "docs/index.html", "docs/site/style.css", "docs/site/site.js",

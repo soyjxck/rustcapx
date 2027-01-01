@@ -1,6 +1,6 @@
 # Migrating from CapFrameX to RustCapX
 
-RustCapX 0.5.1 is a Windows x64 source preview. You can keep your existing CapFrameX installation and try RustCapX with copies of your recordings. The two apps have separate settings. RustCapX can capture frame times, analyze runs and display a floating HUD without RTSS.
+[RustCapX 0.5.1 for Windows x64](https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1) is available as a beta. You can keep your existing CapFrameX installation and try RustCapX with copies of your recordings. The two apps have separate settings. RustCapX can capture frame times, analyze runs and display a floating HUD without RTSS.
 
 **The closest match is CapFrameX’s Hook-Free overlay.** The RustCapX desktop draws a separate window. It cannot force a HUD into exclusive fullscreen or apply a frame cap or scanline sync to an arbitrary game.
 

@@ -345,18 +345,20 @@ def check_resources(name, payload, pe):
     require(manifest == (ROOT / "rust/windows/application.manifest").read_bytes()
             and b'<requestedExecutionLevel level="asInvoker" uiAccess="false"' in manifest,
             f"{name} unexpected application manifest")
-    if name != "rustcapx.exe":
+    if name == "rustcapx.exe":
+        check_embedded_fonts(payload, ROOT)
+    elif versions[0] == "0.5.1" and 3 not in types and 14 not in types:
+        # Console executables in the published 0.5.1 beta did not carry icons.
         return
-    check_embedded_fonts(payload, ROOT)
     group = read(14)
     sizes = (16, 24, 32, 48, 64, 128, 256)
-    require(struct.unpack_from("<HHH", group) == (0, 1, len(sizes)), "Invalid desktop icon group")
+    require(struct.unpack_from("<HHH", group) == (0, 1, len(sizes)), f"{name} invalid icon group")
     for i, expected in enumerate(sizes):
         w, h, bits, length, ident = struct.unpack_from("<BB4xHIH", group, 6 + 14 * i)
         bitmap = read(3, ident)
         require((w or 256) == (h or 256) == expected and bits == 32 and len(bitmap) == length
                 and struct.unpack_from("<III", bitmap) == (40, expected, 2 * expected),
-                f"Invalid {expected}px desktop icon")
+                f"{name} invalid {expected}px icon")
 
 
 def split_signature(name, payload):

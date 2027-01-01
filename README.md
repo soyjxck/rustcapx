@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/media/header.svg" width="100%" alt="RustCapX — Frame timing and analysis for Windows">
+  <a href="https://soyjxck.github.io/rustcapx/"><img src="docs/media/header.svg" width="100%" alt="RustCapX — Frame timing and analysis for Windows"></a>
 </p>
 
 <div align="center">
@@ -13,13 +13,15 @@ Record frame times, compare runs and watch a live HUD on Windows. No RTSS, drive
 <a href="https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1"><img src="https://img.shields.io/badge/Download-Windows%20x64-ff8974?style=for-the-badge&amp;labelColor=282C34" height="38" alt="Download the Windows x64 beta"></a>
 &nbsp;
 <a href="https://ko-fi.com/soyjack"><img src="docs/media/kofi.svg" height="42" alt="Support RustCapX on Ko-fi"></a>
+&nbsp;
+<a href="https://buymeacoffee.com/soyjack"><img src="docs/media/coffee.svg" height="42" alt="Buy Me a Coffee"></a>
 
 [![Portable beta 0.5.1](https://img.shields.io/badge/beta-0.5.1-ff8974?labelColor=282C34)](CHANGELOG.md)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D6?labelColor=282C34)](#get-started)
 [![Rust and egui](https://img.shields.io/badge/Rust-egui-b75e31?labelColor=282C34)](rust/Cargo.toml)
 [![License MIT](https://img.shields.io/badge/license-MIT-298168?labelColor=282C34)](LICENSE)
 
-[Quick start](#get-started) · [Game support](#will-it-work-with-my-game) · [Updates](#updates) · [User guide](rust/README.md) · [Coming from CapFrameX](RUST_MIGRATION.md)
+[Website](https://soyjxck.github.io/rustcapx/) · [Quick start](#get-started) · [Game support](#will-it-work-with-my-game) · [Updates](#updates) · [User guide](rust/README.md) · [Coming from CapFrameX](RUST_MIGRATION.md)
 
 </div>
 

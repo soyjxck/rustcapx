@@ -90,6 +90,27 @@ mod tests {
     }
 
     #[test]
+    fn website_and_readme_use_the_windows_glyph() {
+        for (leg, fill) in [(false, "white"), (true, "#969ba2")] {
+            let path = strokes(0., 70., 30.)
+                .into_iter()
+                .filter(|(_, accent)| *accent == leg)
+                .map(|([x, y, right, bottom], _)| {
+                    format!("M{x} {y}h{}v{}H{x}z", right - x, bottom - y)
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            let glyph = format!(r#"fill="{fill}" d="{path}""#);
+            for svg in [
+                include_str!("../../docs/site/mark.svg"),
+                include_str!("../../docs/media/header.svg"),
+            ] {
+                assert!(svg.contains(&glyph), "Missing glyph {glyph}");
+            }
+        }
+    }
+
+    #[test]
     fn windows_mark_has_a_counter_and_two_tone_leg() {
         let pixels = rgba(64);
         let point = |x: usize, y: usize| pixels.as_chunks::<4>().0[y * 64 + x];

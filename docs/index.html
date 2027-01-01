@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>RustCapX — Frame time analysis for Windows</title>
+    <title>RustCapX — Frame timing and analysis for Windows</title>
     <meta
       name="description"
       content="Spot stutters that average FPS hides. RustCapX is a free, open-source Windows app for recording frame times, comparing runs and monitoring games."
@@ -28,8 +28,8 @@
       }
       applyAppearance(initialMode);
     </script>
-    <link rel="icon" href="site/mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="site/style.css" />
+    <link rel="icon" href="site/mark.svg?v=2" type="image/svg+xml" />
+    <link rel="stylesheet" href="site/style.css?v=2" />
     <script src="site/site.js" defer></script>
   </head>
   <body id="top">
@@ -40,13 +40,6 @@
       aria-hidden="true"
       xmlns="http://www.w3.org/2000/svg"
     >
-      <symbol id="logo" viewBox="0 0 120 140">
-        <path
-          fill="currentColor"
-          d="M0 0h90v20H0zM0 30h30v20H0zM70 30h40v20H70zM0 60h90v20H0zM0 90h30v20H0zM0 120h30v20H0z"
-        />
-        <path fill="#4b57ec" d="M50 90h40v20H50zM80 120h40v20H80z" />
-      </symbol>
       <symbol id="arrow" viewBox="0 0 20 20">
         <path
           d="M4 16 16 4M5.5 4H16v10.5"
@@ -68,13 +61,14 @@
     <a class="skip" href="#main">Skip to content</a>
     <header>
       <a href="#top" class="brand"
-        ><svg aria-hidden="true"><use href="#logo" /></svg>RustCapX</a
+        ><img src="site/mark.svg?v=2" width="36" height="36" alt="" />RustCapX</a
       >
       <nav aria-label="Main">
         <a href="#analysis">Analysis</a>
         <a href="#support">Game support</a>
         <a href="https://github.com/soyjxck/rustcapx/blob/main/rust/README.md">User guide</a>
         <a href="https://github.com/soyjxck/rustcapx/blob/main/CHANGELOG.md">Changelog</a>
+        <a href="#sponsor">Sponsor</a>
       </nav>
       <div class="utilities">
         <div class="appearance" role="group" aria-label="Website theme" hidden>
@@ -389,11 +383,25 @@
           </details>
         </div>
       </section>
+      <section class="wrap sponsors" id="sponsor" aria-labelledby="sponsor-heading">
+        <div>
+          <h2 id="sponsor-heading">Sponsor RustCapX</h2>
+          <p>If RustCapX helps you, you can support its development.</p>
+        </div>
+        <div class="sponsor-links">
+          <a href="https://ko-fi.com/soyjack">
+            <img src="media/kofi.svg" width="214" height="48" alt="Support RustCapX on Ko-fi" />
+          </a>
+          <a href="https://buymeacoffee.com/soyjack">
+            <img src="media/coffee.svg" width="201" height="48" alt="Buy Me a Coffee" />
+          </a>
+        </div>
+      </section>
     </main>
 
     <footer>
       <a href="#top" class="brand"
-        ><svg aria-hidden="true"><use href="#logo" /></svg>RustCapX</a
+        ><img src="site/mark.svg?v=2" width="36" height="36" alt="" />RustCapX</a
       >
       <a href="#support">Game support</a>
       <a href="https://github.com/soyjxck/rustcapx/blob/main/rust/README.md">User guide</a>

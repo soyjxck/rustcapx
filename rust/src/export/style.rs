@@ -55,8 +55,7 @@ section { padding-top: 2.75rem; }
 .skip:focus { left: 1rem; top: 1rem; }
 
 .brand { display: flex; align-items: center; gap: .6rem; margin: 0 0 1.5rem; font-weight: 650; }
-.brand svg { width: 1.6rem; height: 1.6rem; fill: none; stroke: var(--mid); stroke-width: 4; }
-.brand .first { stroke: var(--accent); }
+.brand svg { width: 2rem; height: 2rem; flex: none; forced-color-adjust: none; }
 .brand span { color: var(--muted); font-weight: 400; }
 .notice {
   max-width: none; margin: 0 0 1.25rem; padding: .7rem 1rem;

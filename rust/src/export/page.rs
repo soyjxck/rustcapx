@@ -30,11 +30,14 @@ const HEAD: &str = r#"<!doctype html>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>"#;
 
-/// The mark of the app, as its window draws it.
-const BRAND: &str = r##"<a class="skip" href="#results">Skip to the results</a>
+// Embed the same SVG as the site. Reports must work without a network or companion files.
+const BRAND: &str = concat!(
+    r##"<a class="skip" href="#results">Skip to the results</a>
 <header class="wrap">
-<p class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path class="first" d="M4 30 8 17"/><path d="M11 30 15 7M18 30 22 13M25 30 29 2"/></svg>RustCapX <span>Frame time report</span></p>
-<h1>"##;
+<p class="brand">"##,
+    include_str!("../../../docs/site/mark.svg"),
+    "RustCapX <span>Frame time report</span></p>\n<h1>",
+);
 
 pub(super) fn render(summary: &Summary) -> String {
     let source = summary.source();

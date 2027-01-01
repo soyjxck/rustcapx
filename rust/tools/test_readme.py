@@ -76,6 +76,10 @@ class ReadmeTests(unittest.TestCase):
                 self.assertIn("docs/" + link.path, files)
             else:
                 self.assertIn(link.fragment, ids)
+        marks = [url for url in html.media if urlsplit(url).path == "site/mark.svg"]
+        self.assertEqual(len(marks), 2)
+        self.assertEqual(marks[0], marks[1])
+        self.assertIn(marks[0], html.links)
         # These paths are resolved by the browser from CSS and the preview toggle.
         styles = files["docs/site/style.css"].decode()
         for asset in re.findall(r'url\("([^"]+)"\)', styles):
@@ -83,6 +87,17 @@ class ReadmeTests(unittest.TestCase):
         for theme in re.findall(r'data-theme="([^"]+)"', page):
             self.assertIn(f"docs/media/analysis-{theme}.png", files)
         self.assertEqual(files["docs/site/OFL-HostGrotesk.txt"], files["rust/fonts/OFL-HostGrotesk.txt"])
+
+    def test_sponsors_match_the_repository_on_the_homepage_and_readme(self):
+        files = source_bundle.collect(source_bundle.ROOT)
+        funding = dict(re.findall(r"^(ko_fi|buy_me_a_coffee): (\w+)$",
+                                  files[".github/FUNDING.yml"].decode(), re.M))
+        for path in ("README.md", "docs/index.html"):
+            html = HeaderLinks()
+            html.feed(files[path].decode())
+            html.close()
+            self.assertIn("https://ko-fi.com/" + funding["ko_fi"], html.links)
+            self.assertIn("https://buymeacoffee.com/" + funding["buy_me_a_coffee"], html.links)
 
     def test_missing_media_wrong_case_and_stale_headings(self):
         files = {

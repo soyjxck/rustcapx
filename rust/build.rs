@@ -181,21 +181,17 @@ fn main() {
         1,
         include_bytes!("windows/application.manifest"),
     );
+    // Explorer and the taskbar should show the same mark for all three programs.
+    icons(&mut common);
     for (bin, description) in [
-        ("rustcapx-cli", "RustCapX command line (preview)"),
-        (
-            "rustcapx-mcp",
-            "RustCapX read-only analysis server (preview)",
-        ),
-        ("rustcapx", "RustCapX desktop (preview)"),
+        ("rustcapx-cli", "RustCapX CLI"),
+        ("rustcapx-mcp", "RustCapX MCP server"),
+        ("rustcapx", "RustCapX"),
     ] {
-        let mut bytes = common.clone();
-        if bin == "rustcapx" {
-            if env::var_os("CARGO_FEATURE_DESKTOP").is_none() {
-                continue;
-            }
-            icons(&mut bytes);
+        if bin == "rustcapx" && env::var_os("CARGO_FEATURE_DESKTOP").is_none() {
+            continue;
         }
+        let mut bytes = common.clone();
         resource(&mut bytes, 16, 1, &version(bin, description, false)); // RT_VERSION
         let path = write_resource(&output, bin, &bytes, gnullvm);
         println!("cargo::rustc-link-arg-bin={bin}={}", path.display());

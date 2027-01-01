@@ -1,6 +1,10 @@
 # RustCapX changelog
 
-## 0.5.1 — Source preview
+## Unreleased
+
+- Use the RustCapX desktop logo on the website, in exported HTML reports and on the CLI and MCP executables.
+
+## 0.5.1 — [Windows x64 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1)
 
 - Keep the close prompt open when a game screenshot or video fails on the same frame as a close request, so the error stays visible.
 - Separate the MIT license from historical CapFrameX notices and verify the attribution files when packaging. Include PresentMon credits in the desktop package and Vulkan header notices in the developer kit.

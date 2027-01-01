@@ -135,9 +135,9 @@ header {
   line-height: 1;
   gap: 10px;
 }
-.brand svg {
-  width: 24px;
-  height: 28px;
+.brand img {
+  width: 36px;
+  height: 36px;
 }
 nav {
   display: flex;
@@ -394,9 +394,9 @@ footer .brand {
   font-size: 20px;
   margin-right: auto;
 }
-footer .brand svg {
-  width: 18px;
-  height: 21px;
+footer .brand img {
+  width: 30px;
+  height: 30px;
 }
 @media (max-width: 1000px) {
   .preview {
@@ -440,9 +440,9 @@ footer .brand svg {
     font-size: 21px;
     gap: 8px;
   }
-  .brand svg {
-    width: 20px;
-    height: 24px;
+  .brand img {
+    width: 30px;
+    height: 30px;
   }
   .repo {
     height: 35px;
@@ -933,6 +933,48 @@ details {
 }
 details p {
   margin: 0 30px 23px 0;
+}
+.sponsors,
+.sponsor-links {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.sponsors {
+  justify-content: space-between;
+  border-top: 1px solid var(--hairline);
+  padding-block: clamp(40px, 5vw, 72px);
+  gap: 24px;
+}
+.sponsors h2 {
+  font-size: clamp(28px, 3vw, 36px);
+  margin-bottom: 8px;
+}
+.sponsors p {
+  color: var(--muted);
+  text-wrap: balance;
+}
+.sponsor-links {
+  flex-wrap: wrap;
+  justify-content: center;
+  flex: none;
+}
+.sponsor-links a {
+  border-radius: 24px;
+}
+.sponsor-links img {
+  display: block;
+  width: auto;
+  height: 46px;
+}
+.sponsor-links a:hover {
+  box-shadow: 0 0 0 3px var(--accent);
+}
+@media (max-width: 945px) {
+  .sponsors {
+    flex-direction: column;
+    text-align: center;
+  }
 }
 footer {
   flex-wrap: wrap;
