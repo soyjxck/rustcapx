@@ -16,10 +16,13 @@ Record frame times, compare runs and watch a live HUD on Windows. No RTSS, drive
 &nbsp;
 <a href="https://buymeacoffee.com/soyjack"><img src="docs/media/coffee.svg" height="42" alt="Buy Me a Coffee"></a>
 
-[![Portable beta 0.5.1](https://img.shields.io/badge/beta-0.5.1-ff8974?labelColor=282C34)](CHANGELOG.md)
-[![Windows x64](https://img.shields.io/badge/Windows-x64-0078D6?labelColor=282C34)](#get-started)
+[![Latest version](https://img.shields.io/github/v/release/soyjxck/rustcapx?include_prereleases&sort=date&label=version&color=3875bf&labelColor=282C34)](https://github.com/soyjxck/rustcapx/releases)
+[![Total release asset downloads](https://img.shields.io/github/downloads/soyjxck/rustcapx/total?label=downloads&color=2278c4&labelColor=282C34)](https://github.com/soyjxck/rustcapx/releases)
+[![GitHub stars](https://img.shields.io/github/stars/soyjxck/rustcapx?style=flat&label=stars&color=e7ac3b&labelColor=282C34)](https://github.com/soyjxck/rustcapx/stargazers)
+[![Open issues](https://img.shields.io/github/issues/soyjxck/rustcapx?label=issues&color=8658bb&labelColor=282C34)](https://github.com/soyjxck/rustcapx/issues)
+[![license MIT](https://img.shields.io/badge/license-MIT-298168?labelColor=282C34)](LICENSE)
+[![Windows x64](https://img.shields.io/badge/Windows-x64-0078D6?labelColor=282C34)](https://github.com/soyjxck/rustcapx/releases)
 [![Rust and egui](https://img.shields.io/badge/Rust-egui-b75e31?labelColor=282C34)](rust/Cargo.toml)
-[![License MIT](https://img.shields.io/badge/license-MIT-298168?labelColor=282C34)](LICENSE)
 
 [Website](https://soyjxck.github.io/rustcapx/) · [Quick start](#get-started) · [Game support](#will-it-work-with-my-game) · [Updates](#updates) · [User guide](rust/README.md) · [Coming from CapFrameX](RUST_MIGRATION.md)
 
