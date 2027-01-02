@@ -3008,7 +3008,7 @@ dependencies = [
 
 [[package]]
 name = "rustcapx"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3036,14 +3036,14 @@ dependencies = [
 
 [[package]]
 name = "rustcapx-host"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "rustcapx",
 ]
 
 [[package]]
 name = "rustcapx-vulkan-pacer"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "ash",
  "rustcapx",

@@ -126,8 +126,14 @@ pub struct Preview {
 }
 #[cfg(feature = "preview")]
 impl Preview {
-    pub fn new([width, height]: [u32; 2]) -> Result<Self> {
+    pub fn new(size: [u32; 2]) -> Result<Self> {
+        Self::scaled(size, 1.)
+    }
+
+    /// Use the native renderer at a given Windows display scale, preserving output size.
+    pub fn scaled([width, height]: [u32; 2], scale: f32) -> Result<Self> {
         use gpui::{AppContext as _, px};
+        ensure!((1.0..=3.0).contains(&scale), "Invalid preview scale");
         ensure!(
             (1..=3840).contains(&width) && (1..=2160).contains(&height),
             "Invalid preview size"
@@ -142,14 +148,14 @@ impl Preview {
             })
             .build();
         cx.update(super::shell::install);
-        let viewport = gpui::size(px(width as f32), px(height as f32));
+        let viewport = gpui::size(px(width as f32 / scale), px(height as f32 / scale));
         let window = cx
             .open_headless_window(viewport, |_, cx| cx.new(|_| gpui::Empty))?
             .into();
         cx.platform()
             .window(window)
             .ok_or_else(|| anyhow::anyhow!("Preview window closed"))?
-            .simulate_scale_factor_change(1.);
+            .simulate_scale_factor_change(scale);
         Ok(Self { cx, window })
     }
     pub fn render(&mut self, mut app: Desktop) -> Result<RgbaImage> {

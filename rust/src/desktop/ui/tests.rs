@@ -293,7 +293,7 @@ fn a_section_says_whether_it_is_open_and_looks_unlike_a_button() {
     let heading = screen.control(title);
     assert_eq!(heading.is_expanded(), Some(false));
     let at = center(&heading);
-    let edge = screen.read(|app| Palette::new(app.prefs.appearance).outline);
+    let edge = screen.read(|app| glass::button_edge(Palette::new(app.prefs.appearance), false));
     let outlined = |screen: &mut Screen, node: &Node| {
         let at = node.bounds().unwrap();
         screen.view.update(|window, _| {
@@ -399,7 +399,26 @@ fn buttons_fields_and_the_ring_stand_out_from_everything_around_them() {
         }
         // The gap lies between the ring and whatever fill the control has.
         assert!(contrast(p.gold, p.bg) >= 3., "{mode:?} ring and gap");
-        assert!(contrast(p.raised, p.bg) >= 1.1, "{mode:?} metric tile");
+        for stop in glass::button_tint(p, true) {
+            assert!(contrast(p.on_selected, gpui::rgba(stop).into()) >= 4.5);
+        }
+    }
+}
+
+#[test]
+fn glass_keeps_metrics_readable_over_the_whole_workspace() {
+    for mode in [Appearance::Dark, Appearance::Light] {
+        let p = Palette::new(mode);
+        let wash = glass::wash(p.dark);
+        for (_, _, pixel) in wash.enumerate_pixels() {
+            let under: Hsla = gpui::rgba(u32::from_be_bytes(pixel.0)).into();
+            for stop in glass::metric_tint(p) {
+                let tile = under.blend(gpui::rgba(stop).into());
+                for ink in [p.text, p.muted] {
+                    assert!(contrast(ink, tile) >= 4.5, "{mode:?} metric on {pixel:?}");
+                }
+            }
+        }
     }
 }
 

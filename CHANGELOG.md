@@ -1,5 +1,14 @@
 # RustCapX changelog
 
+## 0.6.1 — [Windows x64 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.1)
+
+[Download this beta manually](README.md#get-started), including when upgrading from 0.6.0. Verify the ZIP with the detached project signature on the release page. The Windows executables are unsigned.
+
+- Switch between [Hibiki Dusk](docs/media/analysis-dark.png) and [Hibiki Daylight](docs/media/analysis-light.png) using the sun or moon button or **Settings → Appearance**. Existing dark and light preferences carry over. The floating HUD keeps its own colors.
+- Read average FPS, P1 FPS, P99 frame time and stutter time together above the frame chart. The four metrics wrap into two rows in narrow windows.
+- See interval coverage and mean frame-to-frame change side by side in **Frame delivery**. Hover over a change value for the full description.
+- Preview the desktop at different Windows display scales with [`desktop_preview --scale`](rust/README.md#offline-verification).
+
 ## 0.6.0 — [Windows x64 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0)
 
 [Download this beta manually](README.md#get-started), including when upgrading from 0.5.1. The Windows executables are unsigned. Verify the ZIP with its detached project signature (`.zip.sig`) as described on the release page.

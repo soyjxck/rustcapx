@@ -40,6 +40,9 @@ struct Options {
     width: u32,
     #[arg(long, default_value_t = 852, value_parser = clap::value_parser!(u32).range(640..=2160))]
     height: u32,
+    /// Windows display scaling in percent. Width and height stay in output pixels.
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(100..=300))]
+    scale: u32,
 }
 
 #[cfg(not(windows))]
@@ -72,7 +75,8 @@ fn main() -> Result<()> {
         Page::ALL
     );
     std::fs::create_dir_all(&args.output)?;
-    let mut renderer = rustcapx::desktop::Preview::new([args.width, args.height])?;
+    let mut renderer =
+        rustcapx::desktop::Preview::scaled([args.width, args.height], args.scale as f32 / 100.)?;
     for (label, page) in pages {
         let mut desktop = Desktop::default();
         desktop.set_appearance(args.theme);

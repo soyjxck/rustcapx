@@ -53,7 +53,9 @@ impl Scrollbar {
                 }
                 let top = track.top() + travel * (-scroll.offset().y / max).clamp(0., 1.);
                 let rect = Bounds::new(point(track.center().x - px(2.), top), size(px(4.), thumb));
-                window.paint_quad(fill(rect, color.opacity(0.65)).corner_radii(px(2.)));
+                let engaged = grab.get().is_some() || track.contains(&window.mouse_position());
+                let ink = color.opacity(if engaged { 0.78 } else { 0.32 });
+                window.paint_quad(fill(rect, ink).corner_radii(px(2.)));
                 window.set_cursor_style(CursorStyle::PointingHand, &hit);
 
                 let seek = move |y: Pixels, window: &mut Window| {

@@ -58,6 +58,7 @@ impl Timer {
         };
         let mut line = row()
             .flex_wrap()
+            .gap(px(6.))
             .child(label(lang.text(title), 13., p.text).min_w(px(82.)))
             .child(commit_field(
                 self.id(),
@@ -81,14 +82,18 @@ impl Timer {
             ))
             .child(label("s", 12., p.muted));
         for &t in presets.iter().filter(|t| self.range().contains(t)) {
-            line = line.child(choice(
-                (self.id(), t as usize),
-                timer_label(t),
-                value == t,
-                true,
-                cx,
-                move |app| self.set(app, t),
-            ));
+            line = line.child(
+                choice(
+                    (self.id(), t as usize),
+                    timer_label(t),
+                    value == t,
+                    true,
+                    cx,
+                    move |app| self.set(app, t),
+                )
+                .px(px(8.))
+                .text_size(px(13.)),
+            );
         }
         line
     }

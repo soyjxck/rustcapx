@@ -197,6 +197,7 @@ impl Picture {
             .collect();
         let pos = Some((layout.anchor, layout.offset.into()));
         div()
+            .debug_selector(|| "overlay-scene".into())
             .w_full()
             .h(px(250.))
             .flex_none()

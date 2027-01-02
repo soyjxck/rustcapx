@@ -439,7 +439,7 @@ impl Desktop {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(card(p).child(heading(title, p)).child(content));
+            .child(card(p).bg(p.panel).child(heading(title, p)).child(content));
         Some(
             div()
                 .absolute()

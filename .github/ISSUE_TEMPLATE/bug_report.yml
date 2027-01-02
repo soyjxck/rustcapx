@@ -12,7 +12,7 @@ body:
     attributes:
       label: RustCapX build and Windows version
       description: Include the version or commit and whether you used a portable package or built from source.
-      placeholder: 0.6.0 beta, portable, Windows 11
+      placeholder: 0.6.1 beta, portable, Windows 11
     validations:
       required: true
   - type: textarea

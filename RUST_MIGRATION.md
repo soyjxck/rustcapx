@@ -1,6 +1,6 @@
 # Migrating from CapFrameX to RustCapX
 
-The [RustCapX 0.6.0 Windows x64 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0) uses GPUI and Direct3D 11. You can keep your existing CapFrameX installation and try RustCapX with copies of your recordings. The two apps have separate settings. RustCapX can capture frame times, analyze runs and display a floating HUD without RTSS.
+The [RustCapX 0.6.1 Windows x64 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.1) uses GPUI and Direct3D 11. You can keep your existing CapFrameX installation and try RustCapX with copies of your recordings. The two apps have separate settings. RustCapX can capture frame times, analyze runs and display a floating HUD without RTSS.
 
 **The closest match is CapFrameX’s Hook-Free overlay.** The RustCapX desktop draws a separate window. It cannot force a HUD into exclusive fullscreen or apply a frame cap or scanline sync to an arbitrary game.
 
@@ -8,7 +8,7 @@ The [RustCapX 0.6.0 Windows x64 beta](https://github.com/soyjxck/rustcapx/releas
 
 ## Try RustCapX on Windows
 
-1. [Download the 0.6.0 beta manually](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0). Follow the release instructions to verify the ZIP with its detached project signature (`.zip.sig`). The Windows executables are unsigned, so Windows may warn about an unknown publisher.
+1. [Download the 0.6.1 beta manually](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.1). Follow the release instructions to verify the ZIP with its detached project signature (`.zip.sig`). The Windows executables are unsigned, so Windows may warn about an unknown publisher.
 2. Extract the entire ZIP to a fresh, writable folder. For an isolated profile, open PowerShell there and run `.\rustcapx.exe --portable`. Settings and recordings stay in `RustCapX-Data` beside the executable. Launching without `--portable` uses the [normal Windows profile](rust/README.md#where-records-go).
 3. Try the [Harbor flythrough walkthrough](README.md#try-it-without-a-game). All three runs are synthetic. To launch a floating replay directly, run `.\rustcapx.exe --portable --demo-hud`.
 
@@ -32,7 +32,7 @@ The file limit is 512 MiB per input. See [storage, export and upgrade notes](rus
 
 ## Coverage and remaining differences
 
-| CapFrameX workflow | RustCapX 0.6.0 beta |
+| CapFrameX workflow | RustCapX 0.6.1 beta |
 | --- | --- |
 | Hook-Free HUD | **Overlay → Set up game HUD** enables a click-through window and selects **Monitor only**. Choose a display in the editor. **Companion** opens a separate dashboard. **Large view** uses RustCapX’s main window on a second display. |
 | Integrated DirectX or Vulkan overlay | Exclusive fullscreen or protected surfaces may hide the desktop HUD. A cooperating host can draw the [SDK overlay](rust/host-sdk/README.md) itself. The [Vulkan layer](rust/vulkan-pacer/README.md) provides pacing only. |
@@ -90,7 +90,7 @@ RustCapX builds its own [overlay renderer](rust/src/overlay.rs) and [layout read
 
 ## RTX 4090 validation plan
 
-Use the [public tester checklist](rust/WINDOWS_VALIDATION.md#public-tester-checklist) to repeat these checks on your PC. Results refer to application Present calls on a single Windows PC with an RTX 4090. They do not establish displayed frames, latency or monitoring overhead. The earlier results below apply to the builds named in each section. They do not verify live game behavior in 0.6.0.
+Use the [public tester checklist](rust/WINDOWS_VALIDATION.md#public-tester-checklist) to repeat these checks on your PC. Results refer to application Present calls on a single Windows PC with an RTX 4090. They do not establish displayed frames, latency or monitoring overhead. The earlier results below apply to the builds named in each section. They do not verify live game behavior in 0.6.1.
 
 ### RustCapX 0.5.1, 1 January 2027
 
@@ -153,4 +153,4 @@ Use the [Windows validation worksheet](rust/WINDOWS_VALIDATION.md#rtx-4090-works
 
 The [offline verification guide](rust/README.md#offline-verification) uses nine [synthetic recordings](fixtures/synthetic/recordings/). The RustCapX 0.5.0 package passed 1,584 independent checks across 4,433 frames. The [source bundle](rust/SOURCE_BUNDLE.md) includes the generator. Original third-party recordings and layouts are unnecessary for these checks.
 
-Before the GPUI migration, two local builds of the same revision on one machine produced byte-identical unsigned Windows ZIPs with LLVM-MinGW UCRT. One build used a fresh checkout and an empty build directory. For the 0.6.0 GPUI desktop, use the [Windows x64 MSVC packaging checks](rust/PACKAGING.md#build-the-zip). The earlier result does not establish reproducibility with MSVC.
+Before the GPUI migration, two local builds of the same revision on one machine produced byte-identical unsigned Windows ZIPs with LLVM-MinGW UCRT. One build used a fresh checkout and an empty build directory. For the 0.6.1 GPUI desktop, use the [Windows x64 MSVC packaging checks](rust/PACKAGING.md#build-the-zip). The earlier result does not establish reproducibility with MSVC.

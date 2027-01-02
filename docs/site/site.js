@@ -66,8 +66,12 @@ const themes = document.querySelector(".themes");
 const screenLink = document.querySelector(".screen");
 for (const button of themes.children) {
   button.addEventListener("click", () => {
-    const url = "media/analysis-" + button.dataset.theme + ".png";
+    const url = "media/analysis-" + button.dataset.theme + ".png" + screenLink.search;
     screenLink.href = url;
+    screenLink.setAttribute(
+      "aria-label",
+      "Open the full-size RustCapX Analysis screenshot in " + button.textContent.trim(),
+    );
     screenLink.querySelector("img").src = url;
     for (const other of themes.children) {
       other.setAttribute("aria-pressed", String(button === other));

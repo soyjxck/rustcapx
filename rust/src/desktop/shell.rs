@@ -41,6 +41,8 @@ pub(super) struct Shell {
 struct Brand {
     logo: Option<Arc<RenderImage>>,
     font: &'static str,
+    dusk: Option<Arc<RenderImage>>,
+    daylight: Option<Arc<RenderImage>>,
 }
 impl gpui::Global for Brand {}
 
@@ -54,6 +56,8 @@ pub(super) fn install(cx: &mut App) {
         .map(|frame| Arc::new(RenderImage::from_frames([frame])));
     cx.set_global(Brand {
         logo,
+        dusk: glass::ambient(true),
+        daylight: glass::ambient(false),
         font: if fonts.is_ok() {
             "Host Grotesk"
         } else {
@@ -62,8 +66,8 @@ pub(super) fn install(cx: &mut App) {
     });
 }
 
-/// A toolbar button with an icon before its caption. In a narrow window only the icon stays, and
-/// the tooltip says what it is.
+/// File actions collapse to icons in narrow windows. Keep the record symbol
+/// beside the caption of the primary action.
 struct Tool {
     id: &'static str,
     icon: &'static str,
@@ -88,17 +92,32 @@ impl Tool {
             (false, "") => name.to_owned(),
             (false, text) => format!("{name}  ·  {text}"),
         };
-        let text = if caption { name } else { "" };
-        button_with_context(self.id, text, primary, enabled, cx, action)
-            .debug_selector(|| name.to_owned())
-            .aria_label(name)
-            .flex_row_reverse()
-            .when(!caption, |tool| tool.gap(px(0.)))
-            .child(
-                icon(self.icon, 16., if primary { p.on_selected } else { p.text })
-                    .debug_selector(|| format!("toolbar-{}", self.id)),
-            )
-            .when(!tip.is_empty(), |tool| tool.help(tip))
+        let face = if caption && !primary {
+            div().child(name)
+        } else {
+            let ink = if !primary {
+                p.text
+            } else if p.dark {
+                p.on_selected
+            } else {
+                gpui::rgb(0xff7796).into()
+            };
+            icon(self.icon, 16., ink)
+        };
+        let text = if caption && primary { name } else { "" };
+        glass::tool(
+            button_with_context(self.id, text, primary, enabled, cx, action),
+            p,
+            primary,
+        )
+        .debug_selector(|| name.to_owned())
+        .aria_label(name)
+        .h(px(34.))
+        .flex_row_reverse()
+        .when(!caption || !primary, |tool| tool.gap(px(0.)))
+        .when(!caption, |tool| tool.size(px(34.)).px(px(0.)))
+        .child(face.debug_selector(|| format!("toolbar-{}", self.id)))
+        .when(!tip.is_empty(), |tool| tool.help(tip))
     }
 }
 
@@ -246,34 +265,42 @@ impl Desktop {
     fn sidebar(&self, compact: bool, short: bool, cx: &mut Context<Self>) -> Div {
         let p = colors(cx);
         let lang = self.prefs.language;
-        let mut brand = row().h(px(52.)).flex_none().gap(px(10.)).px(px(8.));
+        let mut brand = row()
+            .h(px(if short { 44. } else { 56. }))
+            .flex_none()
+            .gap(px(10.))
+            .px(px(12.));
         if let Some(logo) = cx.try_global::<Brand>().and_then(|b| b.logo.clone()) {
             brand = brand.child(img(logo).size(px(30.)).flex_none());
         }
         brand = brand.child(
-            label("RustCapX", if compact { 17. } else { 20. }, p.text)
+            label("RustCapX", if compact { 17. } else { 21. }, p.text)
                 .font_weight(FontWeight::BOLD),
         );
-        let mut nav = col().gap(px(4.)).flex_none();
+        let mut nav = col().gap(px(0.)).flex_none();
         for i in [0, 1, 2, 3, 4, 5, 7, 8, 6] {
             let page = Page::ALL[i];
             let title = lang.text(page.label());
             let active = self.page == page;
-            let fg = if active { p.on_selected } else { p.text };
-            let mut link = tab(("nav", i), "", active, true, cx, move |app| {
+            let link = tab(("nav", i), "", active, true, cx, move |app| {
                 app.navigate(page)
-            })
-            .debug_selector(|| format!("nav-{}", page.label()))
-            .aria_label(title)
-            .help(format!("{title}    Alt + {}", i + 1))
-            .w_full()
-            .justify_start()
-            .px(px(8.))
-            .gap(px(7.))
-            .h(px(if short { 36. } else { 42. }))
-            .when(!active, |el| el.bg(p.panel).border_color(p.panel))
-            .child(icon(page.glyph(), 16., fg))
-            .child(label(title, 14., fg).truncate());
+            });
+            let mut link = glass::navigation(link, p, active)
+                .debug_selector(|| format!("nav-{}", page.label()))
+                .aria_label(title)
+                .help(format!("{title}    Alt + {}", i + 1))
+                .w_full()
+                .justify_start()
+                .text_color(p.text)
+                .px(px(if compact { 6. } else { 22. }))
+                .gap(px(0.))
+                .rounded(px(15.))
+                .h(px(if short { 36. } else { 44. }))
+                .child(
+                    icon(page.glyph(), 17., if active { p.rose } else { p.text })
+                        .mr(px(if compact { 9. } else { 13. })),
+                )
+                .child(label(title, if compact { 14. } else { 16. }, p.text).truncate());
             if page == Page::Capture && self.live.busy() {
                 link = link.child(
                     div()
@@ -284,7 +311,7 @@ impl Desktop {
                         .bg(self.session_color(p)),
                 );
             } else if page == Page::Compare && !self.pins.is_empty() {
-                link = link.child(label(self.pins.len().to_string(), 12., fg).ml_auto());
+                link = link.child(label(self.pins.len().to_string(), 12., p.text).ml_auto());
             }
             nav = nav.child(link);
         }
@@ -302,7 +329,7 @@ impl Desktop {
                     .unwrap_or_else(|| "—".into()),
             )
         } else {
-            (lang.text("Target FPS"), rate_text(self.prefs.target))
+            (lang.text("Ref. FPS"), rate_text(self.prefs.target))
         };
         let hint = if self.live.replaying() {
             "Frames per second in the replay"
@@ -314,20 +341,24 @@ impl Desktop {
         let footer = col()
             .mt_auto()
             .flex_none()
-            .p(px(10.))
+            .px(px(if compact { 10. } else { 18. }))
+            .pb(px(6.))
             .gap(px(2.))
-            .child(label(caption, 12., p.muted))
-            .child(label(value, 22., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(label(caption, 13., p.muted))
+            .child(
+                label(value, if compact { 22. } else { 27. }, p.text)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
             .help(lang.text(hint));
         focus::area(&self.shell.nav, cx);
-        col()
-            .rounded(px(16.))
-            .bg(p.panel)
+        glass::sidebar(col(), p)
+            .rounded(px(18.))
             .p(px(10.))
             .flex_none()
-            .h_full()
-            .w(px(if compact { 156. } else { 190. }))
-            .gap(px(9.))
+            .self_stretch()
+            .mb(px(if short { 0. } else { 22. }))
+            .w(px(if compact { 156. } else { 209. }))
+            .gap(px(8.))
             .child(brand)
             .child(
                 div()
@@ -387,11 +418,11 @@ impl Desktop {
         let mut bar = row()
             .w_full()
             .flex_none()
-            .min_h(px(46.))
+            .min_h(px(44.))
             .flex_wrap()
-            .gap(px(7.))
+            .gap(px(9.))
             .child(
-                label(lang.text(title), 24., p.text)
+                label(lang.text(title), 28., p.text)
                     .debug_selector(|| "page-title".into())
                     .font_weight(FontWeight::SEMIBOLD),
             )
@@ -460,13 +491,21 @@ impl Desktop {
         };
         let switch = lang.text(switch);
         bar.child(
-            button("theme", glyph, false, true, cx, move |app| {
-                app.choose_appearance(mode)
-            })
+            glass::tool(
+                button("theme", glyph, false, true, cx, move |app| {
+                    app.choose_appearance(mode)
+                }),
+                p,
+                false,
+            )
+            .w(px(36.))
+            .h(px(34.))
+            .px(px(0.))
+            .text_size(px(16.))
             .font_family("Segoe MDL2 Assets")
             .font_weight(FontWeight::NORMAL)
             .debug_selector(|| "theme-switch".into())
-            .help(switch)
+            .help(format!("{} · {switch}", mode.name()))
             .aria_label(switch),
         )
     }
@@ -474,7 +513,7 @@ impl Desktop {
     fn workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (width, height) = viewport(window);
         let compact = width < 1080.;
-        let gap = if compact { 10. } else { 16. };
+        let gap = if compact { 10. } else { 12. };
         let p = colors(cx);
         if self.shell.page != Some(self.page) {
             self.shell.page = Some(self.page);
@@ -503,15 +542,16 @@ impl Desktop {
         row()
             .size_full()
             .items_start()
-            .p(px(gap))
-            .gap(px(gap))
+            .pr(px(gap))
+            .gap(px(if compact { 10. } else { 19. }))
             .child(self.sidebar(compact, height < 695., cx))
             .child(
                 col()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .gap(px(10.))
+                    .pt(px(6.))
+                    .gap(px(9.))
                     .child(toolbar)
                     .child(content),
             )
@@ -527,7 +567,7 @@ impl Desktop {
         let lang = self.prefs.language;
         let pending = self.jobs.writing() || self.screenshot.is_some() || self.media_busy();
         let stalled = self.write_stalled(!self.live.busy() && pending, Instant::now());
-        let mut prompt = card(p).w(px(438.)).p(px(22.));
+        let mut prompt = card(p).bg(p.panel).w(px(438.)).p(px(22.));
         if self.live.busy() {
             let description = lang.text("Stop to finish the session before closing. Monitoring sessions discard their frames.");
             prompt = prompt
@@ -773,6 +813,21 @@ impl Desktop {
                         cx.notify();
                     }
                 }));
+        }
+        if let Some(wash) = cx.try_global::<Brand>().and_then(|b| {
+            if p.dark {
+                b.dusk.clone()
+            } else {
+                b.daylight.clone()
+            }
+        }) {
+            root = root.child(
+                img(wash)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Fill),
+            );
         }
         root = root.children(self.media_status(cx));
         let body = if self.large_view && !self.modal() {

@@ -1,6 +1,6 @@
 # Packaging RustCapX
 
-For the [0.6.0 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0), follow the
+For the [0.6.1 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.1), follow the
 [manual installation instructions](README.md#updates-and-recovery). Its detached project
 signature covers the ZIP. The three Windows executables are unsigned, so Windows may
 warn about an unknown publisher. The updater skips this GitHub prerelease.

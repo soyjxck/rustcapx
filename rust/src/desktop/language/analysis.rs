@@ -337,6 +337,11 @@ pub(super) fn text(source: &str) -> Option<[&'static str; 3]> {
             "Moyenne {} ms  ·  Variation moyenne entre images {} ms",
             "Media {} ms  ·  Cambio medio entre fotogramas {} ms",
         ]),
+        "{} ms mean  ·  {} ms change" => Some([
+            "Mittel {} ms  ·  Änderung {} ms",
+            "Moyenne {} ms  ·  Variation {} ms",
+            "Media {} ms  ·  Cambio {} ms",
+        ]),
         "{} ms mean  ·  No adjacent pair" => Some([
             "Mittel {} ms  ·  Kein benachbartes Paar",
             "Moyenne {} ms  ·  Aucune paire adjacente",

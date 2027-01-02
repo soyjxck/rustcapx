@@ -38,6 +38,16 @@ pub enum Appearance {
     Dark,
 }
 
+impl Appearance {
+    /// Theme branding is independent of saved appearance keys and CLI flags.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Light => "Hibiki Daylight",
+            Self::Dark => "Hibiki Dusk",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Source {
     #[default]
@@ -825,14 +835,17 @@ impl Desktop {
             ("settings-light", "Light", Appearance::Light),
             ("settings-dark", "Dark", Appearance::Dark),
         ] {
-            modes = modes.child(choice(
-                id,
-                lang.text(title),
-                self.prefs.appearance == mode,
-                true,
-                cx,
-                move |app| app.choose_appearance(mode),
-            ));
+            modes = modes.child(
+                choice(
+                    id,
+                    mode.name(),
+                    self.prefs.appearance == mode,
+                    true,
+                    cx,
+                    move |app| app.choose_appearance(mode),
+                )
+                .help(lang.text(title)),
+            );
         }
         let modes = modes.child(label(
             lang.text("HUD colors are set separately in Overlay."),

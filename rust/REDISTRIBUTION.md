@@ -1,6 +1,6 @@
 # Reviewing a RustCapX distribution
 
-The 0.6.0 desktop uses GPUI on Windows x64 MSVC. The notice inventory covers
+The 0.6.1 desktop uses GPUI on Windows x64 MSVC. The notice inventory covers
 the default release features of the desktop, CLI and MCP server. It does not cover
 the test harness, the development preview renderer, GNU/LLVM or other platforms.
 Each unsigned ZIP still needs verification against the actual build. The automated

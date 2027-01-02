@@ -39,6 +39,15 @@ fn cadence(data: &Cadence, lang: Language) -> String {
     }
 }
 
+/// The full description stays available on hover and through accessibility.
+fn compact_cadence(data: &Cadence, lang: Language) -> Option<String> {
+    let (mean, step) = (data.mean_ms?, data.step_ms?);
+    Some(lang.message(
+        "{} ms mean  ·  {} ms change",
+        [format!("{mean:.2}"), format!("{step:.2}")],
+    ))
+}
+
 fn latency(d: &Diagnostics, lang: Language) -> String {
     let samples = d.coverage.latency;
     // Same minimum fraction as the HUD, applied to this selection instead of the last second.
@@ -102,6 +111,7 @@ struct Channel {
     count: usize,
     coverage: String,
     reading: String,
+    compact: Option<String>,
     hint: &'static str,
 }
 fn channels(d: &Diagnostics, run: &Run, lang: Language) -> [Channel; 3] {
@@ -119,6 +129,7 @@ fn channels(d: &Diagnostics, run: &Run, lang: Language) -> [Channel; 3] {
             },
             d.coverage.present,
             cadence(&d.present, lang),
+            compact_cadence(&d.present, lang),
             "Change is the mean absolute difference between adjacent intervals. \
                  Gaps break the sequence.",
         ),
@@ -126,6 +137,7 @@ fn channels(d: &Diagnostics, run: &Run, lang: Language) -> [Channel; 3] {
             "Display intervals",
             d.coverage.display,
             cadence(&d.display, lang),
+            compact_cadence(&d.display, lang),
             "Change is the mean absolute difference between successive display intervals. \
                  A missing interval alone cannot establish a drop.",
         ),
@@ -133,13 +145,14 @@ fn channels(d: &Diagnostics, run: &Run, lang: Language) -> [Channel; 3] {
             "PC latency",
             d.coverage.latency,
             latency(d, lang),
+            None,
             "PC latency uses game markers and excludes mouse and monitor delay. \
                  The mean requires positive, finite samples on at least 40% of these rows. \
                  Open Sync & latency to inspect individual readings.",
         ),
     ];
 
-    channels.map(|(name, count, reading, hint)| Channel {
+    channels.map(|(name, count, reading, compact, hint)| Channel {
         name,
         count,
         coverage: lang.message(
@@ -151,6 +164,7 @@ fn channels(d: &Diagnostics, run: &Run, lang: Language) -> [Channel; 3] {
             ],
         ),
         reading,
+        compact,
         hint,
     })
 }
@@ -159,36 +173,53 @@ pub(super) fn show(a: &Analysis, run: &Run, lang: Language, p: Palette) -> Div {
     if d.rows == 0 {
         return div();
     }
-    let mut grid = wrap().gap(px(16.)).items_start();
+    // Daylight uses a brighter blue for the bars than for text on glass.
+    let bar = if p.dark {
+        p.blue
+    } else {
+        gpui::hsla(p.blue.h, 0.95, 0.64, 1.)
+    };
+    let mut grid = wrap().gap(px(26.)).items_start();
     for (i, c) in channels(d, run, lang).into_iter().enumerate() {
         let fraction = c.count as f32 / d.rows as f32;
+        let reading = match c.compact {
+            Some(short) => label(short, 14., p.text).help(c.reading).into_any_element(),
+            None => label(c.reading, 14., p.text).into_any_element(),
+        };
         grid = grid.child(
             col()
-                .gap(px(6.))
+                .gap(px(5.))
                 .min_w(px(220.))
                 .flex_1()
                 .child(
-                    label(lang.text(c.name), 14., p.text)
+                    label(lang.text(c.name), 15., p.text)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .id(("coverage-note", i))
                         .tooltip(crate::desktop::library::library_tip(lang.text(c.hint), p)),
                 )
-                .child(note(c.coverage, p))
+                .child(label(c.coverage, 13., p.muted))
                 .child(
-                    div().w_full().h(px(4.)).rounded_full().bg(p.border).child(
+                    div().w_full().h(px(5.)).rounded_full().bg(p.border).child(
                         div()
                             .rounded_full()
                             .h_full()
                             .w(gpui::relative(fraction))
-                            .bg(p.blue),
+                            .bg(bar),
                     ),
                 )
-                .child(label(c.reading, 13., p.text)),
+                .child(reading),
         );
     }
     card(p)
+        .px(px(18.))
+        .py(px(12.))
+        .gap(px(8.))
         .child(
             wrap()
-                .child(heading(lang.text("Frame delivery"), p))
+                .child(
+                    label(lang.text("Frame delivery"), 20., p.text)
+                        .font_weight(gpui::FontWeight::SEMIBOLD),
+                )
                 .child(note(
                     if a.key.range.is_some() {
                         lang.text("Selection")
@@ -199,11 +230,17 @@ pub(super) fn show(a: &Analysis, run: &Run, lang: Language, p: Palette) -> Div {
                 ))
                 .child(note(&run.runtime, p)),
         )
-        .child(grid)
-        .child(detail(lang.text("Frame labels"), frame_labels(d, lang), p))
-        .child(note(drops(d, lang), p))
-        .child(note(
+        .child(grid.mb(px(5.)))
+        .child(
+            wrap()
+                .justify_between()
+                .child(label(lang.text("Frame labels"), 13., p.muted))
+                .child(label(frame_labels(d, lang), 13., p.text)),
+        )
+        .child(label(drops(d, lang), 13., p.muted))
+        .child(label(
             lang.text("FPS alone cannot confirm frame generation or measure input latency."),
-            p,
+            13.,
+            p.muted,
         ))
 }

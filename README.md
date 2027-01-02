@@ -10,7 +10,7 @@ Record frame times, compare runs and watch a live HUD on Windows. No RTSS, drive
 
 <a href="#get-started"><img src="docs/media/start.svg" height="42" alt="Get started"></a>
 &nbsp;
-<a href="https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0"><img src="docs/media/portable.svg" height="42" alt="Download RustCapX 0.6.0 beta for Windows x64"></a>
+<a href="https://github.com/soyjxck/rustcapx/releases/tag/v0.6.1"><img src="docs/media/portable.svg" height="42" alt="Download RustCapX 0.6.1 beta for Windows x64"></a>
 &nbsp;
 <a href="https://ko-fi.com/soyjack"><img src="docs/media/kofi.svg" height="42" alt="Support RustCapX on Ko-fi"></a>
 &nbsp;
@@ -30,16 +30,18 @@ Record frame times, compare runs and watch a live HUD on Windows. No RTSS, drive
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/analysis-dark.png">
-  <img src="docs/media/analysis-light.png" width="100%" alt="RustCapX 0.6.0 Analysis showing 125.4 FPS on average and six long frame intervals in the synthetic Harbor flythrough.">
+  <img src="docs/media/analysis-light.png" width="100%" alt="RustCapX frame analysis showing 125.4 FPS on average and six spikes above 30 ms in the synthetic Harbor flythrough.">
 </picture>
 
 The example above averages **125.4 FPS**, yet the longest frame interval takes **35.67 ms**. At 120 FPS the budget is just 8.33 ms. You can explore those spikes in RustCapX without starting a game.
 
+**New in 0.6.1** · Switch between [Hibiki Dusk](docs/media/analysis-dark.png) and [Hibiki Daylight](docs/media/analysis-light.png) with the sun or moon button in the top right. The desktop remembers your choice and keeps your game HUD colors separate.
+
 ## Get started
 
-The **[RustCapX 0.6.0 beta for Windows x64](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0)** uses GPUI and Direct3D 11. The updater skips GitHub prereleases, so download this beta manually even if you have 0.5.1.
+The **[RustCapX 0.6.1 beta for Windows x64](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.1)** uses GPUI and Direct3D 11. The updater skips GitHub prereleases, so download this beta manually even if you have 0.6.0.
 
-1. Download `rustcapx-0.6.0-x64-unsigned-preview.zip` and its detached project signature (`.zip.sig`). Follow the verification steps on the release page before extracting the ZIP. The Windows executables are unsigned, so Windows may warn about an unknown publisher.
+1. Download `rustcapx-0.6.1-x64-unsigned-preview.zip`, its checksum (`.zip.sha256`) and its detached project signature (`.zip.sig`). Follow the verification steps on the release page before extracting the ZIP. The Windows executables are unsigned, so Windows may warn about an unknown publisher.
 2. Extract the entire ZIP to a fresh, writable folder. If upgrading an existing portable profile, close the old app and copy its `RustCapX-Data` folder beside the new executable.
 3. Run `rustcapx.exe` for a normal profile or `.\rustcapx.exe --portable` to keep settings and recordings in `RustCapX-Data` beside the app.
 
@@ -91,13 +93,13 @@ You can also save a screenshot or video of a selected window or show sensor read
 | Vulkan and OpenGL | Native capture misses most of these paths. A separately installed [PresentMon 2 console](rust/README.md#live-capture-on-windows) may provide readings. |
 | Floating HUD | A click-through desktop window works best over windowed or borderless games. Exclusive fullscreen and protected surfaces can hide it even when capture works. Try **Large view** on another display. |
 | Frame generation and latency | Present calls alone cannot establish displayed FPS or input latency. **Frame delivery** shows which measurements your source actually provides. |
-| Frame limiting | [Request a limit at launch](rust/README.md#limit-a-compatible-game) for supported Source, Godot or DXVK titles. Changing **Target FPS** in Analysis only changes the comparison budget. |
+| Frame limiting | [Request a limit at launch](rust/README.md#limit-a-compatible-game) for supported Source, Godot or DXVK titles. **Ref. FPS** in the sidebar shows the target for analysis and pacing simulations. Changing it does not cap a running game. |
 
 See [test results by version](RUST_MIGRATION.md#rtx-4090-validation-plan) and the [Windows tester checklist](rust/WINDOWS_VALIDATION.md#public-tester-checklist). Keep game protections enabled. Check the game's rules before using monitoring tools.
 
 ## Updates
 
-GitHub prereleases such as **0.6.0 beta** require a [manual download](#get-started). The updater checks regular releases only.
+GitHub prereleases such as **0.6.1 beta** require a [manual download](#get-started). The updater checks regular releases only.
 
 Open **Settings → Updates**. **Manual** is the default. Use **Check for updates** to look on GitHub now or **Notify me** to check at startup and daily while idle.
 

@@ -1,6 +1,29 @@
 use super::*;
 use crate::{diagnostics::inspect, model::Frame};
 
+#[test]
+fn the_compact_legend_keeps_both_values_and_requires_adjacent_intervals() {
+    let mut data = Cadence {
+        mean_ms: Some(7.98),
+        step_ms: Some(0.63),
+        ..Default::default()
+    };
+    assert_eq!(
+        compact_cadence(&data, Language::English).as_deref(),
+        Some("7.98 ms mean  ·  0.63 ms change")
+    );
+    for lang in Language::ALL {
+        let text = compact_cadence(&data, lang).unwrap();
+        assert!(text.contains("7.98") && text.contains("0.63"));
+        assert_ne!(text, cadence(&data, lang));
+        if lang != Language::English {
+            assert_ne!(text, compact_cadence(&data, Language::English).unwrap());
+        }
+    }
+    data.step_ms = None;
+    assert!(compact_cadence(&data, Language::English).is_none());
+}
+
 // Exercise exactly the same timing, fallback and coverage strings consumed by
 // the native widgets without requiring a desktop or access to a real capture.
 fn analysis_text(run: Run, range: Option<Window>, timing: Timing, _width: f32) -> String {

@@ -4,7 +4,10 @@ use super::{
     scale::{self, Axis, Sample, is_real},
     trace,
 };
-use crate::{desktop::ui::colors, model::Window};
+use crate::{
+    desktop::ui::{colors, glass},
+    model::Window,
+};
 use gpui::{
     Bounds, Context, Div, HitboxBehavior, Hsla, canvas, div, fill, point, prelude::*, px, size,
 };
@@ -130,7 +133,23 @@ impl Interactive {
             move |bounds, hit, w, cx| {
                 let mut cache = self.state.0.borrow_mut();
                 let Some(data) = cache.as_mut() else { return };
-                let cols = ((f32::from(bounds.size.width) - 102.) * w.scale_factor())
+                let frames = matches!(&data.data, Data::Frames(_));
+                // The frame card already pads the axes. Reclaim some of the
+                // default margins, keeping room for long clock labels.
+                let plot_bounds = if frames {
+                    let extra = if scale::uses_clock(data.span.1) {
+                        0.
+                    } else {
+                        16.
+                    };
+                    Bounds::from_corners(
+                        bounds.origin - point(px(8.), px(6.)),
+                        bounds.bottom_right() + point(px(extra), px(4.)),
+                    )
+                } else {
+                    bounds
+                };
+                let cols = ((f32::from(plot_bounds.size.width) - 102.) * w.scale_factor())
                     .clamp(1., 16_000.) as usize;
                 if cols != data.columns {
                     data.columns = cols;
@@ -155,10 +174,18 @@ impl Interactive {
                     return;
                 };
                 let (limits, from_zero) = limits(low, high, &self.unit, self.fit);
-                let Some(chart) = Chart::new(bounds, data.span, limits) else {
+                let Some(chart) = Chart::new(plot_bounds, data.span, limits) else {
                     return;
                 };
                 let p = colors(cx);
+                if frames {
+                    // Keep chart ink off the ambient light, with the axis labels on the glass.
+                    let backdrop = Bounds::from_corners(
+                        chart.rect.origin,
+                        point(bounds.right(), chart.rect.bottom()),
+                    );
+                    w.paint_quad(fill(backdrop, glass::plot(p)).corner_radii(px(5.)));
+                }
                 chart.grid(&self.unit, p, w, cx);
                 chart.ticks(true, p, w, cx);
                 if let Some(selection) = self.range {
@@ -286,7 +313,7 @@ pub(crate) fn frame_times<T: 'static>(
     cx: &mut Context<T>,
     apply: impl Fn(&mut T, Option<Window>) + Copy + 'static,
 ) -> Div {
-    state.style("ms", colors(cx).accent, 235.);
+    state.style("ms", colors(cx).accent, 214.);
     state.state.update(Data::Frames(samples));
     state.fit = fit;
     state.budget = budget;
@@ -541,6 +568,8 @@ mod tests {
         // The area and the line lie between the grid and the dashes. Quads that nothing separates
         // have the same place in the order.
         let grid = order(p.border).max().expect("the lines of the grid");
+        let bed = order(glass::plot(p)).max().expect("the chart background");
+        assert!(bed <= grid);
         assert!(order(p.red).all(|dash| dash > grid));
     }
 
@@ -554,8 +583,9 @@ mod tests {
             let plot = window.debug_bounds("frame-intervals").unwrap();
             f32::from(plot.size.height)
         };
-        assert_eq!(height(852.), 235.);
-        assert!(height(2160.) > 2. * 235.);
-        assert!(height(640.) < 0.8 * 235.);
+        let standard = height(852.);
+        assert_eq!(standard, 214.);
+        assert!(height(2160.) > 2. * standard);
+        assert!(height(640.) < 0.8 * standard);
     }
 }

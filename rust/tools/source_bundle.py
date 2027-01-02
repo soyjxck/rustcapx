@@ -59,8 +59,8 @@ PROJECT_LICENSES = {
 }
 
 SCREENSHOTS = {
-    "docs/media/analysis-dark.png": "9750f9c3dc43713fc11ceb0f1bc737990d06f7d670642fb8767a615a13bfe12a",
-    "docs/media/analysis-light.png": "221ab37213306e46c65b8374b715785b89dc41f968f950b266f56190dd1bb973",
+    "docs/media/analysis-dark.png": "aeef393c9832a6ce739246f04965b0b7172c73e54925e7fe599d02fef47b0839",
+    "docs/media/analysis-light.png": "29b67b7d00c5c2d86da1d244661e71761c19aadbe7dabfc9b2bb6fdb1d16a18d",
 }
 WEB_FONTS = {
     "docs/site/HostGrotesk-Text.woff2": "d7d7d707402eb4ca5e407ffd885e8f61f211331aa620d93ae00a7de3782252b4",

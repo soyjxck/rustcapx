@@ -6,7 +6,7 @@ For suspected vulnerabilities, tampering or unintended data disclosure, follow t
 
 [Search existing issues](https://github.com/soyjxck/rustcapx/issues) for the same behavior. Add new steps to a matching report or [open a bug report](https://github.com/soyjxck/rustcapx/issues/new?template=bug_report.yml).
 
-Include the RustCapX version (for example, 0.6.0 beta), Windows version, steps, expected result and actual result. For a local build, include the commit. A source build and a live game are both optional.
+Include the RustCapX version (for example, 0.6.1 beta), Windows version, steps, expected result and actual result. For a local build, include the commit. A source build and a live game are both optional.
 
 - **Analysis or replay.** Try the [built-in sample](rust/README.md#try-it-without-a-game) or a [synthetic CSV](fixtures/synthetic/recordings/). Give the run, selected time range, timing view (Present, Display or Application) and the value you expected.
 - **Capture or overlay.** Say whether readings advanced, whether the HUD appeared during monitoring and recording, and whether the saved run reopened. Include the capture source, game version, graphics API, window mode, GPU and driver if known. Mention frame generation, limiters and other overlays.

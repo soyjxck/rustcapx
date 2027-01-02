@@ -28,6 +28,7 @@ use gpui::{
 
 mod access;
 mod fold;
+pub(crate) mod glass;
 mod scale;
 #[cfg(test)]
 mod tests;
@@ -58,12 +59,11 @@ pub(crate) fn col() -> Div {
     div().flex().flex_col().gap(px(12.))
 }
 pub(crate) fn card(p: Palette) -> Div {
-    col()
+    glass::panel(p)
         .w_full()
         .flex_none()
         .rounded(px(16.))
         .p(px(16.))
-        .bg(p.panel)
 }
 #[track_caller]
 pub(crate) fn label(text: impl Into<String>, size: f32, color: Hsla) -> Div {
@@ -106,23 +106,24 @@ pub(crate) fn button_with_context(
 ) -> Stateful<Div> {
     let p = colors(cx);
     let text = SharedString::from(text.into());
-    let button = row()
+    let button = glass::button(row(), p, selected)
         .id(id)
         .debug_selector(|| text.to_string())
         .role(Role::Button)
         .aria_label(text.clone())
-        .h(px(34.))
-        .px(px(12.))
-        .rounded(px(9.))
-        .border_1()
-        .border_color(if selected { p.accent } else { p.outline })
+        .h(px(32.))
+        .px(px(13.))
+        .rounded(px(13.))
         .justify_center()
         .flex_none()
         .whitespace_nowrap()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(13.5))
+        .font_weight(if selected {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_size(px(14.))
         .line_height(px(18.))
-        .bg(if selected { p.accent } else { p.button })
         .text_color(if selected { p.on_selected } else { p.text })
         .child(text);
     if !enabled {
@@ -190,11 +191,11 @@ pub(crate) fn choice(
 
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
+    pub dark: bool,
+    pub rose: Hsla,
     pub bg: Hsla,
     pub panel: Hsla,
     pub tile: Hsla,
-    /// A tile on the page itself instead of on a panel.
-    pub raised: Hsla,
     pub hover: Hsla,
     pub pressed: Hsla,
     pub border: Hsla,
@@ -203,7 +204,7 @@ pub(crate) struct Palette {
     pub button: Hsla,
     pub button_hover: Hsla,
     pub button_pressed: Hsla,
-    /// The edge of buttons and fields, with 3:1 to everything that they can lie on.
+    /// A high-contrast edge for fields, list rows and other solid controls.
     pub outline: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
@@ -219,22 +220,23 @@ impl Palette {
         let dark = mode == Appearance::Dark;
         let shade = |night, day| Hsla::from(gpui::rgb(if dark { night } else { day }));
         let veil = |night: f32, day: f32| {
-            shade(0xd4e4fe, 0x1b3a6b).opacity(if dark { night } else { day })
+            shade(0xf5f3ff, 0x263457).opacity(if dark { night } else { day })
         };
         Self {
-            bg: shade(0x0c0d10, 0xeef0f4),
-            panel: shade(0x181a1f, 0xffffff),
-            tile: shade(0x26292f, 0xe9ecf2),
-            raised: shade(0x26292f, 0xffffff),
-            hover: shade(0x333740, 0xdfe3eb),
-            pressed: shade(0x20232a, 0xd4dbe6),
-            border: shade(0x343841, 0xd6dbe4),
+            dark,
+            rose: shade(0xffa7b6, 0xbc234d),
+            bg: shade(0x151928, 0xe5ecfa),
+            panel: shade(0x1f2432, 0xf8faff),
+            tile: shade(0x2a2f3d, 0xe9ecf6),
+            hover: shade(0x3a4053, 0xdfe5f3),
+            pressed: shade(0x272d41, 0xd4dbee),
+            border: shade(0x4b5266, 0xc7d0e3),
             button: veil(0.13, 0.09),
             button_hover: veil(0.21, 0.15),
             button_pressed: veil(0.08, 0.21),
-            outline: shade(0x6c7380, 0x808793),
-            text: shade(0xf6f7fb, 0x14171e),
-            muted: shade(0xb1b6c1, 0x515a68),
+            outline: shade(0x787d91, 0x767f92),
+            text: shade(0xfafafa, 0x11131c),
+            muted: shade(0xdedeea, 0x3b4357),
             accent: shade(0xeef1f7, 0x1a1e25),
             on_selected: shade(0x14171c, 0xffffff),
             gold: shade(0xffc66b, 0x805000),

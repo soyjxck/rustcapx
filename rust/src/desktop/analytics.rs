@@ -125,42 +125,60 @@ pub(super) fn detail(title: impl Into<String>, value: impl Into<String>, p: Pale
 /// Keep the help text with the value and unit. Comparing present times to CPU or GPU
 /// time produces a percentage in Insights, while Analysis shows the duration in ms.
 pub(super) fn stats(
-    cells: impl IntoIterator<Item = (&'static str, String, &'static str, &'static str)>,
+    cells: [(&'static str, String, &'static str, &'static str); 4],
     lang: Language,
     p: Palette,
 ) -> Div {
-    let mut grid = wrap();
-    for (name, value, unit, hint) in cells {
+    let [a, b, c, d] = cells.map(|(name, value, unit, hint)| {
         let summary = format!("{} {value} {unit}", lang.text(name));
-        grid = grid.child(
-            col()
-                .gap(px(6.))
-                .min_w(px(135.))
-                .flex_1()
-                .rounded(px(9.))
-                .p(px(12.))
-                .bg(p.raised)
-                .child(note(lang.text(name), p))
-                .child(
-                    row()
-                        .gap(px(5.))
-                        .child(label(value, 23., p.text).font_weight(gpui::FontWeight::SEMIBOLD))
-                        .child(note(unit, p)),
-                )
-                .id(name)
-                .reads(gpui::Role::Group, summary)
-                .aria_description(lang.text(hint))
-                .tooltip(tip(lang.text(hint))),
-        );
-    }
-    grid
+        col()
+            .flex_1()
+            .min_w_0()
+            .px(px(23.))
+            .gap(px(3.))
+            .border_l_1()
+            .border_color(p.text.opacity(if p.dark { 0.42 } else { 0.32 }))
+            .child(label(lang.text(name), 13., p.muted))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .items_baseline()
+                    .child(label(value, 28., p.text).font_weight(gpui::FontWeight::SEMIBOLD))
+                    .when(!unit.is_empty(), |row| row.child(label(unit, 16., p.muted))),
+            )
+            .id(name)
+            .debug_selector(|| format!("metric-{name}"))
+            .reads(gpui::Role::Group, summary)
+            .aria_description(lang.text(hint))
+            .tooltip(tip(lang.text(hint)))
+    });
+    // Wrap in pairs at narrow widths. Clip the leading divider on each row so
+    // the two layouts share a single continuous glass surface.
+    let pair = || div().flex().flex_1().min_w(px(334.)).items_stretch();
+    glass::metrics(p).w_full().flex_none().py(px(12.)).child(
+        div().overflow_hidden().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_y(px(16.))
+                .ml(px(-1.))
+                .child(pair().child(a).child(b))
+                .child(pair().child(c).child(d)),
+        ),
+    )
 }
 
 fn timing_selector(timing: Timing, lang: Language, cx: &mut Context<Desktop>) -> Div {
     let p = colors(cx);
+    let frost = if p.dark { p.text } else { p.panel };
     let mut choices = wrap()
-        .gap(px(3.))
-        .child(note(lang.text("Timing"), p).mr(px(4.)));
+        .gap(px(4.))
+        .p(px(2.))
+        .rounded(px(13.))
+        .bg(frost.opacity(if p.dark { 0.05 } else { 0.22 }))
+        .border_1()
+        .border_color(frost.opacity(if p.dark { 0.12 } else { 0.58 }));
     for (t, hint) in [
         (
             Timing::Present,
@@ -184,19 +202,24 @@ fn timing_selector(timing: Timing, lang: Language, cx: &mut Context<Desktop>) ->
                 cx,
                 move |s| s.prefs.timing = t,
             )
-            .h(px(29.))
-            .px(px(8.))
-            .text_size(px(12.))
-            .rounded(px(7.))
+            .h(px(26.))
+            .px(px(10.))
+            .text_size(px(13.))
+            .rounded(px(10.))
+            .bg(frost.opacity(if p.dark { 0.04 } else { 0.42 }))
+            .border_color(frost.opacity(if p.dark { 0.12 } else { 0.56 }))
             .when(t == timing, |b| {
-                b.bg(p.blue.opacity(0.16))
-                    .border_color(p.blue)
-                    .text_color(p.blue)
+                b.bg(frost.opacity(if p.dark { 0.12 } else { 0.72 }))
+                    .border_color(frost.opacity(if p.dark { 0.24 } else { 0.94 }))
+                    .text_color(p.rose)
             })
             .tooltip(tip(lang.text(hint))),
         );
     }
-    choices
+    wrap()
+        .gap(px(13.))
+        .child(label(lang.text("Timing"), 13., p.muted))
+        .child(choices)
 }
 
 /// Leaves out the middle of a name where text is drawn without a layout. The end tells recordings
@@ -294,7 +317,15 @@ impl Desktop {
                     s.charts.choosing = (!open).then_some(mode)
                 })
                 .aria_expanded(open)
-                .child(div().ml(px(8.)).child("▾"))
+                .child(
+                    icon(
+                        if open { "\u{e70e}" } else { "\u{e70d}" },
+                        11.,
+                        if open { p.on_selected } else { p.text },
+                    )
+                    .flex_none()
+                    .ml(px(12.)),
+                )
                 .tooltip(super::library::library_tip(title.clone(), p))
                 // Both of them and the next button fit side by side in the smallest window.
                 .max_w(gpui::relative(0.42)),
@@ -312,7 +343,9 @@ impl Desktop {
             cx,
             |s| s.pin(s.current),
         ));
-        if run.is_synthetic() {
+        // The short English example title already includes its synthetic marker.
+        // Keep the explicit warning for imports with truncated names and other locales.
+        if run.is_synthetic() && (!record.example || lang != Language::English) {
             picker = picker.child(label(lang.text("Synthetic"), 12., p.gold));
         }
         if record.unsaved {
@@ -472,7 +505,7 @@ impl Desktop {
         let mut page = col().gap(px(14.)).child(self.run_select(cx));
         let session = Arc::clone(&self.selected().data);
         let run = &session.runs[self.current.run];
-        let mut tabs = wrap();
+        let mut tabs = wrap().gap(px(10.));
         for (mode, title) in [
             (AnalysisView::Pacing, "Pacing"),
             (AnalysisView::Consistency, "Consistency"),
@@ -503,12 +536,13 @@ impl Desktop {
             .first()
             .zip(run.frames.last())
             .map(|(f, l)| l.time_s - f.time_s);
-        page = page.child(tabs.child(note(
+        page = page.child(tabs.child(label(
             lang.message(
                 "{} rows  ·  {} s",
                 [run.frames.len().to_string(), decimal(duration, 2)],
             ),
-            p,
+            13.,
+            p.muted,
         )));
         if self.charts.analysis_view == AnalysisView::Insights {
             let report = self
@@ -606,7 +640,8 @@ impl Desktop {
             p,
         ));
         let controls = wrap()
-            .child(heading(lang.text("Frame times"), p))
+            .gap(px(12.))
+            .child(label(lang.text("Frame times"), 20., p.text).font_weight(gpui::FontWeight::SEMIBOLD))
             .child(label(lang.text(timing_label(source(a))), 12., p.accent))
             .child(note(lang.text("Drag to select  ·  Double-click to reset"), p))
             .child(latch(
@@ -635,7 +670,7 @@ impl Desktop {
             cx,
             |s, range| s.range = range,
         );
-        let mut summary = wrap().child(note(
+        let mut summary = wrap().child(label(
             lang.message(
                 "{} valid intervals   ·   Mean {} ms   ·   Max {} ms",
                 [
@@ -644,7 +679,8 @@ impl Desktop {
                     format!("{:.2}", m.max_ms),
                 ],
             ),
-            p,
+            13.,
+            p.muted,
         ));
         if m.missing > 0 {
             summary = summary.child(label(
@@ -654,7 +690,15 @@ impl Desktop {
             ));
         }
         page = page
-            .child(card(p).child(controls).child(chart).child(summary))
+            .child(
+                card(p)
+                    .px(px(18.))
+                    .py(px(12.))
+                    .gap(px(8.))
+                    .child(controls)
+                    .child(chart)
+                    .child(summary.mt(px(4.))),
+            )
             .child(delivery::show(a, run, lang, p));
         let mut distribution = card(p)
             .min_w(px(290.))
@@ -677,7 +721,7 @@ impl Desktop {
             ));
         }
         page = page.child(
-            beside().child(distribution).child(
+            beside().mt(px(18.)).child(distribution).child(
                 card(p)
                     .min_w(px(240.))
                     .flex_1()
@@ -1339,6 +1383,50 @@ mod tests {
     use super::*;
     use crate::desktop::Appearance;
     use gpui::{Modifiers, MouseButton, point};
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_glass_metrics_wrap_as_two_equal_pairs_in_a_narrow_window() {
+        let mut test = gpui::TestAppContext::builder()
+            .with_seed(0)
+            .with_text_system(gpui_platform_windows::text_system().unwrap())
+            .build();
+        let (app, mut view) = test.add_window_view(|_, _| {
+            let mut app = Desktop::default();
+            app.select_page(crate::desktop::Page::Analysis);
+            app
+        });
+        for mode in [Appearance::Dark, Appearance::Light] {
+            app.update(&mut test, |app, cx| {
+                app.prefs.appearance = mode;
+                cx.notify();
+            });
+            for width in [740., 1300.] {
+                view.simulate_resize(gpui::size(px(width), px(820.)));
+                test.run_until_parked_with_frame();
+                let [first, second, third, fourth] = [
+                    "metric-Average FPS",
+                    "metric-P1 FPS",
+                    "metric-P99 frame time",
+                    "metric-Stutter time",
+                ]
+                .map(|name| view.debug_bounds(name).unwrap());
+                assert_eq!(first.top(), second.top());
+                assert_eq!(third.top(), fourth.top());
+                assert!(first.right() <= second.left() && third.right() <= fourth.left());
+                assert!(fourth.right() <= px(width));
+                if width < 800. {
+                    assert!(first.bottom() < third.top());
+                    assert_eq!(first.left(), third.left());
+                    assert_eq!(second.right(), fourth.right());
+                } else {
+                    assert_eq!(first.top(), third.top());
+                    assert!(second.right() <= third.left());
+                }
+            }
+        }
+        test.quit();
+    }
 
     #[test]
     fn translated_analysis_controls_and_help_use_the_same_names() {

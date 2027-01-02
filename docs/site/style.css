@@ -686,6 +686,8 @@ figcaption {
   box-shadow: 0 2px 4px #121b4408;
 }
 .themes {
+  flex: none;
+  max-width: 100%;
   border-radius: 40px;
   padding: 3px;
 }
@@ -1040,6 +1042,9 @@ footer a {
   }
   .preview-note strong {
     margin: 0;
+  }
+  .themes button {
+    padding-inline: 10px;
   }
   .eyebrow {
     margin-bottom: 14px;

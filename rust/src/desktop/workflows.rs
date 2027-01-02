@@ -9,7 +9,7 @@ use super::{
     picker::tests::{User, broken},
     records::{OpenMode, Selection, primary},
     settings::Source,
-    ui::Palette,
+    ui::{Palette, glass},
 };
 use crate::{
     model::{self, Frame, Run, Sample, SensorTrack, Session},
@@ -166,9 +166,11 @@ impl Window {
             let scale = window.scale_factor();
             let pos = rect.center();
             window.painted_quads().iter().any(|quad| {
-                quad.background
-                    .as_solid()
-                    .is_some_and(|color| color == p.accent || color == p.chosen())
+                (quad.background == glass::button_fill(p, true)
+                    || quad
+                        .background
+                        .as_solid()
+                        .is_some_and(|color| color == p.accent || color == p.chosen()))
                     && (quad.bounds.center().x.0 - f32::from(pos.x) * scale).abs() < 2.
                     && (quad.bounds.center().y.0 - f32::from(pos.y) * scale).abs() < 2.
             })
@@ -177,11 +179,19 @@ impl Window {
 
     fn scene(&mut self) -> Background {
         self.view.update(|window, _| {
+            let rect = window.debug_bounds("overlay-scene").unwrap();
+            let scale = window.scale_factor();
             window
                 .painted_quads()
                 .into_iter()
                 .find(|quad| {
-                    quad.background.as_solid().is_none() && quad.bounds.size.height.0 >= 200.
+                    quad.background.as_solid().is_none()
+                        && (quad.bounds.size.height.0 - f32::from(rect.size.height) * scale).abs()
+                            < 2.
+                        && (quad.bounds.center().x.0 - f32::from(rect.center().x) * scale).abs()
+                            < 2.
+                        && (quad.bounds.center().y.0 - f32::from(rect.center().y) * scale).abs()
+                            < 2.
                 })
                 .expect("overlay scene gradient")
                 .background
@@ -201,13 +211,13 @@ fn appearance_can_change_from_settings_or_the_header_without_resetting_the_sessi
     for [w, h] in [[940., 640.], [1300., 852.]] {
         let mut view = Window::new(w, h);
         view.open(Page::Settings);
-        assert!(view.highlighted("Dark"));
+        assert!(view.highlighted("Hibiki Dusk"));
         view.at("Appearance");
-        view.click("Light");
-        assert!(view.highlighted("Light"));
+        view.click("Hibiki Daylight");
+        assert!(view.highlighted("Hibiki Daylight"));
         assert_eq!(view.read(|app| app.prefs.appearance), Appearance::Light);
-        view.click("Dark");
-        assert!(view.highlighted("Dark"));
+        view.click("Hibiki Dusk");
+        assert!(view.highlighted("Hibiki Dusk"));
         view.open(Page::Pacer);
         view.click("60");
         view.click("theme-switch");

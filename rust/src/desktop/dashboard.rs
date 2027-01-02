@@ -327,7 +327,7 @@ impl Desktop {
     pub(super) fn large_view_button(&mut self, cx: &mut Context<Self>) -> Div {
         if !matches!(self.page, Page::Capture | Page::Overlay) {
             self.designs.companion_menu = false;
-            return div();
+            return div().hidden();
         }
         if self.modal() {
             self.designs.companion_menu = false;

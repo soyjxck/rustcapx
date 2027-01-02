@@ -29,8 +29,8 @@
       applyAppearance(initialMode);
     </script>
     <link rel="icon" href="site/mark.svg?v=2" type="image/svg+xml" />
-    <link rel="stylesheet" href="site/style.css?v=2" />
-    <script src="site/site.js" defer></script>
+    <link rel="stylesheet" href="site/style.css?v=3" />
+    <script src="site/site.js?v=3" defer></script>
   </head>
   <body id="top">
     <svg
@@ -163,8 +163,8 @@
             </g>
           </svg>
         </div>
-        <a class="release" href="https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0"
-          ><strong>v0.6.0 beta</strong><span></span>Release notes
+        <a class="release" href="https://github.com/soyjxck/rustcapx/releases/tag/v0.6.1"
+          ><strong>v0.6.1 beta</strong><span></span>New Hibiki themes
           <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
             <path
               d="m6 4 4 4-4 4"
@@ -186,8 +186,8 @@
         <div class="actions">
           <a
             class="button primary"
-            href="https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0"
-            aria-label="Download for Windows x64, RustCapX 0.6.0 beta on GitHub"
+            href="https://github.com/soyjxck/rustcapx/releases/tag/v0.6.1"
+            aria-label="Download for Windows x64, RustCapX 0.6.1 beta on GitHub"
           >
             <svg width="17" height="17" viewBox="0 0 17 17" fill="currentColor" aria-hidden="true">
               <path d="M0 0h8v8H0zm9 0h8v8H9zM0 9h8v8H0zm9 0h8v8H9z" />
@@ -200,30 +200,30 @@
         </div>
         <figure class="preview" id="analysis">
           <a
-            href="media/analysis-dark.png"
+            href="media/analysis-dark.png?v=0.6.1"
             class="glass screen"
-            aria-label="Open the full-size RustCapX 0.6.0 Analysis screenshot"
+            aria-label="Open the full-size RustCapX Analysis screenshot in Hibiki Dusk"
           >
             <span class="window"
               ><img
-                src="media/analysis-dark.png"
-                width="1300"
-                height="852"
+                src="media/analysis-dark.png?v=0.6.1"
+                width="1586"
+                height="992"
                 fetchpriority="high"
                 alt="RustCapX Analysis shows six frame time spikes in the Harbor flythrough sample, which averaged 125.4 FPS."
             /></span>
           </a>
           <figcaption>
             <div class="preview-note">
-              <strong>RustCapX 0.6.0 beta · GPUI</strong>
+              <strong>RustCapX 0.6.1 beta · GPUI</strong>
               <span>Harbor flythrough, a synthetic run in Analysis.</span>
             </div>
             <div class="themes" role="group" aria-label="App screenshot theme" hidden>
               <button aria-pressed="true" data-theme="dark">
-                <svg width="16" height="16" aria-hidden="true"><use href="#moon" /></svg>Dark
+                <svg width="16" height="16" aria-hidden="true"><use href="#moon" /></svg>Hibiki Dusk
               </button>
               <button aria-pressed="false" data-theme="light">
-                <svg width="16" height="16" aria-hidden="true"><use href="#sun" /></svg>Light
+                <svg width="16" height="16" aria-hidden="true"><use href="#sun" /></svg>Hibiki Daylight
               </button>
             </div>
           </figcaption>
@@ -303,12 +303,13 @@
           <li>
             <h3>Open RustCapX</h3>
             <p>
-              <a href="https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0"
+              <a href="https://github.com/soyjxck/rustcapx/releases/tag/v0.6.1"
                 >Download the Windows x64 ZIP</a
               >
               and its detached project signature (<code>.zip.sig</code>). Verify the ZIP using the release
               instructions. The Windows executables are unsigned, so you may see an unknown publisher warning.
               Extract the entire ZIP to a fresh, writable folder and run <code>rustcapx.exe</code>.
+              Already using RustCapX? The updater skips betas, so download this release manually.
             </p>
           </li>
           <li>
@@ -377,11 +378,20 @@
           <details>
             <summary>Does changing the target FPS limit my game?</summary>
             <p>
-              No. <strong>Target FPS</strong> in Analysis sets a reference line on the chart. RustCapX can request a frame rate
-              limit when launching some Source, Godot and DXVK games. See
+              No. <strong>Target FPS</strong> sets the frame budget in Analysis. The sidebar shows this
+              value as <strong>Ref. FPS</strong> when idle. RustCapX can request a frame rate limit when
+              launching some Source, Godot and DXVK games. See
               <a href="https://github.com/soyjxck/rustcapx/blob/main/rust/README.md#limit-a-compatible-game"
                 >supported launch options</a
               >.
+            </p>
+          </details>
+          <details>
+            <summary>How do I switch desktop themes?</summary>
+            <p>
+              Click the sun or moon in the top right of RustCapX, or choose <strong>Hibiki Dusk</strong> or
+              <strong>Hibiki Daylight</strong> under <strong>Settings → Appearance</strong>. RustCapX remembers
+              your choice. The in-game HUD keeps its own colors.
             </p>
           </details>
         </div>

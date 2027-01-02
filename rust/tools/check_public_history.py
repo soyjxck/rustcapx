@@ -51,10 +51,12 @@ HISTORICAL_BINARY_PINS = {
         "e2bb8cf7f7177fd64fc2149ffd7740840e552a7d0290e825d5103dd2ce1004d9",
     },
     "docs/media/analysis-dark.png": {
+        "9750f9c3dc43713fc11ceb0f1bc737990d06f7d670642fb8767a615a13bfe12a",
         "b93b1f0d70c6467bafe0d98f2d53ee63b7d306de89a6649ca401974762051580",
         "3aa3235b33d431b71db5005ba9a4663ab8ab27ab33fa9a52044d27ac75860985",
     },
     "docs/media/analysis-light.png": {
+        "221ab37213306e46c65b8374b715785b89dc41f968f950b266f56190dd1bb973",
         "8c748ec880578965d45b8121994773a996246eeaa3883eb8c01935941a80d9b1",
         "31a66bb1348d5b9f0d808f1bd149372ac5b452a8232e5ec1bca8b2f146e0274a",
     },

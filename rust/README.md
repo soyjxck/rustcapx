@@ -2,7 +2,7 @@
 
 Project source is [soyjxck/rustcapx](https://github.com/soyjxck/rustcapx). Check `BUILD-INFO.txt` in the portable package for the build target and Windows Authenticode status.
 
-**Windows x64** · The [0.6.0 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0) includes the GPUI desktop with Direct3D 11, a CLI and an MCP server. [Install it manually](#updates-and-recovery) or [bring your settings and recordings over](#upgrading-to-rustcapx) from an earlier version.
+**Windows x64** · The [0.6.1 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.1) includes the GPUI desktop with Direct3D 11, a CLI and an MCP server. [Install it manually](#updates-and-recovery) or [bring your settings and recordings over](#upgrading-to-rustcapx) from an earlier version.
 
 The original public CapFrameX code at `46f7632635c42618b958417e90d0a9fd4fa02134` is the reference for file compatibility and measurements.
 
@@ -12,7 +12,7 @@ The desktop measures frame timing, simulates pacing and tests timer accuracy. Th
 
 1. Start `rustcapx.exe` as a normal user. **Harbor flythrough** is labelled synthetic. Its three runs demonstrate charts, comparisons and sensor data. They are generated locally.
 2. Open **Capture → Example replay**, choose 15 seconds and press **Start replay**. Stop early if desired. The replay runs the same UI state transitions as a capture, without a trace, sensor access, OBS writes or automatic recording files.
-3. In **Analysis**, drag across the timeline. **Keep selection** and **Exclude selection** create copies. Double-click the plot to reset the range. In **Consistency**, choose a reference FPS and inspect the largest frame time changes. **Sync & latency** shows which channels the source measured. Switch **Budget** on or off to compare individual frames with the shared reference period. The dashed line appears within the chart scale. Hover for a frame’s time and distance from budget. **Fit Y** tightens the vertical scale around the measured range while keeping the peaks visible.
+3. In **Analysis → Pacing**, drag across the timeline or choose **Select range** and enter the start and end times in seconds. **Keep selection** and **Exclude selection** create copies. Double-click the plot to reset the range. Toggle **Budget** to show the reference interval as a dashed line when it falls within the chart scale. Hover for a frame’s time and distance from budget. **Fit Y** tightens the vertical scale around the measured range while keeping the peaks visible. In **Consistency**, choose a reference FPS and inspect the largest frame time changes. **Sync & latency** shows which channels the source measured.
 4. Pin runs with **+ Compare**. In **Compare**, select a baseline, compare delivery at one reference FPS in **Frame pacing**, change the graph, or review outliers in **Report & outliers** before combining runs. Without pins, the first 32 runs of the current record are shown. Keep simultaneous swap chains separate when summarizing benchmark repetitions.
 5. Drop a CSV or JSON file on the window, use **Open record** or pass one or more paths on the command line. The Library lists saved records in the selected folder. Closing a record removes it from the workspace only.
 6. On **Overlay** or **Capture**, choose **Replay open run**. If you selected part of the timeline the button reads **Replay selection**. Scrub, pause, loop or change the playback speed. Values use the recorded presentation intervals at their original rate, even when playing at 4×. Use **Stop replay** to leave. This mode never starts a recorder, adds a run to a benchmark series or writes a file.
@@ -30,7 +30,13 @@ The replay uses only frames and sensor samples up to the cursor within the selec
 | F11 | Start or stop capture with Global hotkeys enabled |
 | Alt+O | Start or stop focused game monitoring with Game shortcut enabled, or toggle the HUD during an existing session |
 
-Use the sun or moon in the top right to switch between **Light** and **Dark**, or choose **Settings → Appearance**. Dark is the default. RustCapX remembers the choice for this profile immediately, even in portable mode. This leaves unsaved capture settings, the HUD design and the Windows theme alone.
+### Desktop themes
+
+Choose **Hibiki Dusk** or **Hibiki Daylight** in **Settings → Appearance**. The sun in the top right switches to Daylight. The moon switches back to Dusk.
+
+New profiles start in Dusk. On upgrade, existing **Dark** profiles use Dusk and **Light** profiles use Daylight. RustCapX saves the choice immediately, including in portable mode. Switching themes leaves the current session, unsaved capture settings, HUD design and Windows theme unchanged.
+
+### Settings and recordings
 
 Game shortcut starts off and remembers your choice. Global hotkeys for recording, hardware sampling, the floating overlay and OBS output start off each session. The desktop saves preferences automatically. If a write fails, use **Save settings** to retry. **Save layout** changes the overlay layout alone. Unreadable or unsupported settings files are left untouched. A finished real recording is saved as a new file unless you choose **Monitor only**. A failed save leaves the record open for recovery.
 
@@ -72,10 +78,10 @@ Use **Settings → Game profiles** to save capture options, the reference FPS, t
 
 ## Upgrading to RustCapX
 
-**Upgrade to 0.6.0 manually**, including from RustCapX 0.5.1. The updater skips GitHub prereleases even with **Install on exit** enabled. If you're coming from RustCap, the program names and release feed changed in 0.5.0.
+**Upgrade to 0.6.1 manually**, including from RustCapX 0.6.0. The updater skips GitHub prereleases even with **Install on exit** enabled. If you're coming from RustCap, the program names and release feed changed in 0.5.0.
 
 1. Save your work, close the old app and back up your settings and recordings. Keep the old installation until you have verified the new one.
-2. [Download and verify the 0.6.0 beta](#updates-and-recovery). Extract the entire ZIP into a fresh, writable folder outside `target`. Keep the two versions in separate folders.
+2. [Download and verify the 0.6.1 beta](#updates-and-recovery). Extract the entire ZIP into a fresh, writable folder outside `target`. Keep the two versions in separate folders.
 3. Use the same launch mode as before.
    - **Portable mode** — Copy your existing `RustCapX-Data` folder beside the new executable. If upgrading from RustCap, copy `RustCap-Data` and rename the copy to `RustCapX-Data`. Avoid overwriting an existing profile. Launch `.\rustcapx.exe --portable`.
    - **Normal mode** — Launch `.\rustcapx.exe` under the same Windows account. See [where records go](#where-records-go) for profile lookup.
@@ -87,9 +93,9 @@ For [MCP](#local-mcp-server) clients configured for RustCap, change the command 
 
 ## Updates and recovery
 
-**Install the 0.6.0 beta manually.** This is a GitHub prerelease. The in-app updater skips it. If you already use RustCapX or RustCap, follow the [upgrade steps](#upgrading-to-rustcapx) to preserve your data.
+**Install the 0.6.1 beta manually.** This is a GitHub prerelease. The in-app updater skips it. If you already use RustCapX or RustCap, follow the [upgrade steps](#upgrading-to-rustcapx) to preserve your data.
 
-1. Download `rustcapx-0.6.0-x64-unsigned-preview.zip`, its `.zip.sha256` checksum and its detached `.zip.sig` project signature from the [0.6.0 release page](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0). Keep the three files together with their original names.
+1. Download `rustcapx-0.6.1-x64-unsigned-preview.zip`, its `.zip.sha256` checksum and its detached `.zip.sig` project signature from the [0.6.1 release page](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.1). Keep the three files together with their original names.
 2. Follow the verification instructions on the release page before extracting. The project signature covers the entire ZIP. The Windows executables lack Authenticode signatures, so Windows may warn about an unknown publisher or block them.
 3. Extract the entire ZIP into a fresh, writable local folder. Run `.\rustcapx.exe` as a standard user, or use `.\rustcapx.exe --portable` to keep your profile beside the program.
 
@@ -368,7 +374,7 @@ Additional access must be granted by whoever launches the server. A tool call ca
 | `--profile <preferences.json>` | `get_settings`, `get_overlay` inspect visual fields of one existing file. |
 | `--profile <preferences.json> --allow-visual-edits` | Also enables `set_settings` for appearance and reference FPS, and `edit_overlay` for visual layout. Close the desktop before editing. Changes apply on next launch. |
 
-At startup the file budget is 64 recordings and 512 MiB total. In 0.6.0, refreshing a library can bring the total to 96 recordings and 768 MiB. Unreadable files have a separate scan limit. If a refresh reports that it was limited, try again to continue or narrow the folder. Live sessions are separate. Profile tools require the desktop feature. A changed profile must be reopened before another edit. RustCapX keeps an empty lock file beside preferences to coordinate writers. To revoke access, stop the server and remove the relevant startup arguments before reconnecting.
+At startup the file budget is 64 recordings and 512 MiB total. Refreshing a library can bring the total to 96 recordings and 768 MiB. Unreadable files have a separate scan limit. If a refresh reports that it was limited, try again to continue or narrow the folder. Live sessions are separate. Profile tools require the desktop feature. A changed profile must be reopened before another edit. RustCapX keeps an empty lock file beside preferences to coordinate writers. To revoke access, stop the server and remove the relevant startup arguments before reconnecting.
 
 ## Measurement conventions
 
@@ -376,7 +382,7 @@ At startup the file budget is 64 recordings and 512 MiB total. In 0.6.0, refresh
 
 - Timestamps are seconds. Intervals are milliseconds. Windows include both endpoints. Streams stay separate by process and swap chain. A supported table with intervals but no time column gets a reconstructed timeline and an import warning.
 - **Present** uses recorded present intervals. **Display** uses positive display intervals. **Application** can use deltas between the timestamps of application frames across intervening generated frames. When labels cannot separate them the present series is the fallback. Treat unknown labels as inconclusive.
-- Average FPS is `1000 × valid frame count / sum of interval milliseconds`. Missing and non-positive intervals do not increase the frame count. P1 FPS interpolates sorted rates using R-8. P99 ms interpolates durations. In 0.6.0, the 1% low average is 1,000 divided by the mean duration in milliseconds of the slowest 1% of intervals. The R-8 rank sets how many intervals count, with a minimum of one. The same rule applies to 0.1% low. The 0.5.1 beta included every tie at the percentile boundary, which can raise the reported lows on capped runs.
+- Average FPS is `1000 × valid frame count / sum of interval milliseconds`. Missing and non-positive intervals do not increase the frame count. P1 FPS interpolates sorted rates using R-8. P99 ms interpolates durations. Since 0.6.0, the 1% low average is 1,000 divided by the mean duration in milliseconds of the slowest 1% of intervals. The R-8 rank sets how many intervals count, with a minimum of one. The same rule applies to 0.1% low. The 0.5.1 beta included every tie at the percentile boundary, which can raise the reported lows on capped runs.
 - A very short run or selection can make a single slow frame look like a persistent problem. The analysis screen, comparisons, CLI text and HTML reports warn below 100 valid intervals for the 1% tail and below 1,000 for the 0.1% tail. These are minimum sample sizes. Longer, repeated runs give more reliable comparisons. The numerical CSV and JSON outputs keep their original values.
 - Stutter time is the share of valid interval time above the moving stutter threshold. A fresh selection starts a fresh baseline. The frame budget shows both the fraction of frames that exceeded the period and the share of time in those frames. Mean successive change reveals alternating short and long intervals even when average FPS is steady.
 - A frame counts as late only when it exceeds the budget by more than one microsecond. This avoids calling a rounded 16.667 ms interval late at 60 FPS. Raw durations, averages and percentiles retain their original precision.
@@ -453,11 +459,11 @@ The [source history check](SOURCE_BUNDLE.md#check-the-public-git-history) covers
 
 The pacing check verifies two synthetic runs at 100 FPS, all three release policies after a stall and 6,000 simulated fractional-rate intervals. With `--keep` it prints the new `pacing-demo.json` path. Open that file and compare runs, then try **Consistency** at 100 FPS. Mean change is 0 ms on the steady run and 8 ms on the alternating one. See [source bundles](SOURCE_BUNDLE.md) to reproduce an independent checkout.
 
-The preview example renders GPUI pages into offscreen Direct3D 11 textures. The renderer can use the WARP software adapter on machines without a GPU. To inspect a change on the built-in example, write each theme to a separate directory.
+The preview example renders GPUI pages into offscreen Direct3D 11 textures. The renderer can use the WARP software adapter on machines without a GPU. These commands render the built-in **Harbor flythrough** in Hibiki Dusk (`dark`) and Hibiki Daylight (`light`) at 125% display scaling. The `--scale` option accepts 100 to 300 percent and defaults to 100. Width and height stay in output pixels.
 
 ```powershell
-cargo run --release --locked -j 1 --features preview --example desktop_preview -- --page Capture --theme dark --output target/previews/dark
-cargo run --release --locked -j 1 --features preview --example desktop_preview -- --page Capture --theme light --output target/previews/light
+cargo run --release --locked -j 1 --features preview --example desktop_preview -- --page Analysis --theme dark --width 1586 --height 992 --scale 125 --output target/previews/dark
+cargo run --release --locked -j 1 --features preview --example desktop_preview -- --page Analysis --theme light --width 1585 --height 992 --scale 125 --output target/previews/light
 ```
 
 These previews check layout and readability. Live ETW delivery, driver telemetry, game compatibility, real display timing and floating HUD behavior still require [Windows testing](WINDOWS_VALIDATION.md).
