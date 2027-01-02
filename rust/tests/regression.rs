@@ -7,12 +7,15 @@
 //! tests require a local copy of the original `fixtures/recordings`. Run these with
 //! `cargo test --test regression -- --ignored`. Expected statistics were calculated
 //! independently from the CSV decimals. Percentiles use Hyndman-Fan type 8.
-//! FPS percentiles operate on rates. The lows convert mean tail durations to FPS.
+//! FPS percentiles operate on rates. The lows convert the mean of the slowest 1 % or 0.1 % of
+//! the durations to FPS.
 
 use rustcapx::model::{
     Frame, Metrics, Run, Sample, SensorTrack, Session, StreamId, Timing, Window,
 };
-use rustcapx::{analysis, csv_import, edit, export, sensors, session_json, storage};
+use rustcapx::{
+    analysis, csv_import, edit, export, pace_lab, pacer, sensors, session_json, storage,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -59,7 +62,7 @@ fn replay_uses_the_last_1500_display_intervals_and_last_second_of_latency() {
     check_replay(
         sample(FRAMEVIEW_2X),
         154.059466954,
-        153.967551339,
+        153.961427530,
         24.550586826,
     );
 }
@@ -255,7 +258,7 @@ impl Expected {
 }
 
 // Known answers calculated from the CSV decimal strings as exact fractions.
-// P1 interpolates rates. The 1% low uses the mean of durations at or above P99.
+// P1 interpolates rates. The 1% low is the mean of the slowest 1 % of the durations.
 #[test]
 fn a_header_with_alternate_drops_keeps_present_and_display_apart() {
     let session = Capture {
@@ -368,7 +371,7 @@ fn burst_present_timing_does_not_replace_the_display_clock() {
             valid: 1536,
             sum_ms: 9246.818,
             times_ms: [5.501, 8.459, 7.5, 8.459],
-            rates_fps: [133.333333333, 118.217283367, 125.321135410, 118.217283367],
+            rates_fps: [133.333333333, 118.217283367, 124.821089771, 118.217283367],
             stddev_ms: 0.352379829,
             stutter: Some((0, 0.0)),
         },
@@ -392,7 +395,7 @@ fn dual_gpu_capture_keeps_drops_and_a_display_stutter() {
             valid: 192,
             sum_ms: 1170.,
             times_ms: [0.2, 29.8, 11.8, 29.8],
-            rates_fps: [84.745762712, 33.557046980, 83.420229406, 33.557046980],
+            rates_fps: [84.745762712, 33.557046980, 48.076923077, 33.557046980],
             stddev_ms: 6.049530508,
             stutter: Some((96, 1150.8)),
         },
@@ -427,7 +430,7 @@ fn resident_evil_keeps_presented_and_displayed_frames_apart() {
             valid: 7285,
             sum_ms: 25443.206,
             times_ms: [2.714, 8.211, 3.86, 4.191965333],
-            rates_fps: [259.067357513, 238.555286274, 248.692683058, 203.506119720],
+            rates_fps: [259.067357513, 238.555286274, 248.556330355, 203.506119720],
             stddev_ms: 0.198308,
             stutter: Some((0, 0.0)),
         },
@@ -435,7 +438,7 @@ fn resident_evil_keeps_presented_and_displayed_frames_apart() {
             valid: 3049,
             sum_ms: 25442.727,
             times_ms: [8.308, 8.376, 8.366, 8.374],
-            rates_fps: [119.531436768, 119.417243850, 119.489481192, 119.406549449],
+            rates_fps: [119.531436768, 119.417243850, 119.486685200, 119.402985075],
             stddev_ms: 0.011163,
             stutter: Some((0, 0.0)),
         },
@@ -507,7 +510,7 @@ fn far_cry_shows_its_stutters() {
             valid: 1171,
             sum_ms: 15262.439,
             times_ms: [8.281, 108.477, 16.74, 95.873959333],
-            rates_fps: [59.737156511, 10.609874800, 29.920480569, 9.218544023],
+            rates_fps: [59.737156511, 10.609874800, 28.725657997, 9.218544023],
             stddev_ms: 5.715858,
             // 75.046, 83.504 and 108.477 ms
             stutter: Some((3, 267.027)),
@@ -1072,6 +1075,40 @@ fn averages_are_weighted_by_time() {
         "P1, P0.1, 1% low, 0.1% low",
     );
     assert_values(&[m.p99_ms, m.p999_ms], &[16.633333333, 20.0], "P99, P99.9");
+}
+
+#[test]
+fn a_frame_limit_does_not_hide_the_slowest_frames() {
+    // 60 FPS with thirty hitches. The 99 % percentile is the frame time of the limit, so a mean
+    // of all frames at or above it was that of the run: 58.5 FPS as the 1% low.
+    let mut intervals = vec![16.667; 6000];
+    for hitch in 0..30 {
+        intervals[100 + 190 * hitch] = 100.0;
+    }
+    let m = summarize(&intervals);
+    let average = 6_000_000.0 / (5970.0 * 16.667 + 30.0 * 100.0);
+    assert_close(m.avg_fps, average, 1e-9, "average");
+    let low = 60_000.0 / (30.0 * 100.0 + 30.0 * 16.667);
+    assert_values(&[m.low1_fps, m.low01_fps], &[low, 10.0], "1% and 0.1% low");
+
+    // The simulated limit spaces the frames evenly, but none of the slow ones gets faster.
+    let work: Vec<f64> = (0_u32..7000)
+        .map(|index| match index % 200 {
+            50 => 25.0,
+            _ => 7.0 + 0.5 * f64::from(index % 5),
+        })
+        .collect();
+    for policy in [
+        pacer::Policy::Cadence,
+        pacer::Policy::Balanced,
+        pacer::Policy::Strict,
+    ] {
+        let trial = pace_lab::Trial::with_policy(90.0, &work, policy).expect("a simulation");
+        let runs = trial.comparison().runs;
+        let [alone, limited] = [0, 1].map(|index| metrics(&runs[index], Timing::Present, None));
+        assert_close(alone.low1_fps, 1000.0 / 17.0, 1e-9, "work alone");
+        assert!(limited.low1_fps < alone.low1_fps, "{policy:?}: {limited:?}");
+    }
 }
 
 #[test]

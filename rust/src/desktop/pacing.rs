@@ -1,13 +1,21 @@
 //! Pacing experiments. Rendering the page does no waiting and never starts a capture.
-use super::{Desktop, Selection, theme::*};
+use super::{
+    Desktop, Selection,
+    input::{commit_field, slider},
+    language::Language,
+    ui::*,
+};
 use crate::{
     model::Run,
     pace_lab::{Summary, Trial, Work, probe_with_policy},
     pacer::{PaceSample, Policy},
 };
 use anyhow::Result;
-use egui::{Color32, DragValue, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
-use std::{sync::mpsc, time::Duration};
+use gpui::{ClipboardItem, ClipboardKind, Context, Div, Role, Stateful, div, prelude::*};
+use std::{
+    sync::{Arc, mpsc},
+    time::Duration,
+};
 
 const COLUMNS: usize = 96;
 mod chart;
@@ -24,6 +32,9 @@ pub(super) struct Lab {
     timer: Timer,
     game: game::GameCap,
     check: Option<check::Checked>,
+    guide_open: bool,
+    check_open: bool,
+    sdk_open: bool,
     pub(super) comparing: bool,
 }
 
@@ -51,7 +62,7 @@ impl Pattern {
     }
 }
 
-type Measurement = (Summary, Vec<PaceSample>);
+type Measurement = (Summary, Arc<[PaceSample]>);
 
 #[derive(Default)]
 struct Timer {
@@ -70,7 +81,9 @@ impl Timer {
             .name("rustcapx-pacer-probe".into())
             .spawn(move || {
                 let count = (fps * 2.).round().clamp(2., 2000.) as usize;
-                let _ = tx.send(probe_with_policy(fps, count, policy));
+                let result = probe_with_policy(fps, count, policy)
+                    .map(|(summary, rows)| (summary, rows.into()));
+                let _ = tx.send(result);
             })?;
         self.pending = Some(rx);
         self.last = None;
@@ -94,118 +107,172 @@ impl Timer {
         self.pending.is_some()
     }
 
-    fn draw(&mut self, ui: &mut Ui, fps: f64, policy: Policy, busy: bool) {
-        let pal = colors(ui);
-        if self.poll() {
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
+    fn pin(&mut self) {
+        if let Some(Ok((summary, _))) = &self.last
+            && summary.complete
+        {
+            self.pinned = Some(summary.clone());
         }
-        ui.horizontal_wrapped(|ui| {
-            section(ui, "Local timer");
-            if self.pending.is_some() {
-                dot(ui, pal.neutral);
-                small(ui, "Measuring timer waits…");
+    }
+
+    fn draw(&self, busy: bool, lang: Language, cx: &mut Context<Desktop>) -> Div {
+        let pal = colors(cx);
+        let mut header = row()
+            .flex_wrap()
+            .child(heading(lang.text("Local timer"), pal));
+        if self.pending.is_some() {
+            header = header.child(label(lang.text("Measuring timer waits…"), 13., pal.blue));
+        } else {
+            let hint = if busy {
+                lang.text("Stop capture or replay before testing.")
             } else {
-                if ui
-                    .add_enabled(!busy, secondary("Test local timer"))
-                    .on_disabled_hover_text("Stop capture or replay before testing.")
-                    .clicked()
-                    && let Err(e) = self.start(fps, policy)
-                {
-                    self.last = Some(Err(e));
-                }
-                if self.pending.is_none() && self.last.is_none() {
-                    small(
-                        ui,
-                        "Measure two seconds of CPU waits without a game or GPU workload.",
-                    );
-                }
+                lang.text("Measure two seconds of CPU waits without a game or GPU workload.")
+            };
+            header = header.child(
+                button_with_context(
+                    "pace-test-timer",
+                    lang.text("Test local timer"),
+                    false,
+                    !busy,
+                    cx,
+                    Desktop::start_timer_test,
+                )
+                .help(hint),
+            );
+            if busy || self.last.is_none() {
+                header = header.child(caption(hint, pal));
             }
-        });
+        }
+        let mut body = card(pal).child(header);
         match &self.last {
             Some(Ok((s, samples))) => {
-                ui.horizontal_wrapped(|ui| {
-                    if s.complete {
-                        badge(ui, "Measured", pal.good);
-                    } else {
-                        badge(ui, "Incomplete", pal.gold);
-                    }
-                    timer_summary(ui, s);
-                });
+                let status = if s.complete {
+                    label(lang.text("Measured"), 13., pal.green)
+                } else {
+                    label(lang.text("Incomplete"), 13., pal.gold)
+                };
+                body = body.child(
+                    row()
+                        .flex_wrap()
+                        .child(status)
+                        .child(timer_summary(s, lang, pal)),
+                );
                 for warning in &s.warnings {
-                    ui.colored_label(pal.gold, warning);
+                    body = body.child(label(warning, 13., pal.gold));
                 }
-                spacing(ui, s);
-                chart::draw(ui, s, samples);
-                ui.horizontal_wrapped(|ui| {
-                    let label = if self.pinned.is_some() { "Replace reference" } else { "Keep as reference" };
-                    if ui.add_enabled(s.complete, secondary(label))
-                        .on_hover_text("Keep these timer statistics while testing another setting. Cleared on exit.")
-                        .clicked()
-                    {
-                        self.pinned = Some(s.clone());
-                    }
-                    if ui.add(secondary("Copy timer readings"))
-                        .on_hover_text("Copy all CPU timer samples as tab-separated text.")
-                        .clicked()
-                    {
-                        ui.ctx().copy_text(chart::table(s, samples));
-                    }
-                    small(ui, "CPU release times only. Scheduling delays can vary between tests.");
-                });
+                let pin = if self.pinned.is_some() {
+                    "Replace reference"
+                } else {
+                    "Keep as reference"
+                };
+                body = body
+                    .child(spacing(s, lang, pal))
+                    .child(chart::timer(s, Arc::clone(samples), pal))
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .child(button(
+                                "pace-pin-timer",
+                                lang.text(pin),
+                                false,
+                                s.complete,
+                                cx,
+                                |app| app.pacer.timer.pin(),
+                            ).help(lang.text("Keep these timer statistics while testing another setting. Cleared on exit.")))
+                            .child(button_with_context(
+                                "pace-copy-timer",
+                                lang.text("Copy timer readings"),
+                                false,
+                                true,
+                                cx,
+                                |app, cx| {
+                                    if let Some(Ok((summary, samples))) = &app.pacer.timer.last {
+                                        cx.write_clipboard(
+                                            ClipboardKind::Standard,
+                                            ClipboardItem::new_string(chart::table(
+                                                summary, samples,
+                                            )),
+                                        );
+                                    }
+                                },
+                            ).help(lang.text("Copy all CPU timer samples as tab-separated text.")))
+                            .child(caption(
+                                lang.text("CPU release times only. Scheduling delays can vary between tests."),
+                                pal,
+                            )),
+                    );
             }
-            Some(Err(e)) => {
-                ui.colored_label(pal.red, e.to_string());
-            }
+            Some(Err(e)) => body = body.child(label(e.to_string(), 13., pal.red)),
             None => {}
         }
         if let Some(s) = &self.pinned {
-            ui.separator();
-            let clear = ui
-                .horizontal_wrapped(|ui| {
-                    badge(ui, "Reference", pal.alternate);
-                    timer_summary(ui, s);
-                    ui.small_button("Clear").clicked()
-                })
-                .inner;
-            if clear {
-                self.pinned = None;
-            } else {
-                spacing(ui, s);
-            }
+            body = body
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(label(lang.text("Reference"), 13., pal.blue))
+                        .child(timer_summary(s, lang, pal))
+                        .child(button(
+                            "pace-clear-timer",
+                            lang.text("Clear"),
+                            false,
+                            true,
+                            cx,
+                            |app| app.pacer.timer.pinned = None,
+                        )),
+                )
+                .child(spacing(s, lang, pal))
+                .child(caption(
+                    lang.text("This reference is kept until you clear it or exit RustCapX."),
+                    pal,
+                ));
         }
+        body
     }
 }
 
-fn timer_summary(ui: &mut Ui, s: &Summary) {
-    small(
-        ui,
-        format!(
-            "{}   ·   {:.3} FPS target   ·   {:.2} FPS achieved   ·   P99 late {:.3} ms   ·   {} waits",
-            s.policy.label(),
-            s.target_fps,
-            s.effective_fps,
-            s.p99_late_ms,
-            s.samples
-        ),
-    );
+fn caption(text: impl Into<String>, pal: Palette) -> Div {
+    label(text, 12.5, pal.muted)
 }
 
-fn control_row(ui: &mut Ui, label: &str, contents: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            vec2(86., 28.),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.set_min_width(84.);
-                ui.label(RichText::new(label).size(14.).color(colors(ui).text));
-            },
+fn copy_button(
+    id: &'static str,
+    title: &str,
+    text: String,
+    cx: &mut Context<Desktop>,
+) -> Stateful<Div> {
+    button_with_context(id, title, false, true, cx, move |_, cx| {
+        cx.write_clipboard(
+            ClipboardKind::Standard,
+            ClipboardItem::new_string(text.clone()),
         );
-        ui.spacing_mut().item_spacing.x = 6.;
-        ui.horizontal_wrapped(contents);
-    });
+    })
+}
+
+fn timer_summary(s: &Summary, lang: Language, pal: Palette) -> Div {
+    caption(
+        lang.message(
+            "{}   ·   {} FPS target   ·   {} FPS achieved   ·   P99 late {} ms   ·   {} waits",
+            [
+                lang.text(s.policy.label()).to_owned(),
+                format!("{:.3}", s.target_fps),
+                format!("{:.2}", s.effective_fps),
+                format!("{:.3}", s.p99_late_ms),
+                s.samples.to_string(),
+            ],
+        ),
+        pal,
+    )
+}
+
+fn control_row(title: &str, pal: Palette) -> Div {
+    row()
+        .flex_wrap()
+        .child(label(title, 14., pal.text).min_w(px(90.)))
 }
 
 impl Lab {
+    /// Poll without blocking, even when a shortcut fires on another page.
     pub(super) fn timer_active(&mut self) -> bool {
         self.timer.poll()
     }
@@ -229,177 +296,269 @@ impl Lab {
         Trial::with_policy(fps, &work, self.policy)
     }
 
-    fn controls(
-        &mut self,
-        ui: &mut Ui,
-        rows: usize,
-        fps: &mut f64,
-        lang: super::language::Language,
-    ) {
-        control_row(ui, lang.text("Frame limit"), |ui| {
-            ui.add(DragValue::new(fps).range(1.0..=1000.0).speed(0.25).max_decimals(4).suffix(" FPS"))
-                .on_hover_text(lang.text("Also sets the reference for Analysis and Compare. Changes the simulation and the next local timer test."));
-            ui.add_space(4.);
-            for rate in [30., 60., 90., 100., 120., 144., 165., 240., 360.] {
-                if option(ui, &format!("{rate:.0}"), (*fps - rate).abs() < 0.0001).clicked() {
-                    *fps = rate;
-                }
+    fn sync_selection(&mut self, current: Selection, rows: usize) {
+        if self.column.is_some() {
+            if self.selection != Some(current) {
+                self.first = 0;
+                self.selection = Some(current);
             }
-        });
-        control_row(ui, lang.text("Policy"), |ui| {
-            for policy in [Policy::Cadence, Policy::Balanced, Policy::Strict] {
-                if option(ui, lang.text(policy.label()), self.policy == policy).clicked() {
-                    self.policy = policy;
-                }
-            }
-            ui.add_space(6.);
-            small(
-                ui,
-                match self.policy {
-                    Policy::Cadence => {
-                        lang.text("Keep the schedule. A late frame can shorten the next interval.")
-                    }
-                    Policy::Balanced => lang
-                        .text("Absorb small wake delays. Reset after late work or a large delay."),
-                    Policy::Strict => {
-                        lang.text("Allow a full period each time. Late wakes reduce average FPS.")
+            self.first = self.first.min(rows.saturating_sub(1));
+        }
+    }
+
+    fn controls(&self, rows: usize, fps: f64, lang: Language, cx: &mut Context<Desktop>) -> Div {
+        let pal = colors(cx);
+        let mut limits = control_row(lang.text("Target FPS"), pal)
+            .child(commit_field(
+                "pace-frame-limit",
+                super::settings::rate_text(fps),
+                (lang.text("Target FPS"), "FPS"),
+                110.,
+                cx,
+                |app, text| {
+                    if let Some(rate) = app.typed_rate(&text) {
+                        app.prefs.target = rate;
                     }
                 },
-            );
-        });
-        control_row(ui, lang.text("Workload"), |ui| {
-            for (label, pattern) in [
-                (lang.text("Steady"), Pattern::Steady),
-                (lang.text("Variable"), Pattern::Variable),
-                (lang.text("Stalls"), Pattern::Stalls),
-            ] {
-                if option(ui, label, self.column.is_none() && self.pattern == pattern).clicked() {
-                    self.column = None;
-                    self.pattern = pattern;
-                }
-            }
-            ui.separator();
-            small(ui, lang.text("From run"));
-            for column in [Work::Gpu, Work::Cpu, Work::Present] {
-                if option(ui, lang.text(column.label()), self.column == Some(column)).clicked() {
-                    self.column = Some(column);
-                }
-            }
-        });
-        if self.column.is_some() {
-            let mut row = (self.first + 1).min(rows.max(1));
-            control_row(ui, lang.text("First row"), |ui| {
-                ui.add(DragValue::new(&mut row).range(1..=rows.max(1)));
-                ui.add(egui::Slider::new(&mut row, 1..=rows.max(1)).show_value(false));
-                small(
-                    ui,
-                    lang.message(
-                        "of {}   ·   Up to {} consecutive samples",
-                        [rows.to_string(), COLUMNS.to_string()],
-                    ),
-                );
-            });
-            self.first = row - 1;
+            ))
+            .child(caption("FPS", pal));
+        for rate in [30., 60., 90., 100., 120., 144., 165., 240., 360.] {
+            limits = limits.child(choice(
+                ("pace-limit", rate as usize),
+                format!("{rate:.0}"),
+                (fps - rate).abs() < 0.0001,
+                true,
+                cx,
+                move |app| app.prefs.target = rate,
+            ));
         }
+
+        let mut policies = control_row(lang.text("Policy"), pal);
+        for policy in [Policy::Cadence, Policy::Balanced, Policy::Strict] {
+            policies = policies.child(choice(
+                ("pace-policy", policy as usize),
+                lang.text(policy.label()),
+                self.policy == policy,
+                true,
+                cx,
+                move |app| app.pacer.policy = policy,
+            ));
+        }
+        policies = policies.child(caption(
+            lang.text(match self.policy {
+                Policy::Cadence => "Keep the schedule. A late frame can shorten the next interval.",
+                Policy::Balanced => {
+                    "Absorb small wake delays. Reset after late work or a large delay."
+                }
+                Policy::Strict => "Allow a full period each time. Late wakes reduce average FPS.",
+            }),
+            pal,
+        ));
+
+        let mut workloads = control_row(lang.text("Workload"), pal);
+        for (title, pattern) in [
+            ("Steady", Pattern::Steady),
+            ("Variable", Pattern::Variable),
+            ("Stalls", Pattern::Stalls),
+        ] {
+            workloads = workloads.child(choice(
+                ("pace-pattern", pattern as usize),
+                lang.text(title),
+                self.column.is_none() && self.pattern == pattern,
+                true,
+                cx,
+                move |app| {
+                    app.pacer.column = None;
+                    app.pacer.pattern = pattern;
+                },
+            ));
+        }
+        workloads = workloads.child(caption(lang.text("From run"), pal).ml_2());
+        for column in [Work::Gpu, Work::Cpu, Work::Present] {
+            workloads = workloads.child(choice(
+                ("pace-work", column as usize),
+                lang.text(column.label()),
+                self.column == Some(column),
+                true,
+                cx,
+                move |app| app.pacer.column = Some(column),
+            ));
+        }
+
+        let mut body = col().gap_2().child(limits)
+            .child(caption(lang.text("Also sets the reference for Analysis and Compare. Changes the simulation and the next local timer test."), pal))
+            .child(policies)
+            .child(workloads);
+        if self.column.is_some() {
+            let first = self.first + 1;
+            let last = rows.max(1);
+            body = body.child(
+                control_row(lang.text("First row"), pal)
+                    .child(commit_field(
+                        "pace-first-row",
+                        first.to_string(),
+                        lang.text("First row"),
+                        98.,
+                        cx,
+                        move |app, text| {
+                            if let Some(row) = app.typed_whole(&text, 1..=last as u64) {
+                                app.pacer.first = row as usize - 1;
+                            }
+                        },
+                    ))
+                    .child(
+                        slider(
+                            "pace-start-row",
+                            first as f64,
+                            1.,
+                            last as f64,
+                            1.,
+                            cx,
+                            |app, row| app.pacer.first = row as usize - 1,
+                        )
+                        .named(lang.text("First row")),
+                    )
+                    .child(caption(
+                        lang.message(
+                            "of {}   ·   Up to {} consecutive samples",
+                            [rows.to_string(), COLUMNS.to_string()],
+                        ),
+                        pal,
+                    )),
+            );
+        }
+        body
     }
 }
 
 impl Desktop {
-    pub(super) fn pacer_page(&mut self, ui: &mut Ui) {
-        let lang = self.prefs.language;
-        let pal = colors(ui);
-        let mut copy = None;
-        panel(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                section(ui, lang.text("Pacing setup"));
-                badge(ui, lang.text("Simulation"), pal.alternate);
-                small(
-                    ui,
-                    lang.text("Experiment here without changing a running game."),
-                );
-            });
-            let rows = self.selected().data.runs[self.current.run].frames.len();
-            self.pacer.controls(ui, rows, &mut self.prefs.target, lang);
-            let busy = self.live.busy() || self.pacer.timer_active();
-            self.pacer.game.draw(ui, self.prefs.target, busy, lang);
-            let session = self.selected().data.clone();
-            check::draw(
-                ui,
-                &session,
-                self.current.run,
-                self.prefs.target,
-                &mut self.pacer.check,
-            );
-            if self.pacer.column.is_some() {
-                self.run_select(ui);
-                if self.pacer.selection != Some(self.current) {
-                    self.pacer.first = 0;
-                    self.pacer.selection = Some(self.current);
+    fn start_timer_test(&mut self, cx: &mut Context<Self>) {
+        if self.live.busy() || self.pacer.timer_active() {
+            return;
+        }
+        if let Err(error) = self.pacer.timer.start(self.prefs.target, self.pacer.policy) {
+            self.pacer.timer.last = Some(Err(error));
+            return;
+        }
+        // Keep the worker off the UI thread and wake the view on completion,
+        // even if the user navigated away or a shortcut collected the result.
+        cx.spawn(async move |desktop, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let active = cx.try_update(|cx| {
+                    desktop.update(cx, |app, cx| {
+                        let pending = app.pacer.timer_active();
+                        if !pending {
+                            cx.notify();
+                        }
+                        pending
+                    })
+                });
+                if !matches!(
+                    active,
+                    Ok(Ok(true)) | Err(gpui::AppAccessError::Borrowed { .. })
+                ) {
+                    break;
                 }
             }
-        });
-        let run = &self.selected().data.runs[self.current.run];
+        })
+        .detach();
+    }
+
+    pub(super) fn pacer_page(&mut self, cx: &mut Context<Self>) -> Div {
+        let lang = self.prefs.language;
+        let pal = colors(cx);
         let fps = self.prefs.target;
+        let rows = self.selected().data.runs[self.current.run].frames.len();
+        self.pacer.sync_selection(self.current, rows);
+        let busy = self.pacer.timer_active() || self.live.busy();
+        let mut setup = card(pal)
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(heading(lang.text("Pacing setup"), pal))
+                    .child(label(lang.text("Simulation"), 13., pal.blue))
+                    .child(caption(
+                        lang.text("Experiment here without changing a running game."),
+                        pal,
+                    )),
+            )
+            .child(self.pacer.controls(rows, fps, lang, cx));
+        if self.pacer.column.is_some() || self.pacer.check_open {
+            setup = setup.child(self.run_select(cx));
+        }
+        setup = setup.child(row().child(fold(
+            "pace-guide",
+            lang.text("In-game FPS limits"),
+            self.pacer.guide_open,
+            cx,
+            |app| app.pacer.guide_open = !app.pacer.guide_open,
+        )));
+        if self.pacer.guide_open {
+            setup = setup.child(game::guide(lang, pal));
+        }
+        setup = setup.child(row().child(fold(
+            "pace-launch",
+            lang.text("Game frame limit at launch"),
+            self.pacer.game.open,
+            cx,
+            |app| app.pacer.game.toggle(),
+        )));
+        if self.pacer.game.open {
+            setup = setup.child(self.pacer.game.draw(fps, busy, lang, cx));
+        }
+        setup = setup.child(row().child(fold(
+            "pace-check",
+            lang.text("Check a recorded frame limit"),
+            self.pacer.check_open,
+            cx,
+            |app| app.pacer.check_open = !app.pacer.check_open,
+        )));
+        if self.pacer.check_open {
+            setup = setup.child(check::draw(self, cx));
+        }
+
+        let mut page = col().w_full().child(setup);
+        let run = &self.selected().data.runs[self.current.run];
         match self.pacer.trial(run, fps) {
             Ok(trial) => {
-                metrics(ui, &trial.summary);
-                panel(ui).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        section(ui, "Frame intervals");
-                        small(ui, format!("{} samples", trial.frames.len()));
-                        ui.add_space(6.);
-                        for (label, color) in [("Work", pal.alternate), ("Wait", pal.trace), ("Late frame", pal.gold)] {
-                            dot(ui, color);
-                            small(ui, label);
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            badge(ui, &format!("{:.3} ms budget", trial.summary.budget_ms), pal.text);
-                        });
-                    });
-                    let start = if self.pacer.column.is_some() { self.pacer.first } else { 0 };
-                    bars(ui, &trial, start);
-                    spacing(ui, &trial.summary);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.add(secondary("Open comparison"))
-                            .on_hover_text("Open two new synthetic runs for analysis. Source data stays unchanged.")
-                            .clicked()
-                        {
-                            copy = Some(trial.comparison());
-                        }
-                        small(ui, "Assumes serial work and ideal waits. Display and input latency are unknown.");
-                    });
-                    for warning in &trial.summary.warnings {
-                        ui.colored_label(pal.gold, warning);
-                    }
-                });
+                let first = if self.pacer.column.is_some() {
+                    self.pacer.first
+                } else {
+                    0
+                };
+                page = page.child(simulation(trial, first, lang, cx));
             }
-            Err(e) => {
-                ui.colored_label(pal.gold, e.to_string());
-            }
+            Err(error) => page = page.child(label(error.to_string(), 13., pal.gold)),
         }
-        panel(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            self.pacer.timer.draw(ui, fps, self.pacer.policy, self.live.busy());
-            ui.collapsing("Using a limiter in an application", |ui| {
-                small(ui, "A host app can wait once before each Present via the SDK. Vulkan apps can opt in to the explicit layer. Use one limiter at a time. RustCapX never attaches one to another process.");
-                small(ui, "To repeat this CPU timer test in a terminal");
-                let command = format!(
-                    "rustcapx-cli pace --fps {fps:.4} --policy {} --probe {} --json",
-                    self.pacer.policy.label().to_lowercase(), (fps * 2.).round() as usize
-                );
-                ui.horizontal_wrapped(|ui| {
-                    if ui.small_button("Copy command").clicked() {
-                        ui.ctx().copy_text(command.clone());
-                    }
-                    ui.monospace(command);
-                });
-            });
-        });
-        if let Some(data) = copy {
-            self.compare_simulation(data);
+
+        let mut timer = self
+            .pacer
+            .timer
+            .draw(self.live.busy(), lang, cx)
+            .child(row().child(fold(
+                "pace-sdk",
+                lang.text("Using a limiter in an application"),
+                self.pacer.sdk_open,
+                cx,
+                |app| app.pacer.sdk_open = !app.pacer.sdk_open,
+            )));
+        if self.pacer.sdk_open {
+            let command = format!(
+                "rustcapx-cli pace --fps {fps:.4} --policy {} --probe {} --json",
+                self.pacer.policy.label().to_lowercase(),
+                (fps * 2.).round() as usize
+            );
+            timer = timer
+                .child(caption(lang.text("A host app can wait once before each Present via the SDK. Vulkan apps can opt in to the explicit layer. Use one limiter at a time. RustCapX never attaches one to another process."), pal))
+                .child(caption(lang.text("To repeat this CPU timer test in a terminal"), pal))
+                .child(row().flex_wrap()
+                    .child(copy_button("pace-copy-command", lang.text("Copy command"), command.clone(), cx))
+                    .child(label(command, 13., pal.text).font_family("Consolas")));
         }
+        page.child(timer)
     }
 
     fn compare_simulation(&mut self, data: crate::model::Session) {
@@ -410,153 +569,207 @@ impl Desktop {
     }
 }
 
-fn spacing(ui: &mut Ui, s: &Summary) {
-    small(
-        ui,
-        format!(
-            "Shortest {:.4} ms   ·   {} of {} intervals shorter than the {:.4} ms target by more than {:.0} µs",
-            s.min_interval_ms,
-            s.short_intervals,
-            s.samples,
-            s.budget_ms,
-            s.spacing_tolerance_ms * 1000.
-        ),
-    );
-}
-
-fn metrics(ui: &mut Ui, s: &Summary) {
-    metric_row(
-        ui,
-        &[
-            (
-                "Effective rate",
-                format!("{:.2}", s.effective_fps),
-                "FPS",
-                "Count divided by the total simulated time.",
-            ),
-            (
-                "Mean wait",
-                format!("{:.2}", s.mean_wait_ms),
-                "ms",
-                "Average time the limiter would spend waiting per frame.",
-            ),
-            (
-                "P99 interval",
-                format!("{:.2}", s.p99_interval_ms),
-                "ms",
-                "Nearest-rank 99th percentile of the simulated release intervals.",
-            ),
-            (
-                "Worst miss",
-                format!("{:.2}", s.peak_late_ms),
-                "ms",
-                "Largest delay beyond a scheduled deadline.",
-            ),
-        ],
-    );
-}
-
-fn bars(ui: &mut Ui, trial: &Trial, first: usize) {
-    let pal = colors(ui);
+fn simulation(trial: Trial, first: usize, lang: Language, cx: &mut Context<Desktop>) -> Div {
+    let pal = colors(cx);
     let s = &trial.summary;
-    let height = (ui.ctx().content_rect().height() * 0.205).clamp(145., 245.);
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    if !ui.is_rect_visible(rect) || trial.frames.is_empty() {
-        return;
-    }
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Image,
-            ui.is_enabled(),
-            format!(
-                "{} simulated frames, {:.3} ms budget, {:.3} ms worst miss",
-                s.samples, s.budget_ms, s.peak_late_ms
-            ),
-        )
-    });
-    let p = ui.painter_at(rect);
-    let max = trial
-        .frames
-        .iter()
-        .map(|f| f.interval_ms)
-        .fold(s.budget_ms, f64::max)
-        * 1.1;
-    let plot = crate::plots::milliseconds_grid(&p, rect, max);
-    if plot.width() < 10. {
-        return;
-    }
-    let y = |ms: f64| plot.bottom() - (ms / max) as f32 * plot.height();
-    let font = FontId::proportional(12.);
-    let width = plot.width() / trial.frames.len() as f32;
-    let inset = (0.115 * width).min(1.8);
-    let pointer = response.hover_pos().filter(|pos| plot.contains(*pos));
-    for (i, f) in trial.frames.iter().enumerate() {
-        let left = plot.left() + i as f32 * width;
-        let right = left + width;
-        let focused = pointer.is_some_and(|pos| pos.x >= left && pos.x < right);
-        let strength = if focused {
-            1.
-        } else if pointer.is_some() {
-            0.55
-        } else {
-            0.89
-        };
-        let span = |from: f64, to: f64, color: Color32| {
-            if to > from {
-                let bar =
-                    Rect::from_min_max(pos2(left + inset, y(to)), pos2(right - inset, y(from)));
-                p.rect_filled(bar, 1., color.gamma_multiply(strength));
-            }
-        };
-        span(
-            0.,
-            f.work_ms,
-            if f.late_ms > 0.000_001 {
-                pal.gold
-            } else {
-                pal.alternate
-            },
+    let mut header = row()
+        .flex_wrap()
+        .child(heading(lang.text("Frame intervals"), pal))
+        .child(caption(
+            lang.message("{} samples", [s.samples.to_string()]),
+            pal,
+        ));
+    for (title, color) in [
+        ("Work", pal.muted),
+        ("Wait", pal.accent),
+        ("Late frame", pal.gold),
+    ] {
+        header = header.child(
+            row()
+                .gap_1()
+                .child(div().size(px(9.)).rounded(px(2.)).bg(color))
+                .child(caption(lang.text(title), pal)),
         );
-        span(f.work_ms, f.interval_ms, pal.trace);
-        if i == 0 || (i + 1) % 24 == 0 || (i + 1 == s.samples && i > 0 && s.samples % 24 > 8) {
-            // Keep long sample indices entirely inside the chart, including
-            // selections taken from the end of a large run.
-            let text = format!("{}", first + i + 1);
-            let label = p.layout_no_wrap(text, font.clone(), pal.muted);
-            let room = (rect.width() - label.size().x).max(0.);
-            let x = (left + 0.5 * (width - label.size().x)).clamp(rect.left(), rect.left() + room);
-            p.galley(pos2(x, plot.bottom() + 5.), label, pal.muted);
-        }
-        if focused {
-            p.rect_stroke(
-                Rect::from_x_y_ranges(left..=right, plot.y_range()),
-                2.,
-                Stroke::new(1_f32, pal.text),
-                egui::StrokeKind::Inside,
-            );
-            response.clone().on_hover_ui(|ui| {
-                ui.label(RichText::new(format!("Frame {}", first + i + 1)).strong());
-                ui.monospace(format!(
-                    "Work    {:.3} ms\nWait    {:.3} ms\nTotal   {:.3} ms\nLate    {:.3} ms\nSkipped {} slots",
-                    f.work_ms, f.wait_ms, f.interval_ms, f.late_ms, f.skipped_slots
-                ));
-            });
-        }
     }
-    let budget = y(s.budget_ms);
-    p.hline(
-        plot.x_range(),
-        budget,
-        Stroke::new(2.6_f32, pal.base.gamma_multiply(0.78)),
-    );
-    p.hline(plot.x_range(), budget, Stroke::new(1.1_f32, pal.text));
-    p.circle_filled(pos2(plot.right(), budget), 2.5, pal.text);
+    header = header.child(label(
+        lang.message("{} ms budget", [format!("{:.3}", s.budget_ms)]),
+        13.,
+        pal.text,
+    ));
+    let mut body = card(pal)
+        .child(metrics(s, lang, pal))
+        .child(header)
+        .child(chart::frames(trial.frames, s, first))
+        .child(spacing(s, lang, pal))
+        .child(row().flex_wrap()
+            .child(button("pace-compare", lang.text("Open comparison"), false, true, cx, |app| {
+                let run = &app.selected().data.runs[app.current.run];
+                match app.pacer.trial(run, app.prefs.target) {
+                    Ok(trial) => app.compare_simulation(trial.comparison()),
+                    Err(error) => app.fail(error),
+                }
+            }).help(lang.text("Open two new synthetic runs for analysis. Source data stays unchanged.")))
+            .child(caption(lang.text("Creates two synthetic runs. Assumes serial work and ideal waits. Display and input latency are unknown."), pal)));
+    for warning in &s.warnings {
+        body = body.child(label(warning, 13., pal.gold));
+    }
+    body
+}
+
+fn spacing(s: &Summary, lang: Language, pal: Palette) -> Div {
+    caption(
+        lang.message(
+            "Shortest {} ms   ·   {} of {} intervals shorter than the {} ms target by more than {} µs",
+            [format!("{:.4}", s.min_interval_ms),
+            s.short_intervals.to_string(),
+            s.samples.to_string(),
+            format!("{:.4}", s.budget_ms),
+            format!("{:.0}", s.spacing_tolerance_ms * 1000.)]
+        ),
+        pal,
+    )
+}
+
+fn metrics(s: &Summary, lang: Language, pal: Palette) -> Div {
+    let mut line = row().flex_wrap();
+    for (title, value, unit, detail) in [
+        (
+            "Effective rate",
+            s.effective_fps,
+            "FPS",
+            "Count divided by the total simulated time.",
+        ),
+        (
+            "Mean wait",
+            s.mean_wait_ms,
+            "ms",
+            "Average time the limiter would spend waiting per frame.",
+        ),
+        (
+            "P99 interval",
+            s.p99_interval_ms,
+            "ms",
+            "Nearest-rank 99th percentile of the simulated release intervals.",
+        ),
+        (
+            "Worst miss",
+            s.peak_late_ms,
+            "ms",
+            "Largest delay beyond a scheduled deadline.",
+        ),
+    ] {
+        let title = lang.text(title);
+        line = line.child(
+            col()
+                .gap_1()
+                .flex_1()
+                .min_w(px(138.))
+                .p_3()
+                .rounded(px(10.))
+                .bg(pal.tile)
+                .reads(Role::Group, format!("{title} {value:.2} {unit}"))
+                .help(lang.text(detail))
+                .child(caption(title, pal))
+                .child(heading(format!("{value:.2} {unit}"), pal)),
+        );
+    }
+    line
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn measurement(rate: f64, complete: bool) -> Measurement {
+        let sample = PaceSample {
+            interval_ms: 10.125,
+            wait_ms: 9.,
+            late_ms: 0.125,
+            skipped_slots: 0,
+        };
+        let mut s =
+            Summary::compute(rate, Policy::Strict, [(10.125, 9., 0.125, 0)].into_iter()).unwrap();
+        s.complete = complete;
+        (s, Arc::from([sample]))
+    }
+
+    #[gpui::test]
+    fn building_the_native_page_keeps_measurements_and_sessions_inert(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let desktop = cx.new(|_| Desktop::default());
+        desktop.update(cx, |app, cx| {
+            begin_frame(Palette::new(app.prefs.appearance), cx);
+            app.select_page(crate::desktop::Page::Pacer);
+            let original = app.current;
+            app.pacer.timer.last = Some(Ok(measurement(100., true)));
+            app.pacer.game.toggle();
+            app.pacer.guide_open = true;
+            app.pacer.check_open = true;
+            app.pacer.sdk_open = true;
+            app.set_reference_fps(60000. / 1001.).unwrap();
+            for lang in Language::ALL {
+                app.prefs.language = lang;
+                for column in [None, Some(Work::Gpu), Some(Work::Cpu), Some(Work::Present)] {
+                    app.pacer.column = column;
+                    let _ = app.pacer_page(cx);
+                }
+            }
+            assert_eq!(app.current, original);
+            assert_eq!(app.prefs.target, 60000. / 1001.);
+            assert_eq!(
+                app.pacer
+                    .timer
+                    .last
+                    .as_ref()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .target_fps,
+                100.
+            );
+            assert!(!app.live.busy() && !app.pacer.timer_active());
+            assert!(app.pacer.check.is_none() && app.pacer.timer.pinned.is_none());
+        });
+    }
+
+    #[test]
+    fn timer_poll_is_nonblocking_and_keeps_the_last_complete_reference() {
+        let mut lab = Lab::default();
+        lab.timer.last = Some(Ok(measurement(100., true)));
+        lab.timer.pin();
+        let (tx, rx) = mpsc::sync_channel(1);
+        lab.timer.pending = Some(rx);
+        assert!(lab.timer_active());
+        tx.send(Ok(measurement(144., false))).unwrap();
+        assert!(!lab.timer_active());
+        lab.timer.pin();
+        assert_eq!(lab.timer.pinned.as_ref().unwrap().target_fps, 100.);
+        let (tx, rx) = mpsc::sync_channel(1);
+        lab.timer.pending = Some(rx);
+        drop(tx);
+        assert!(!lab.timer_active());
+        assert!(matches!(lab.timer.last, Some(Err(_))));
+        assert_eq!(lab.timer.pinned.as_ref().unwrap().target_fps, 100.);
+    }
+
+    #[test]
+    fn row_follows_the_selected_run_and_clamps_when_it_is_shortened() {
+        let mut lab = Lab {
+            column: Some(Work::Cpu),
+            ..Lab::default()
+        };
+        let selected = Selection { record: 1, run: 0 };
+        lab.sync_selection(selected, 100);
+        lab.first = 40;
+        lab.sync_selection(selected, 100);
+        assert_eq!(lab.first, 40);
+        lab.sync_selection(selected, 9);
+        assert_eq!(lab.first, 8);
+        lab.sync_selection(Selection { run: 1, ..selected }, 100);
+        assert_eq!(lab.first, 0);
+    }
 
     #[test]
     fn changing_the_limit_keeps_the_same_input_and_no_worker() {

@@ -2,7 +2,8 @@
 //!
 //! A file is written completely under a temporary name in its folder and then renamed, so nobody
 //! reads half of one. The rename never replaces a file, even if two programs choose the same name
-//! at the same moment. Only [`replace_settings`] replaces one, and never a recording.
+//! at the same moment. Only [`replace_settings`] replaces one, and never a recording. A recording
+//! only gets its name if [`open`] can read it again.
 
 use crate::{csv_import, model::Session, session_json};
 use anyhow::{Context, Result, bail, ensure};
@@ -10,7 +11,7 @@ use chrono::{DateTime, Datelike, Local, NaiveDateTime, SecondsFormat};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -64,14 +65,44 @@ fn write_record(
             session.runs.iter().any(|r| !r.frames.is_empty()),
             "Cannot archive an empty session"
         );
+        ensure_timed(session)?;
         serde_json::to_writer(&mut *output, session)?;
     } else {
         session_json::write(&mut *output, session)?;
     }
+    let size = output.stream_position()?;
     ensure!(
-        output.stream_position()? <= limit,
+        size <= limit,
         "The saved recording would be too large to reopen. Save individual runs or a shorter selection."
     );
+    let file = output.get_mut();
+    file.rewind()?;
+    let mut text = Vec::with_capacity(size as usize);
+    file.read_to_end(&mut text)?;
+    file.seek(SeekFrom::End(0))?;
+    session_json::check(&text, session, !archive)
+}
+
+/// Refuses a time that is no number. An archive would hold nothing in its place, and every other
+/// missing number is one that the reader expects.
+fn ensure_timed(session: &Session) -> Result<()> {
+    for (number, run) in (1..).zip(&session.runs) {
+        let frame = run.frames.iter().position(|f| !f.time_s.is_finite());
+        if let Some(index) = frame {
+            bail!(
+                "Run {number} cannot be written: Frame {} has no time",
+                index + 1
+            );
+        }
+        let mut tracks = run.sensors.iter();
+        let untimed = tracks.find(|t| t.samples.iter().any(|s| !s.time_s.is_finite()));
+        if let Some(track) = untimed {
+            bail!(
+                "Run {number} cannot be written: A reading of {} has no time",
+                track.name
+            );
+        }
+    }
     Ok(())
 }
 
@@ -170,23 +201,13 @@ pub(crate) fn browse(root: &Path, directory: &Path) -> Result<Listing> {
             bail!("Outside the selected folder");
         };
         path.push(name);
+        // Links and junctions are no folders here. OneDrive keeps its folders as reparse points too,
+        // but these lead nowhere else.
         let metadata = fs::symlink_metadata(&path)
             .with_context(|| format!("Could not read {}", path.display()))?;
-        ensure!(plain_folder(&metadata), "Choose a folder without links");
+        ensure!(metadata.is_dir(), "Choose a folder without links");
     }
     scan(directory, MAX_LISTED, 512, MAX_FOLDER_ENTRIES)
-}
-
-fn plain_folder(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return false;
-        }
-    }
-    metadata.is_dir()
 }
 
 enum Format {
@@ -285,7 +306,7 @@ impl<R: Read> Read for Bounded<R> {
 type Output<'a> = BufWriter<&'a mut File>;
 
 /// What happens to a file that already has the name.
-enum Existing {
+pub(crate) enum Existing {
     Keep,
     Replace,
 }
@@ -353,7 +374,8 @@ fn stage(
         .prefix(".rustcapx-")
         .suffix(".tmp")
         .make_in(folder, |path| {
-            File::options().write(true).create_new(true).open(path)
+            let mut options = File::options();
+            options.read(true).write(true).create_new(true).open(path)
         })?;
     let mut output = BufWriter::with_capacity(BUFFER_BYTES, file.as_file_mut());
     content(&mut output)?;
@@ -365,7 +387,11 @@ fn stage(
 }
 
 /// Gives a complete file its final name in one step. An error returns the file.
-fn publish(mut file: NamedTempFile, target: &Path, existing: Existing) -> Result<(), PersistError> {
+pub(crate) fn publish(
+    mut file: NamedTempFile,
+    target: &Path,
+    existing: Existing,
+) -> Result<(), PersistError> {
     let mut pause = Duration::from_millis(10);
     loop {
         let renamed = match existing {
@@ -430,11 +456,12 @@ fn scan(
         if !candidate && max_folders == 0 {
             continue;
         }
-        // This is the type of the entry itself. A link is no file here, whatever it leads to.
+        // This is the type of the entry itself. A link is no file and no folder here, whatever it
+        // leads to.
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        if max_folders > 0 && kind.is_dir() && entry.metadata().is_ok_and(|m| plain_folder(&m)) {
+        if max_folders > 0 && kind.is_dir() {
             folders.push((name.to_string_lossy().to_lowercase(), entry.path()));
             if folders.len() > max_folders {
                 folders.pop();
@@ -487,7 +514,7 @@ fn file_stem(session: &Session, now: NaiveDateTime) -> String {
 
 /// The local time a session was recorded at, unless it is missing or a placeholder like year 1. A
 /// time without a zone comes from a CSV file and is local already.
-fn recorded_at(created: &str) -> Option<NaiveDateTime> {
+pub(crate) fn recorded_at(created: &str) -> Option<NaiveDateTime> {
     let created = created.trim();
     let time = match DateTime::parse_from_rfc3339(created) {
         Ok(time) => time.with_timezone(&Local).naive_local(),
@@ -574,6 +601,89 @@ mod tests {
                 ..Run::default()
             }],
             ..Session::default()
+        }
+    }
+
+    /// Saves a session in both forms and says what the errors were. Nothing is left of a file that
+    /// was refused, and the others open again.
+    fn saved(session: &Session) -> [Result<(), String>; 2] {
+        let folder = TempDir::new().unwrap();
+        let (record, archive) = (folder.path().join("a.json"), folder.path().join("b.json"));
+        let results = [save_new(&record, session), save_archive(&archive, session)];
+        for (path, result) in [&record, &archive].into_iter().zip(&results) {
+            assert_eq!(path.exists(), result.is_ok());
+            assert!(result.is_err() || open(path).is_ok());
+        }
+        let kept = results.iter().filter(|result| result.is_ok()).count();
+        assert_eq!(names(folder.path()).len(), kept);
+        results.map(|result| result.map_err(|error| format!("{error:#}")))
+    }
+
+    #[test]
+    fn a_group_that_grew_by_many_merges_opens_again() {
+        let folder = TempDir::new().unwrap();
+        let one = recording("game.exe");
+        let mut group = one.clone();
+        for _ in 0..50 {
+            group = crate::edit::combine(&[&group, &one], "Group").unwrap();
+        }
+        let path = folder.path().join("group.json");
+        save_new(&path, &group).unwrap();
+        let opened = open(&path).unwrap();
+        assert_eq!(opened.runs.len(), 51);
+        assert!(saved(&opened).iter().all(Result::is_ok));
+    }
+
+    #[test]
+    fn details_that_are_too_deep_are_refused_before_the_file_has_a_name() {
+        let deep = |levels: usize| {
+            let mut session = recording("game.exe");
+            let details =
+                (0..levels).fold(serde_json::json!(1), |inner, _| serde_json::json!([inner]));
+            session.metadata.insert("Future".into(), details);
+            saved(&session)
+        };
+        assert_eq!(deep(50), [Ok(()), Ok(())]);
+        let [record, archive] = deep(70);
+        assert!(
+            record
+                .unwrap_err()
+                .ends_with("Save a RustCapX archive instead.")
+        );
+        assert_eq!(archive, Ok(()));
+        for result in deep(130) {
+            assert!(result.unwrap_err().contains("nested too deeply"));
+        }
+    }
+
+    #[test]
+    fn an_archive_with_an_untimed_reading_opens_again() {
+        let folder = TempDir::new().unwrap();
+        let record = folder.path().join("record.json");
+        fs::write(
+            &record,
+            br#"{"Runs":[{"CaptureData":{"TimeInSeconds":[0,0.01],"MsBetweenPresents":[10,10]},
+                "SensorData2":{"MeasureTime":{"Values":[0,"NaN"]},"a":{"Values":[1,2]}}}]}"#,
+        )
+        .unwrap();
+        let session = open(&record).unwrap();
+        assert_eq!(saved(&session), [Ok(()), Ok(())]);
+
+        // What no reader makes is refused.
+        let mut frame = session.clone();
+        frame.runs[0].frames[1].time_s = f64::NAN;
+        let mut reading = session;
+        reading.runs[0].sensors[0].name = "GPU Power".into();
+        reading.runs[0].sensors[0].samples[0].time_s = f64::INFINITY;
+        for (session, reason) in [
+            (frame, "Run 1 cannot be written: Frame 2 has no time"),
+            (
+                reading,
+                "Run 1 cannot be written: A reading of GPU Power has no time",
+            ),
+        ] {
+            let [_, archive] = saved(&session);
+            assert!(archive.unwrap_err().ends_with(reason));
         }
     }
 
@@ -926,6 +1036,68 @@ mod tests {
         }
         assert_eq!(browse(&root, &root).unwrap().folders, [root.join("a")]);
         assert!(browse(&root, &link.join("deeper")).is_err());
+    }
+
+    /// OneDrive keeps its folders as reparse points that lead nowhere else. A folder with a private
+    /// tag is one too.
+    #[cfg(all(windows, feature = "desktop"))]
+    #[test]
+    fn folders_of_a_sync_program_are_listed() {
+        use std::ffi::c_void;
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn DeviceIoControl(
+                device: *mut c_void,
+                code: u32,
+                input: *const u8,
+                input_len: u32,
+                output: *mut u8,
+                output_len: u32,
+                returned: *mut u32,
+                overlapped: *mut c_void,
+            ) -> i32;
+        }
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const BACKUP_SEMANTICS_AND_OPEN_REPARSE_POINT: u32 = 0x0220_0000;
+        const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+
+        let temp = TempDir::new().unwrap();
+        let captures = temp.path().join("Captures");
+        fs::create_dir(&captures).unwrap();
+        // A tag without the bit of a link, the length of the data, a GUID and the data.
+        let mut point = 0x1A_u32.to_le_bytes().to_vec();
+        point.extend(4_u16.to_le_bytes());
+        point.extend([0; 2]);
+        point.extend([7; 16]);
+        point.extend(b"test");
+        let folder = File::options()
+            .access_mode(GENERIC_WRITE)
+            .custom_flags(BACKUP_SEMANTICS_AND_OPEN_REPARSE_POINT)
+            .open(&captures)
+            .unwrap();
+        let mut returned = 0;
+        // SAFETY: the handle is open and the buffers outlive the call.
+        let set = unsafe {
+            DeviceIoControl(
+                folder.as_raw_handle(),
+                FSCTL_SET_REPARSE_POINT,
+                point.as_ptr(),
+                point.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(set, 0, "{}", io::Error::last_os_error());
+        drop(folder);
+        let listed = browse(temp.path(), temp.path()).map(|listing| listing.folders);
+        let metadata = fs::symlink_metadata(&captures).unwrap();
+        fs::remove_dir(&captures).unwrap();
+        assert_eq!(listed.unwrap(), [captures]);
+        // This is what every level on the way to a folder has to be.
+        assert!(metadata.is_dir());
     }
 
     #[test]

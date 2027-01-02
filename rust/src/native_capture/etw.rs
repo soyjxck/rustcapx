@@ -8,7 +8,8 @@
 //! Sources, all below <https://learn.microsoft.com/windows/win32/>:
 //! - The session: `api/evntrace/nf-evntrace-starttracew`,
 //!   `api/evntrace/ns-evntrace-event_trace_properties`, `etw/logging-mode-constants`,
-//!   `etw/wnode-header` (the clock), `api/evntrace/nf-evntrace-controltracew`
+//!   `etw/wnode-header` (the clock), `api/evntrace/nf-evntrace-controltracew`,
+//!   `api/evntrace/nf-evntrace-queryalltracesw`
 //! - Its filters: `api/evntrace/nf-evntrace-enabletraceex2`,
 //!   `api/evntprov/ns-evntprov-event_filter_descriptor`,
 //!   `api/evntprov/ns-evntprov-event_filter_event_id`
@@ -25,7 +26,7 @@
 
 use super::calls::Runtime;
 use super::events::{EVENTS, Event, Field, Identity, Layout, Recorder, Schema};
-use super::{lock, timeline::Lost};
+use super::{FREE_A_SESSION, SessionsTaken, lock, session_owner, timeline::Lost};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::ffi::OsString;
 use std::mem::offset_of;
@@ -50,13 +51,14 @@ use windows_sys::Win32::System::Diagnostics::Etw::{
     ENABLE_TRACE_PARAMETERS_VERSION_2, EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_DESCRIPTOR,
     EVENT_ENABLE_PROPERTY_IGNORE_KEYWORD_0, EVENT_FILTER_DESCRIPTOR, EVENT_FILTER_TYPE_EVENT_ID,
     EVENT_FILTER_TYPE_PID, EVENT_HEADER_FLAG_32_BIT_HEADER, EVENT_HEADER_FLAG_64_BIT_HEADER,
-    EVENT_PROPERTY_INFO, EVENT_RECORD, EVENT_TRACE_CONTROL_STOP,
+    EVENT_PROPERTY_INFO, EVENT_RECORD, EVENT_TRACE_CONTROL, EVENT_TRACE_CONTROL_STOP,
     EVENT_TRACE_INDEPENDENT_SESSION_MODE, EVENT_TRACE_LOGFILEW, EVENT_TRACE_LOGFILEW_0,
     EVENT_TRACE_LOGFILEW_1, EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE,
     EVENT_TRACE_STOP_ON_HYBRID_SHUTDOWN, EnableTraceEx2, OpenTraceW,
     PROCESS_TRACE_MODE_EVENT_RECORD, PROCESS_TRACE_MODE_RAW_TIMESTAMP,
-    PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE, ProcessTrace, PropertyHasTags, StartTraceW,
-    TRACE_EVENT_INFO, TRACE_LEVEL_CRITICAL, TdhGetManifestEventInformation, WNODE_FLAG_TRACED_GUID,
+    PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE, ProcessTrace, PropertyHasTags,
+    QueryAllTracesW, StartTraceW, TRACE_EVENT_INFO, TRACE_LEVEL_CRITICAL,
+    TdhGetManifestEventInformation, WNODE_FLAG_TRACED_GUID,
 };
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::Threading::{
@@ -70,8 +72,8 @@ use windows_sys::core::GUID;
 const QPC_CLOCK: u32 = 1;
 /// Longer than any name of [`session_name`], in UTF-16 units.
 const NAME_UNITS: usize = 128;
-/// So many names are tried. Each belongs to a session of another program or to one that a killed
-/// RustCapX left behind.
+/// So many names are tried. A RustCapX that was killed and had the same process ID can have left
+/// sessions behind.
 const NAME_ATTEMPTS: usize = 16;
 /// How long the target may take to confirm that its events are on.
 const ENABLE_TIMEOUT_MS: u32 = 1000;
@@ -167,6 +169,14 @@ impl Target {
         }
         let path = PathBuf::from(OsString::from_wide(path.get(..length as usize)?));
         Some(path.file_name()?.to_string_lossy().into_owned())
+    }
+}
+
+/// Whether no process has this ID any more. In doubt one has it.
+fn is_gone(pid: u32) -> bool {
+    match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
+        Ok(process) => Target { process }.exited(),
+        Err(error) => error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32),
     }
 }
 
@@ -349,11 +359,95 @@ impl Properties {
     }
 }
 
-/// A name that says whose session it is and that no other capture of this process has.
+/// A name that says whose session it is and that no other capture of this process has. See
+/// [`session_owner`].
 fn session_name() -> String {
     static NAMES: AtomicU32 = AtomicU32::new(1);
     let number = NAMES.fetch_add(1, Ordering::Relaxed);
     format!("RustCapX-DXGI-{}-{number}", process::id())
+}
+
+/// Asks for something about the session of this name.
+fn control(name: &str, guid: GUID, request: EVENT_TRACE_CONTROL) -> (u32, Properties) {
+    let mut properties = Properties::new(guid);
+    // SAFETY: all pointers refer to values that outlive the call. The name ends with a null, and
+    // the properties contain their size. Without a handle, the call goes by the name.
+    let status = unsafe {
+        ControlTraceW(
+            CONTROLTRACE_HANDLE::default(),
+            wide(name).as_ptr(),
+            properties.as_mut_ptr(),
+            request,
+        )
+    };
+    (status, properties)
+}
+
+/// The names of all trace sessions that this user may know about.
+fn session_names() -> Vec<String> {
+    /// As many characters as the name of a session and that of its log file can have.
+    const CHARACTERS: usize = 1024;
+
+    #[repr(C)]
+    #[derive(Clone)]
+    struct Listed {
+        etw: EVENT_TRACE_PROPERTIES,
+        name: [u16; CHARACTERS],
+        log_file: [u16; CHARACTERS],
+    }
+
+    let mut blank = Listed {
+        etw: EVENT_TRACE_PROPERTIES::default(),
+        name: [0; CHARACTERS],
+        log_file: [0; CHARACTERS],
+    };
+    blank.etw.Wnode.BufferSize = size_of::<Listed>() as u32;
+    blank.etw.LoggerNameOffset = offset_of!(Listed, name) as u32;
+    blank.etw.LogFileNameOffset = offset_of!(Listed, log_file) as u32;
+
+    // Windows runs no more at the same time, unless somebody raised the limit.
+    let mut room = 64;
+    for _ in 0..2 {
+        let mut listed = vec![blank.clone(); room];
+        let mut pointers: Vec<*mut EVENT_TRACE_PROPERTIES> = listed
+            .iter_mut()
+            .map(|session| ptr::from_mut(session).cast())
+            .collect();
+        let mut count = 0;
+        // SAFETY: there are as many pointers as the call is told. Each leads to a structure of its
+        // own that contains its size, and all of them outlive the call.
+        let status =
+            unsafe { QueryAllTracesW(pointers.as_mut_ptr(), pointers.len() as u32, &mut count) };
+        let count = count as usize;
+        match status {
+            ERROR_MORE_DATA if count > room => room = count,
+            ERROR_SUCCESS | ERROR_MORE_DATA => {
+                let names = listed.iter().take(count).map(|session| {
+                    let units = session.name.iter().copied().take_while(|unit| *unit != 0);
+                    String::from_utf16_lossy(&units.collect::<Vec<_>>())
+                });
+                return names.collect();
+            }
+            _ => break,
+        }
+    }
+    Vec::new()
+}
+
+/// Ends the sessions of every RustCapX that was killed. Each would keep one of the eight places
+/// that a provider has, until Windows restarts.
+///
+/// No session of a program that still runs is ended, and none whose process ID another program has
+/// by now. What Windows does not let this user list or end stays as it is.
+pub(super) fn end_abandoned() {
+    for name in abandoned(session_names(), is_gone) {
+        control(&name, GUID::default(), EVENT_TRACE_CONTROL_STOP);
+    }
+}
+
+fn abandoned(mut names: Vec<String>, is_gone: impl Fn(u32) -> bool) -> Vec<String> {
+    names.retain(|name| session_owner(name).is_some_and(&is_gone));
+    names
 }
 
 /// The trace session of one capture. It ends when this is dropped.
@@ -367,35 +461,41 @@ pub(super) struct Controller {
 }
 
 impl Controller {
-    /// Starts a new session. One that exists is never opened, changed or ended, not even if it has
-    /// the name of a RustCapX that was killed.
+    /// Starts a new session, after those that a killed RustCapX left behind were ended. Any other
+    /// one that exists is never opened, changed or ended.
     pub(super) fn start() -> Result<Self> {
+        end_abandoned();
         for _ in 0..NAME_ATTEMPTS {
-            let name = session_name();
-            let mut properties = Properties::of_a_capture();
-            let mut handle = CONTROLTRACE_HANDLE::default();
-            // SAFETY: all pointers refer to values that outlive the call. The name ends with a null
-            // and fits behind the properties, whose size they contain.
-            let status =
-                unsafe { StartTraceW(&mut handle, wide(&name).as_ptr(), properties.as_mut_ptr()) };
-            match status {
-                ERROR_SUCCESS => {
-                    return Ok(Self {
-                        handle,
-                        guid: properties.etw.Wnode.Guid,
-                        name,
-                        running: true,
-                    });
-                }
-                ERROR_ALREADY_EXISTS => {}
-                ERROR_ACCESS_DENIED => bail!(NO_RIGHTS),
-                ERROR_NO_SYSTEM_RESOURCES => bail!(
-                    "Windows has no room for another trace session. End one, or restart Windows"
-                ),
-                _ => return Err(failure("The trace session could not be started", status)),
+            if let Some(session) = Self::start_as(session_name())? {
+                return Ok(session);
             }
         }
-        bail!("Trace sessions with all names RustCapX tried exist already")
+        bail!("Trace sessions with all names RustCapX tried exist already. {FREE_A_SESSION}")
+    }
+
+    /// `None` if a session already has the name.
+    fn start_as(name: String) -> Result<Option<Self>> {
+        let mut properties = Properties::of_a_capture();
+        let mut handle = CONTROLTRACE_HANDLE::default();
+        // SAFETY: all pointers refer to values that outlive the call. The name ends with a null
+        // and fits behind the properties, whose size they contain.
+        let status =
+            unsafe { StartTraceW(&mut handle, wide(&name).as_ptr(), properties.as_mut_ptr()) };
+        match status {
+            ERROR_SUCCESS => Ok(Some(Self {
+                handle,
+                guid: properties.etw.Wnode.Guid,
+                name,
+                running: true,
+            })),
+            ERROR_ALREADY_EXISTS => Ok(None),
+            ERROR_ACCESS_DENIED => bail!(NO_RIGHTS),
+            ERROR_NO_SYSTEM_RESOURCES => Err(SessionsTaken(format!(
+                "Windows has no room for another trace session. {FREE_A_SESSION}"
+            ))
+            .into()),
+            _ => Err(failure("The trace session could not be started", status)),
+        }
     }
 
     /// Lets only the chosen events of this provider in one process into the session.
@@ -439,11 +539,10 @@ impl Controller {
             // The change goes on in the background.
             ERROR_TIMEOUT => Ok(false),
             ERROR_ACCESS_DENIED => bail!(NO_RIGHTS),
-            ERROR_NO_SYSTEM_RESOURCES => {
-                bail!(
-                    "Eight other trace sessions record this provider already, the most Windows allows"
-                )
-            }
+            ERROR_NO_SYSTEM_RESOURCES => Err(SessionsTaken(
+                "Eight trace sessions record it already, the most Windows allows".to_owned(),
+            )
+            .into()),
             _ => Err(failure(
                 "The Present events could not be switched on",
                 status,
@@ -456,21 +555,8 @@ impl Controller {
     #[cfg(feature = "desktop")]
     pub(super) fn flush_preview(&self) -> bool {
         use windows_sys::Win32::System::Diagnostics::Etw::EVENT_TRACE_CONTROL_FLUSH;
-        if !self.running {
-            return false;
-        }
-        let mut properties = Properties::new(self.guid);
-        // SAFETY: the same session name, GUID and writable properties buffer as in stop.
         // No ETW callback, recorder lock or UI thread waits on this call.
-        let status = unsafe {
-            ControlTraceW(
-                CONTROLTRACE_HANDLE::default(),
-                wide(&self.name).as_ptr(),
-                properties.as_mut_ptr(),
-                EVENT_TRACE_CONTROL_FLUSH,
-            )
-        };
-        status == ERROR_SUCCESS
+        self.running && control(&self.name, self.guid, EVENT_TRACE_CONTROL_FLUSH).0 == ERROR_SUCCESS
     }
 
     /// Ends the session. ETW still delivers what its buffers hold. Returns its count of losses, or
@@ -479,16 +565,7 @@ impl Controller {
         if !self.running {
             return Ok(None);
         }
-        let mut properties = Properties::new(self.guid);
-        // SAFETY: as in `start`. Without a handle, the call goes by the name.
-        let status = unsafe {
-            ControlTraceW(
-                CONTROLTRACE_HANDLE::default(),
-                wide(&self.name).as_ptr(),
-                properties.as_mut_ptr(),
-                EVENT_TRACE_CONTROL_STOP,
-            )
-        };
+        let (status, properties) = control(&self.name, self.guid, EVENT_TRACE_CONTROL_STOP);
         let lost = match status {
             ERROR_SUCCESS => Some(Lost {
                 events: properties.etw.EventsLost,
@@ -734,16 +811,21 @@ fn guid_bits(guid: &GUID) -> u128 {
         | u128::from(u64::from_be_bytes(guid.data4))
 }
 
-/// None of these tests calls Windows. They hand synthetic structures to this module.
+/// Only the ignored test calls Windows. The others hand synthetic structures to this module.
 #[cfg(test)]
 mod tests {
+    use super::super::NativeCapture;
     use super::super::calls::{Call, Present, Return};
     use super::super::events::{
         D3D9, D3D9_START, D3D9_STOP, DXGI, LOST_EVENT, PRESENT_START, PRESENT_STOP, Providers,
     };
     use super::*;
+    use std::time::Instant;
     use windows_sys::Win32::Foundation::WAIT_FAILED;
-    use windows_sys::Win32::System::Diagnostics::Etw::{EVENT_FILTER_EVENT_ID, EVENT_HEADER};
+    use windows_sys::Win32::System::Diagnostics::Etw::{
+        EVENT_DATA_DESCRIPTOR, EVENT_FILTER_EVENT_ID, EVENT_HEADER, EventRegister, EventUnregister,
+        EventWrite, REGHANDLE,
+    };
 
     const PID: u32 = 4711;
     const THREAD: u32 = 815;
@@ -1050,6 +1132,116 @@ mod tests {
         assert!(first.starts_with("RustCapX-DXGI-"));
         assert!(wide(&first).len() <= NAME_UNITS);
         assert_eq!(wide("é"), [0xE9, 0]);
+    }
+
+    #[test]
+    fn only_the_sessions_of_processes_that_are_gone_are_ended() {
+        let names = [
+            "RustCapX-DXGI-4711-1",
+            "RustCapX-DXGI-815-3",
+            "RustCapX-4711-19b6a3f0c2d-0",
+            "NT Kernel Logger",
+        ];
+        let gone = |pid| abandoned(names.map(String::from).to_vec(), |id| id == pid);
+        assert_eq!(gone(4711), [names[0], names[2]]);
+        assert_eq!(gone(815), [names[1]]);
+        assert!(gone(0).is_empty());
+        assert_eq!(session_owner(&session_name()), Some(process::id()));
+    }
+
+    /// Stands in for the `dxgi.dll` of a game: it writes the same events in this process.
+    struct Game(REGHANDLE);
+
+    impl Game {
+        fn start() -> Self {
+            let mut provider = 0;
+            // SAFETY: both pointers refer to values that outlive the call, which gets no callback.
+            let status =
+                unsafe { EventRegister(&GUID::from_u128(DXGI), None, ptr::null(), &mut provider) };
+            assert_eq!(status, ERROR_SUCCESS);
+            Self(provider)
+        }
+
+        fn present(&self) {
+            // An address, no flags, sync interval 1, no rectangles. Then the result S_OK.
+            let mut call = [0_u8; 24];
+            (call[0], call[12]) = (0xA, 1);
+            self.write(header(DXGI, 0).EventDescriptor, &call);
+            self.write(return_header(0).EventDescriptor, &[0; 4]);
+        }
+
+        fn write(&self, event: EVENT_DESCRIPTOR, payload: &[u8]) {
+            let data = EVENT_DATA_DESCRIPTOR {
+                Ptr: payload.as_ptr() as u64,
+                Size: payload.len() as u32,
+                ..Default::default()
+            };
+            // The result is no help: it also tells of other sessions that could not take the event.
+            // SAFETY: the provider is registered, and the event and its data outlive the call.
+            unsafe { EventWrite(self.0, &event, 1, &data) };
+        }
+    }
+
+    impl Drop for Game {
+        fn drop(&mut self) {
+            // SAFETY: the provider was registered in `start` and is given back only here.
+            unsafe { EventUnregister(self.0) };
+        }
+    }
+
+    /// The calls to Windows from the start of a session to its end. This process records itself.
+    ///
+    /// It needs the right to trace, which an administrator has:
+    /// `cargo test --lib -- --ignored --exact native_capture::etw::tests::a_real_trace_session_starts_and_leaves_nothing_behind`
+    #[test]
+    #[ignore = "starts a real trace session, for which Windows wants an administrator"]
+    fn a_real_trace_session_starts_and_leaves_nothing_behind() {
+        let own = format!("RustCapX-DXGI-{}-", process::id());
+        let running = || {
+            let names = session_names().into_iter();
+            names.filter(|name| name.starts_with(&own)).count()
+        };
+        assert_eq!(running(), 0);
+        // As if a RustCapX had been killed. Windows never gives a process such an ID.
+        let left_behind = format!("RustCapX-DXGI-{}-1", u32::MAX - 3);
+        let _session = Controller::start_as(left_behind.clone()).unwrap().unwrap();
+        assert!(session_names().contains(&left_behind));
+
+        let game = Game::start();
+        let minute = Duration::from_secs(60);
+        let mut capture = NativeCapture::start(process::id(), minute).unwrap();
+        assert!(!session_names().contains(&left_behind));
+        assert_eq!(running(), 1);
+        // Windows hands the events over about once per second.
+        let began = Instant::now();
+        let frames = || capture.preview().map_or(0, |run| run.frames.len());
+        while frames() < 10 {
+            assert!(began.elapsed() < minute, "no event arrived");
+            game.present();
+            thread::sleep(Duration::from_millis(10));
+        }
+        capture.stop();
+        let session = loop {
+            if let Some(result) = capture.try_finish() {
+                break result.unwrap();
+            }
+            assert!(began.elapsed() < minute, "the capture does not end");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(running(), 0);
+        let run = &session.runs[0];
+        assert!(run.frames.len() >= 10);
+        assert_eq!(
+            (run.id.pid, run.id.swap_chain.as_str()),
+            (process::id(), "0xA")
+        );
+        assert_eq!(session.metadata["capture"]["results"], "recorded");
+
+        // One that is dropped ends its session as well.
+        let capture = NativeCapture::start(process::id(), minute).unwrap();
+        assert_eq!(running(), 1);
+        drop(capture);
+        assert_eq!(running(), 0);
     }
 
     #[test]

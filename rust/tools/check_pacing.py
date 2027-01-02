@@ -144,6 +144,16 @@ def verify(cli, directory):
         require(ns == max(round(row["work_ms"] * 1_000_000), math.ceil(period)),
                 "Strict fractional deadline rounded down")
     print("Cadence, balanced and strict stall recovery, archive timing and fractional minimum spacing passed")
+    # Most releases at a limit last as long as P99. The 1% low still has to be the mean of the
+    # slowest 60 of 6,000 frames, 30 of which are stalls.
+    stalls = "stalls.rustcapx.json"
+    late = read("pace", "--fps", "100", "--work-ms", ",".join(["4"] * 199 + ["25"]), "--frames", "6000",
+                "--samples", "--output", stalls)
+    slowest = sorted(frame["interval_ms"] for frame in late["frames"])[-60:]
+    limited = read("analyze", stalls)["runs"][1]["metrics"]
+    require(math.isclose(limited["low1_fps"], 60_000 / math.fsum(slowest)),
+            "The 1% low counts more than the slowest frames")
+    print(f"30 stalls at a limit of 100 FPS: average {limited['avg_fps']:.1f} FPS, 1% low {limited['low1_fps']:.1f} FPS")
     original = (directory / cap).read_bytes()
     run("pace", "--fps", "60", "--work-ms", "2", "--output", cap, success=False)
     require((directory / cap).read_bytes() == original, "Limiter replaced existing data")

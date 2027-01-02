@@ -1,10 +1,13 @@
 //! The summary for other programs.
 //!
-//! Names end in their unit, and `null` stands for whatever the record does not tell. The file holds
-//! results alone: no frame, no sensor sample and nothing that says who recorded them where.
+//! Names end in their unit, and `null` stands for whatever the record does not tell. In a file
+//! without labels it also stands for every label, and `labels_included` and `left_out` say so. The
+//! file holds results alone: no frame, no sensor sample and nothing that says who recorded them
+//! where.
 
+use super::GENERATOR;
 use super::summary::{Kind, RunSummary, Source, Stats, Summary};
-use super::{GENERATOR, LEFT_OUT};
+use crate::analysis::PresentationPattern;
 use crate::model::Metrics;
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -17,8 +20,11 @@ struct Document<'a> {
     format: &'static str,
     version: u32,
     generator: &'static str,
-    left_out: &'static [&'static str],
+    labels_included: bool,
+    left_out: Vec<&'static str>,
     title: &'a str,
+    /// The date and the devices of the record as a whole. Those of a combined one are the date of
+    /// its newest run and the names of all devices, so every run has its own.
     captured_on: Option<String>,
     cpu: Option<&'a str>,
     gpu: Option<&'a str>,
@@ -41,6 +47,9 @@ struct RunPart<'a> {
     timing: &'static str,
     application_fallback: bool,
     source_title: Option<&'a str>,
+    captured_on: Option<String>,
+    cpu: Option<&'a str>,
+    gpu: Option<&'a str>,
     application: Option<&'a str>,
     runtime: Option<&'a str>,
     synthetic: bool,
@@ -49,10 +58,13 @@ struct RunPart<'a> {
     length_s: Option<f64>,
     metrics: Option<&'a Metrics>,
     fps_per_10w: Option<f64>,
+    fps_per_10w_sensor: Option<&'a str>,
     gaps: usize,
     gaps_s: f64,
     out_of_order_frames: usize,
     frames_marked_dropped: Option<usize>,
+    /// Signs of frame generation as in the results of `analyze`, `null` if there are none.
+    presentation_pattern: Option<PresentationPattern>,
     frame_types: &'a [Kind],
     present_modes: &'a [Kind],
     readings_ms: Vec<ReadingPart>,
@@ -84,6 +96,9 @@ impl<'a> RunPart<'a> {
             timing: Source::of(run.timing).key,
             application_fallback: run.unlabelled,
             source_title: run.source.as_deref(),
+            captured_on: run.captured.map(|day| day.to_string()),
+            cpu: run.cpu.as_deref(),
+            gpu: run.gpu.as_deref(),
             application: run.application.as_deref(),
             runtime: run.runtime.as_deref(),
             synthetic: run.synthetic,
@@ -92,10 +107,12 @@ impl<'a> RunPart<'a> {
             length_s: run.length_s,
             metrics: run.metrics.as_ref(),
             fps_per_10w: run.fps_per_10w,
+            fps_per_10w_sensor: run.power_sensor(),
             gaps: run.gaps.0,
             gaps_s: run.gaps.1,
             out_of_order_frames: run.out_of_order,
             frames_marked_dropped: run.dropped,
+            presentation_pattern: run.pattern.caution().then_some(run.pattern),
             frame_types: &run.frame_types,
             present_modes: &run.present_modes,
             readings_ms: run
@@ -128,7 +145,8 @@ pub(super) fn write(summary: &Summary) -> Result<Vec<u8>> {
         format: "capframex-summary",
         version: VERSION,
         generator: GENERATOR,
-        left_out: &LEFT_OUT,
+        labels_included: summary.has_labels,
+        left_out: summary.left_out().collect(),
         title: &summary.title,
         captured_on: summary.captured.map(|day| day.to_string()),
         cpu: summary.cpu.as_deref(),

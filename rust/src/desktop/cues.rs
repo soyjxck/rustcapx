@@ -6,7 +6,6 @@ pub(super) enum Cue {
     Failed,
 }
 
-#[cfg(windows)]
 pub(super) fn play(cue: Cue) {
     use std::{
         sync::{
@@ -44,10 +43,6 @@ pub(super) fn play(cue: Cue) {
     }
 }
 
-#[cfg(not(windows))]
-pub(super) fn play(_: Cue) {}
-
-#[cfg(any(windows, test))]
 fn sound(cue: Cue) -> Vec<u8> {
     // Mono, 16-bit PCM. A short fade on each end avoids hard discontinuities.
     const RATE: u32 = 16_000;

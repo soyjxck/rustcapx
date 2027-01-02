@@ -113,8 +113,9 @@ RUSTCAPX_HOST_API const char *RUSTCAPX_HOST_CALL rustcapx_host_last_error(void);
 
 /*
  * A limiter divides time into slots of 1 / rate seconds and lets one frame go per slot. It sleeps
- * until the slot begins, never spins, and changes no timer, priority or power setting. A frame
- * that takes too long goes at once. Slots that it used up are skipped, so no burst of frames
+ * until a millisecond before the slot begins and watches the clock for the rest, because Windows
+ * wakes a sleeping thread up to that much late. It changes no timer, priority or power setting. A
+ * frame that takes too long goes at once. Slots that it used up are skipped, so no burst of frames
  * follows.
  *
  * Make all calls with a limiter on the thread that waits. During a wait, which is most of the time,
@@ -133,8 +134,9 @@ enum {
      */
     RUSTCAPX_HOST_POLICY_CADENCE = 0,
     /*
-     * A whole slot follows every frame, so no two are closer than the rate allows. The average rate
-     * falls below the limit, because the system wakes a thread a little late every time.
+     * A whole slot follows every frame, so no two are closer than the rate allows. What a frame is
+     * late is never made up for. So the average rate stays just below the limit while the frames
+     * are in time, and every late one takes it further down.
      */
     RUSTCAPX_HOST_POLICY_STRICT = 1,
     /*

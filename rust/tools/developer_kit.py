@@ -23,9 +23,9 @@ import tomllib
 import zipfile
 
 sys.dont_write_bytecode = True
-from source_bundle import PROJECT_LICENSES
-from verify_package import (ROOT, check_project_notices, check_resources, require,
-                            sha, source_fingerprint, verify as verify_app)
+from source_bundle import CRATES_IO, PROJECT_LICENSES
+from verify_package import (ROOT, check_notice_sources, check_project_notices, check_resources,
+                            notice_label, require, sha, source_fingerprint, verify as verify_app)
 
 TRIPLE = "x86_64-pc-windows-msvc"
 TARGET = ROOT / "target"
@@ -145,6 +145,19 @@ def cargo(args, env):
     return proc.stdout.decode("utf-8")
 
 
+def sdk_artifacts(output):
+    """Check the actual SDK feature selection, including on a warm Cargo build."""
+    artifacts = [item for item in map(json.loads, output.splitlines()) if item.get("reason") == "compiler-artifact"]
+    for name, kind in (("rustcapx", "lib"), ("rustcapx_host", "cdylib")):
+        features = [item["features"] for item in artifacts
+                    if item["target"]["name"] == name and kind in item["target"]["kind"]]
+        require(len(features) == 1 and "hud" in features[0] and "desktop" not in features[0],
+                f"The host SDK requires {name}/hud without the desktop feature")
+    require(not any(item["target"]["name"].startswith("gpui") for item in artifacts),
+            "The host SDK must not compile GPUI")
+    return artifacts
+
+
 def build_libraries():
     temp = TARGET / "tmp"
     temp.mkdir(parents=True, exist_ok=True)
@@ -167,10 +180,7 @@ def build_libraries():
     output = cargo(["build", "--release", "--jobs=1", "--target", TRIPLE, "--lib",
                     "-p", "rustcapx-host", "-p", "rustcapx-vulkan-pacer",
                     "--message-format=json-render-diagnostics"], env)
-    for line in output.splitlines():
-        item = json.loads(line)
-        if item.get("reason") != "compiler-artifact":
-            continue
+    for item in sdk_artifacts(output):
         package = item["package_id"]
         if package not in meta["workspace_members"]:
             compiled.add(package)
@@ -197,16 +207,25 @@ def build_libraries():
     return files, [packages[key] for key in sorted(compiled)]
 
 
+def covered_registry_crates(rows):
+    """The HUD SDK compiles registry crates only. A Git notice cannot cover a namesake."""
+    supplied = set()
+    for row in rows:
+        notice_label(row)  # Reject unknown sources even for an otherwise unused row.
+        if row["license files"] and row.get("source", CRATES_IO) == CRATES_IO:
+            supplied.add((row["name"], row["version"]))
+    return supplied
+
+
 def dependencies(files, compiled):
     # Most dependencies are also in the app. Include a superset of notices and
     # cover every additional crate compiled for the two libraries separately.
     rows = list(csv.DictReader(io.StringIO(files["DEPENDENCIES.tsv"].decode()), delimiter="\t"))
-    covered = {(row["name"], row["version"]) for row in rows}
+    covered = covered_registry_crates(rows)
     names = []
     for p in compiled:
         name, version = p["name"], p["version"]
-        require(p["source"] == "registry+https://github.com/rust-lang/crates.io-index"
-                and p["license"], "Unknown dependency source or license")
+        require(p["source"] == CRATES_IO and p["license"], "Unknown dependency source or license")
         names.append(f"{name}\t{version}\t{p['license']}")
         if (name, version) in covered:
             continue
@@ -235,9 +254,9 @@ def check_notices(files):
         return list(csv.DictReader(io.StringIO(files[name].decode()), delimiter="\t"))
     check_project_notices(files["LICENSE"], files["THIRD-PARTY-LICENSES.txt"].decode("utf-8"), ROOT)
     items = rows("SDK-DEPENDENCIES.tsv")
-    supplied = {(r["name"], r["version"]) for r in rows("DEPENDENCIES.tsv") if r["license files"]}
-    locked = {(p["name"], p["version"]) for p in tomllib.loads(files["Cargo.lock"].decode())["package"]
-              if p.get("source") == "registry+https://github.com/rust-lang/crates.io-index"}
+    supplied = covered_registry_crates(rows("DEPENDENCIES.tsv"))
+    locked = {(p["name"], p["version"]) for p in check_notice_sources(files["Cargo.lock"].decode())
+              if p.get("source") == CRATES_IO}
     require(items and any(r["name"] == "ash" for r in items), "Missing Vulkan binding inventory")
     unique = set()
     for row in items:
@@ -360,9 +379,8 @@ def check_debug_host():
     env = dict(os.environ, CARGO_BUILD_JOBS="1", RAYON_NUM_THREADS="1")
     output = cargo(["build", "--jobs=1", "--lib", "-p", "rustcapx-host",
                     "--message-format=json-render-diagnostics"], env)
-    dlls = [Path(name) for line in output.splitlines() for item in [json.loads(line)]
-            if item.get("reason") == "compiler-artifact"
-            and item["target"]["name"] == "rustcapx_host" and "cdylib" in item["target"]["kind"]
+    dlls = [Path(name) for item in sdk_artifacts(output)
+            if item["target"]["name"] == "rustcapx_host" and "cdylib" in item["target"]["kind"]
             for name in item["filenames"] if Path(name).name == "rustcapx_host.dll"]
     root = Path(env.get("CARGO_TARGET_DIR", TARGET)).resolve()
     require(len(dlls) == 1 and dlls[0].resolve().parent == root / "debug", "Expected a local debug DLL")

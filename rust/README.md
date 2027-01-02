@@ -2,7 +2,9 @@
 
 Project source is [soyjxck/rustcapx](https://github.com/soyjxck/rustcapx). Check `BUILD-INFO.txt` in the portable package for the build target and Windows Authenticode status.
 
-**Windows x64 beta** · RustCapX includes a desktop app, a CLI and an MCP server. The MCP server is read-only by default. The original public CapFrameX code at `46f7632635c42618b958417e90d0a9fd4fa02134` is the reference for file compatibility and measurements.
+**Windows x64** · The [0.6.0 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0) includes the GPUI desktop with Direct3D 11, a CLI and an MCP server. [Install it manually](#updates-and-recovery) or [bring your settings and recordings over](#upgrading-to-rustcapx) from an earlier version.
+
+The original public CapFrameX code at `46f7632635c42618b958417e90d0a9fd4fa02134` is the reference for file compatibility and measurements.
 
 The desktop measures frame timing, simulates pacing and tests timer accuracy. The target in Analysis is a reference for computing lateness. Compatible games can receive a frame limit at launch. Developer integrations can use the Rust API, C interface or explicit Vulkan pacing layer. Moving a slider in this UI never sets a system or game profile.
 
@@ -30,17 +32,25 @@ The replay uses only frames and sensor samples up to the cursor within the selec
 
 Use the sun or moon in the top right to switch between **Light** and **Dark**, or choose **Settings → Appearance**. Dark is the default. RustCapX remembers the choice for this profile immediately, even in portable mode. This leaves unsaved capture settings, the HUD design and the Windows theme alone.
 
-Game shortcut starts off and remembers your choice. Global hotkeys for recording, hardware sampling, the floating overlay and OBS output start off each session. **Save settings** writes preferences. **Save layout** changes the overlay layout alone. Both leave unreadable or unsupported settings files untouched. A finished real recording is saved as a new file unless you choose **Monitor only**. A failed save leaves the record open for recovery.
+Game shortcut starts off and remembers your choice. Global hotkeys for recording, hardware sampling, the floating overlay and OBS output start off each session. The desktop saves preferences automatically. If a write fails, use **Save settings** to retry. **Save layout** changes the overlay layout alone. Unreadable or unsupported settings files are left untouched. A finished real recording is saved as a new file unless you choose **Monitor only**. A failed save leaves the record open for recovery.
 
 Closing the app during a save asks you to wait. After 15 seconds without progress, the exit dialog offers to discard unfinished work. This requires a separate acknowledgement. A copy already handed to a sync tool may still reach other people.
 
 ## Monitor a game
 
+### Windows trace permissions
+
+Native capture and the PresentMon console use [Windows event tracing](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/nf-evntrace-starttracew). For live monitoring and recording, Windows normally requires an elevated session or membership in **Performance Log Users**. You can open and replay files without either.
+
+If Windows denies trace access, ask an administrator to add your usual Windows account to the local **Performance Log Users** group. This grants access to tracing outside RustCapX too. Sign out of Windows and back in, then start RustCapX normally. For a one-time test an administrator can run the app elevated. In-app installation is disabled while elevated. RustCapX never changes group membership itself.
+
+### Start monitoring
+
 1. In **Overlay**, turn on **Game shortcut**. Leave RustCapX open or minimized. This choice takes effect immediately and persists across normal launches.
 2. Focus the game window once the launcher has finished. Press **Alt+O** to monitor that process for up to four hours. Press **Alt+O** again to stop, even if another window now has focus. The preview does not save a recording. During replay or a manually started session, the shortcut only toggles the HUD.
 3. For a benchmark, first enable **Settings → Session controls → Global hotkeys** for this session, then start the shortcut monitor. **F11** starts a fresh recording of the monitored process. The default duration is 20 seconds. Press **F11** again to stop early. The HUD normally hides while recording. RustCapX can resume the preview if the same game is still running and focused when recording finishes.
 
-If another app has claimed a key, quit the conflicting app or change the binding in **Settings → Keyboard shortcuts**. Turn off Game shortcut and Global hotkeys before editing. Choose F1–F11, F13–F24 or a letter with Ctrl or Alt. The actions must differ. **Save settings** keeps your choices. Existing profiles retain saved bindings and durations.
+If another app has claimed a key, quit the conflicting app or change the binding in **Settings → Keyboard shortcuts**. Turn off Game shortcut and Global hotkeys before editing. Choose F1–F11, F13–F24 or a letter with Ctrl or Alt. The actions must differ. The desktop saves these choices automatically. Existing profiles retain saved bindings and durations.
 
 If a game produces no native frames, expand **PresentMon fallback** and approve a trusted, separately installed console for this session. After four seconds without frames, a manual or shortcut monitor can retry the same process. This does not switch a saved capture or an automatic monitor. For a hidden HUD, try borderless mode or **Large view** on a second display.
 
@@ -62,24 +72,28 @@ Use **Settings → Game profiles** to save capture options, the reference FPS, t
 
 ## Upgrading to RustCapX
 
-Version 0.5.0 changes the program names and GitHub release feed. **Upgrade manually once** from RustCap, even if you previously enabled **Install on exit**.
+**Upgrade to 0.6.0 manually**, including from RustCapX 0.5.1. The updater skips GitHub prereleases even with **Install on exit** enabled. If you're coming from RustCap, the program names and release feed changed in 0.5.0.
 
 1. Save your work, close the old app and back up your settings and recordings. Keep the old installation until you have verified the new one.
-2. [Build the portable ZIP](PACKAGING.md#build-the-zip) and extract the entire package to a fresh, writable folder outside `target`. Keep the two versions in separate folders.
+2. [Download and verify the 0.6.0 beta](#updates-and-recovery). Extract the entire ZIP into a fresh, writable folder outside `target`. Keep the two versions in separate folders.
 3. Use the same launch mode as before.
-   - **Portable mode** — Copy the old `RustCap-Data` folder beside the new executable and name the copy `RustCapX-Data`. Avoid overwriting an existing profile. Launch `.\rustcapx.exe --portable`.
+   - **Portable mode** — Copy your existing `RustCapX-Data` folder beside the new executable. If upgrading from RustCap, copy `RustCap-Data` and rename the copy to `RustCapX-Data`. Avoid overwriting an existing profile. Launch `.\rustcapx.exe --portable`.
    - **Normal mode** — Launch `.\rustcapx.exe` under the same Windows account. See [where records go](#where-records-go) for profile lookup.
 4. Check your shortcut bindings, update preference and library. Open a previous recording before you archive the old installation. Update any shortcuts and scripts to use `rustcapx.exe` or `rustcapx-cli.exe` and keep any launch flags you need.
 
-Old `.rustcap.json` recordings and saved layouts still open. To keep using an existing shared inbox, pick the `RustCap-Share` folder itself in **Share**. RustCapX keeps the old filenames in that folder. Picking its parent creates a separate `RustCapX-Share` inbox on first write.
+**Coming from RustCap.** Old `.rustcap.json` recordings and saved layouts still open. To keep using an existing shared inbox, pick the `RustCap-Share` folder itself in **Share**. RustCapX keeps the old filenames in that folder. Picking its parent creates a separate `RustCapX-Share` inbox on first write.
 
-For [MCP](#local-mcp-server), change the client command to `rustcapx-mcp.exe`, keep the same recording arguments and refresh tool discovery. Tool names now start with `rustcapx_`. Earlier `rustcap_` calls still work for the 15 read-only analysis tools. Optional actions require their new names and the corresponding startup grants. Review the selected files and access flags before reconnecting. Developers should also [rebuild host integrations](DEVELOPER_KIT.md#upgrading-an-integration).
+For [MCP](#local-mcp-server) clients configured for RustCap, change the command to `rustcapx-mcp.exe`, keep the same recording arguments and refresh tool discovery. Tool names now start with `rustcapx_`. Earlier `rustcap_` calls still work for the 15 read-only analysis tools. Optional actions require their new names and the corresponding startup grants. Review the selected files and access flags before reconnecting. Developers should also [rebuild host integrations](DEVELOPER_KIT.md#upgrading-an-integration).
 
 ## Updates and recovery
 
-Open **Settings → Updates**. **Check for updates** works on demand. The complete portable package supports automatic installation, even when its filename ends in `-x64-unsigned-preview.zip`. Here `unsigned` refers to the Windows executables. RustCapX verifies a separate project signature on every update ZIP. This works without a paid Windows certificate.
+**Install the 0.6.0 beta manually.** This is a GitHub prerelease. The in-app updater skips it. If you already use RustCapX or RustCap, follow the [upgrade steps](#upgrading-to-rustcapx) to preserve your data.
 
-**First install.** [Download the 0.5.1 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1) and follow the verification steps on the release page, or [build the portable ZIP](PACKAGING.md#build-the-zip) from a trusted checkout. Extract the whole package into a fresh, writable local folder outside Cargo’s `target` directory. Running a standalone executable from Cargo lets you check for releases only. For an earlier preview, follow the [one-time upgrade steps](#upgrading-to-rustcapx).
+1. Download `rustcapx-0.6.0-x64-unsigned-preview.zip`, its `.zip.sha256` checksum and its detached `.zip.sig` project signature from the [0.6.0 release page](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0). Keep the three files together with their original names.
+2. Follow the verification instructions on the release page before extracting. The project signature covers the entire ZIP. The Windows executables lack Authenticode signatures, so Windows may warn about an unknown publisher or block them.
+3. Extract the entire ZIP into a fresh, writable local folder. Run `.\rustcapx.exe` as a standard user, or use `.\rustcapx.exe --portable` to keep your profile beside the program.
+
+**Future regular releases.** Open **Settings → Updates** and choose **Check for updates**. Installing an eligible update requires the complete extracted package and a standard user session. Standalone executables and elevated sessions support checks only.
 
 | Choice | What happens |
 | --- | --- |
@@ -112,7 +126,7 @@ To open a comparison directly, run `rustcapx.exe --portable --compare before.rus
 
 **Earlier profiles.** If the new preferences file is missing, RustCapX looks for `RustCap` and then `CapFrameX-Rust` under `%LOCALAPPDATA%`. Portable mode checks `RustCap-Data` and then `CapFrameX-Data` beside the executable. Saving settings writes the new preferences file and leaves the originals in place. If the new default recording folder is absent, the old library can remain in use at its existing location. Check the save path before moving that library. Older `.rustcap.json` and `.cfx.json` recordings still open.
 
-The Windows desktop uses an opaque OpenGL window. The floating overlay uses a separate Windows bitmap and needs no transparent OpenGL surface. To disable the external overlay for a session, use `rustcapx.exe --opaque` or `rustcapx.exe --portable --opaque`. The command line works without a graphics context.
+The GPUI desktop uses Direct3D 11. The floating overlay uses a separate, click-through Windows bitmap. To disable the external overlay for a session, use `rustcapx.exe --opaque` or `rustcapx.exe --portable --opaque`. The command line works without a graphics context.
 
 To try the bundled sample immediately, launch `rustcapx.exe --demo-replay` for an in-app preview or `rustcapx.exe --demo-hud` to include the floating window. Both work with `--portable`. `--opaque` keeps the replay inside the app. Passing a recording path takes precedence over these demo switches. Playback never starts a live capture or polls sensors.
 
@@ -185,8 +199,8 @@ In **Share → Personal cloud**, look for your OneDrive folder or choose a local
 Choose **Share** and select a local folder. An existing sync tool can move those files between machines. RustCapX does not sign in to that tool or control who has access. Use a private folder and review its sharing settings first. The folder choice is temporary. There are no background uploads or automatic imports.
 
 1. Select one run. The default **Summary** includes rounded results and an optional public note of up to 80 characters. Use a neutral label such as `Stock clocks`. Equal results with the same note can share one ID. The note is visible to everyone with access. Changing it clears your preview.
-2. Choose **Preview copy**. Full archives include program, process, machine and sensor details. Preview text is shortened and cannot show every field. Check the recording and confirm the warning before **Write shared copy**. A local matching file is reused. An online-only file must be made available locally before comparison.
-3. On the receiving PC, choose **List copies**. Check the folder, modified date and ID. **Read summary** shows verified measurements. **Open only** loads recognized fields into memory. **Save original** opens an exact copy in the recordings folder and preserves newer fields. Saving an edited copy can omit fields this version cannot read. A content ID checks the bytes without identifying the sender.
+2. Choose **Check folder & list** (or **Refresh list**), then **Preview copy**. Full archives include program, process, machine and sensor details. Preview text is shortened and cannot show every field. Check the recording and confirm the warning before **Write shared copy**. A local matching file is reused. An online-only file must be made available locally before comparison.
+3. On the receiving PC, select the same folder and choose **Check folder & list** (or **Refresh list**). Check the folder, modified date and ID. **Read summary** shows verified measurements. **Open only** loads recognized fields into memory. **Save original** opens an exact copy in the recordings folder and preserves newer fields. Saving an edited copy can omit fields this version cannot read. A content ID checks the bytes without identifying the sender.
 
 ```powershell
 .\rustcapx-cli.exe share send run.json --run 1 --folder D:\Shared
@@ -252,7 +266,7 @@ The thresholds are screening choices. A recording within them still needs review
 
 **Large view** turns the main RustCapX window into a dashboard. Put it on a second monitor when an exclusive fullscreen game obscures the floating HUD. Choose **Capture** or **Overlay** during live monitoring, recording or replay. You can also enable global shortcuts and leave it waiting for the next capture. **Back** or **Esc** leaves Large view without ending the session. It uses the existing window and does not draw into the game.
 
-New desktop profiles start with **Graphite**. In **Overlay → Editor**, choose **Classic** for the original colored readings. Switching palettes keeps the current metrics, scale, position and timing settings. **Undo** restores the previous layout, including custom colors. Use **Save layout** to keep the change. Existing saved designs retain their colors.
+New desktop profiles start with **Graphite**. Open **Overlay → Editor → Presets** and choose **Classic** for the original colored readings. Switching palettes keeps the current metrics, scale, position and timing settings. **Undo** restores the previous layout, including custom colors. Use **Save layout** to keep the change. Existing saved designs retain their colors.
 
 The overlay is a separate transparent window for windowed and borderless use. Pick a monitor in the editor. The primary monitor is the fallback if a selected display is disconnected. Exclusive fullscreen, protected surfaces and composition settings can hide it. The desktop loads no code into the game. No private CapFrameX OSD assemblies, Vulkan registration, RTSS shared memory or game hooks are required.
 
@@ -264,7 +278,7 @@ In **Overlay → Dashboards**, try **Frame pacing**, **Display cadence**, **GPU 
 
 **Graphite** is the default for a new profile. **Classic** restores the previous mint and lavender colors. Choosing either replaces the panel, labels and individual metric colors, keeping your position, order, opacity and scale. **Undo** restores the previous layout, including custom colors. Saved layouts and imported dashboards retain their original colors when opened.
 
-Choose one of five presets and edit the arrangement, position, colors and visible metrics. **Export layout** saves the editable settings as JSON. **Import design** opens a preview, with a 2 MiB file limit. Legacy row configurations convert supported entries and colors. Review the omissions and choose **Apply to editor**. The source bundle includes four synthetic layouts and four starter designs for testing the vector renderer. It draws monitor, chip and speedometer icons, CPU heat maps and individual CPU readings. Numbered places follow cores and then threads. An untyped Windows counter cannot populate P-core or E-core groups. Embedded PNGs render from the design itself with limits of 512 KiB per file, 2,048 pixels per side and 8,388,608 pixels across the design. External files, URLs, custom fonts, other icons and nested row overlays are omitted. A moving average over sensor readings displays the latest value and a warning. Check the compatibility notes for each design. Imported tile activation lasts for the current session only. No design can turn on capture, hardware access or the overlay.
+Choose one of five presets and edit the arrangement, position, colors and visible metrics. **Export layout** saves the editable settings as JSON. **Import design** opens a preview, with a 2 MiB file limit. Legacy row configurations convert supported entries and colors. Their average rows show current values in the editor. Imported tile designs can average frame and busy times over up to 20 seconds. Review the omissions and choose **Apply to editor**. The source bundle includes four synthetic layouts and four starter designs for testing the vector renderer. It draws monitor, chip and speedometer icons, CPU heat maps and individual CPU readings. Numbered places follow cores and then threads. An untyped Windows counter cannot populate P-core or E-core groups. Embedded PNGs render from the design itself with limits of 512 KiB per file, 2,048 pixels per side and 8,388,608 pixels across the design. External files, URLs, custom fonts, other icons and nested row overlays are omitted. A moving average over sensor readings displays the latest value and a warning. Check the compatibility notes for each design. Imported tile activation lasts for the current session only. No design can turn on capture, hardware access or the overlay.
 
 The Capture Session design shows completed runs from the current benchmark series. The bottom row shows medians of usable results. Outlier replacement and a combined result are available on the Capture page. Use the editor's optional pixel orbit to shift the external window slightly on a timer. The app ignores shift settings in imported tile designs.
 
@@ -280,7 +294,7 @@ Live sensor sources start only when selected for a recording or monitor session.
 - For the CLI, add `--rustburner 0` to a capture command. Replace 0 with the desired GPU index. This replaces `--sensors` and `--hwinfo` to avoid polling hardware twice. You can still add `--logical-cpu`. RustCapX reads the latest shared measurement at each poll, deduplicates cached readings and records gaps on interruption. It never starts RustBurner, changes a tune or saves readings taken before the capture.
 
 - **Logical CPU loads** reads Windows processor counters for the Processor activity dashboard and compatible heat maps. The minimum requested interval is one second, even when other sensors run faster. RustCapX keeps the first 128 logical processors and up to one million samples across them. At the storage limit the oldest readings expire. Unavailable readings show `--`. Processor numbers alone cannot establish physical core types.
-- **Read hardware sensors** samples CPU, memory and GPU readings. NVIDIA data uses [NVML](https://docs.nvidia.com/deploy/nvml-api/index.html) from the installed driver when available. RAM total is the memory available to Windows. VRAM in use and total VRAM come from the same read. [NVIDIA fan target](https://docs.nvidia.com/deploy/nvml-api/620/api/group__nvmlDeviceQueries.html) is a requested percentage that can exceed 100. It cannot confirm a fan is spinning or give its measured RPM. The fallback uses Windows 3D engine and dedicated memory counters with distinct labels. These are adapter-wide measurements and can include other programs. **Settings → Read system details** runs a separate one-time query.
+- **Read hardware sensors** samples CPU, memory and GPU readings. NVIDIA data uses [NVML](https://docs.nvidia.com/deploy/nvml-api/index.html) from the installed driver when available. RAM total is the memory available to Windows. VRAM in use and total VRAM come from the same read. [NVIDIA fan target](https://docs.nvidia.com/deploy/nvml-api/620/api/group__nvmlDeviceQueries.html) is a requested percentage that can exceed 100. It cannot confirm a fan is spinning or give its measured RPM. RustCapX also samples Windows 3D, compute and dedicated memory counters for other adapters when NVML is active. Their labels identify the source. These are adapter-wide measurements and can include other programs. **Settings → Read system details** runs a separate one-time query.
 - **Read HWiNFO** connects to an existing shared memory feed on request. Recognized CPU, GPU and memory measurements remain available alongside system sensors, including supported hot spot, memory junction and fan readings. RustCapX never starts HWiNFO or changes its settings. Stale readings become gaps. An initial reading that might predate the recording can appear live and is excluded from the saved file. A short recording can finish before the next poll. Without a shared lock the reader compares two snapshots and warns that values could still span two polls. A missing source leaves measured frames intact.
 - **Sensors** shows time-weighted measurements, sample coverage and gaps. Where performance-counter timestamps are available, readings can span a swap-chain change in the same process. During an overlap the stream with more frames takes priority. A pause longer than three seconds yields to an active sibling. Each reading is assigned once at most. External power logs use a manual offset in seconds relative to the first frame. No clock-drift correction is inferred.
 - Use comma-separated UTF-8 input with decimal points. Wide logs have a header such as `time_s,GPU Power [W],CPU Power [W]`. Long logs use `time_s,key,name,unit,value`. Either form accepts `time_ms` in place of `time_s`. Leave unavailable readings blank. Overlapping readings attach to a new copy.
@@ -348,13 +362,13 @@ Additional access must be granted by whoever launches the server. A tool call ca
 
 | Startup arguments | Additional tools and limits |
 | --- | --- |
-| `--library <folder>` instead of file arguments | `refresh_library` appends new local JSON and CSV files. Scans the top level in batches of up to 64 candidates, newest first. Restart to reload edited files. |
+| `--library <folder>` instead of file arguments | `refresh_library` appends new local JSON and CSV files. Scans the top level, newest first. Restart to reload edited files. |
 | `--allow-capture-pid 4242` | `start_capture` with `duration_s` from 1 to 300, `stop_capture`, `get_capture_status`. Requires that exact Windows process and existing ETW access. Poll for completion. Up to eight live sessions are retained in memory. |
 | `--allow-sensors` | `get_live_sensor_snapshot` samples system counters on request. |
 | `--profile <preferences.json>` | `get_settings`, `get_overlay` inspect visual fields of one existing file. |
 | `--profile <preferences.json> --allow-visual-edits` | Also enables `set_settings` for appearance and reference FPS, and `edit_overlay` for visual layout. Close the desktop before editing. Changes apply on next launch. |
 
-The file budget is 64 recordings and 512 MiB total. Live sessions are separate. Profile tools require the desktop feature. A changed profile must be reopened before another edit. RustCapX keeps an empty lock file beside preferences to coordinate writers. To revoke access, stop the server and remove the relevant startup arguments before reconnecting.
+At startup the file budget is 64 recordings and 512 MiB total. In 0.6.0, refreshing a library can bring the total to 96 recordings and 768 MiB. Unreadable files have a separate scan limit. If a refresh reports that it was limited, try again to continue or narrow the folder. Live sessions are separate. Profile tools require the desktop feature. A changed profile must be reopened before another edit. RustCapX keeps an empty lock file beside preferences to coordinate writers. To revoke access, stop the server and remove the relevant startup arguments before reconnecting.
 
 ## Measurement conventions
 
@@ -362,7 +376,7 @@ The file budget is 64 recordings and 512 MiB total. Live sessions are separate. 
 
 - Timestamps are seconds. Intervals are milliseconds. Windows include both endpoints. Streams stay separate by process and swap chain. A supported table with intervals but no time column gets a reconstructed timeline and an import warning.
 - **Present** uses recorded present intervals. **Display** uses positive display intervals. **Application** can use deltas between the timestamps of application frames across intervening generated frames. When labels cannot separate them the present series is the fallback. Treat unknown labels as inconclusive.
-- Average FPS is `1000 × valid frame count / sum of interval milliseconds`. Missing and non-positive intervals do not increase the frame count. P1 FPS interpolates sorted rates using R-8. P99 ms interpolates durations. The 1% low average takes the reciprocal of the average duration at or beyond P99. These quantities can differ.
+- Average FPS is `1000 × valid frame count / sum of interval milliseconds`. Missing and non-positive intervals do not increase the frame count. P1 FPS interpolates sorted rates using R-8. P99 ms interpolates durations. In 0.6.0, the 1% low average is 1,000 divided by the mean duration in milliseconds of the slowest 1% of intervals. The R-8 rank sets how many intervals count, with a minimum of one. The same rule applies to 0.1% low. The 0.5.1 beta included every tie at the percentile boundary, which can raise the reported lows on capped runs.
 - A very short run or selection can make a single slow frame look like a persistent problem. The analysis screen, comparisons, CLI text and HTML reports warn below 100 valid intervals for the 1% tail and below 1,000 for the 0.1% tail. These are minimum sample sizes. Longer, repeated runs give more reliable comparisons. The numerical CSV and JSON outputs keep their original values.
 - Stutter time is the share of valid interval time above the moving stutter threshold. A fresh selection starts a fresh baseline. The frame budget shows both the fraction of frames that exceeded the period and the share of time in those frames. Mean successive change reveals alternating short and long intervals even when average FPS is steady.
 - A frame counts as late only when it exceeds the budget by more than one microsecond. This avoids calling a rounded 16.667 ms interval late at 60 FPS. Raw durations, averages and percentiles retain their original precision.
@@ -373,19 +387,24 @@ The file budget is 64 recordings and 512 MiB total. Live sessions are separate. 
 - A sensor gap is distinct from a measured zero. Verify the selected power track and coverage before comparing FPS per 10 W.
 - The HUD uses roughly one second of Present intervals for current FPS. Lows, percentiles and stutter use Display intervals when there are at least eight valid, non-dropped display samples, the most recent within half a second, and at least 95% coverage across both the rolling history and the last second. Otherwise they use Present timing. Built-in captions identify the clock. Imported captions keep their original text.
 - The PC latency readout requires positive, finite instrumented measurements for at least 40% of rows in the last second. It clears after a one-second gap.
-- Low FPS statistics require enough data. P1 and 1% low need 100 intervals. P0.2 and 0.2% low need 500. P0.1 and 0.1% low need 1,000. Lows and stutter use up to 1,500 recent frames. The HUD prefers a reporting NVML adapter, then a discrete HWiNFO GPU, Windows counters and an integrated HWiNFO GPU. It keeps one adapter per update and never fills gaps with a different card’s readings. This heuristic cannot prove which GPU rendered the game.
+- Low FPS statistics require enough data. P1 and 1% low need 100 intervals. P0.2 and 0.2% low need 500. P0.1 and 0.1% low need 1,000. Lows and stutter use up to 1,500 recent frames. When several GPUs report, the HUD uses load to rule out an idle card if another is busy. It favors the previously selected GPU when it reports again. Each HUD update uses one adapter and leaves gaps in that adapter’s readings. The efficiency calculation also considers GPU load before selecting a power reading. These heuristics cannot prove which GPU rendered the game.
 
 ## Build from source
 
-Use a recent stable x64 Rust MSVC toolchain and the Visual Studio C++ linker with a Windows SDK. Run the following from the repository root. The first build needs the locked crates in the Cargo cache or access to the crate registry.
+Use stable Rust 1.100 or newer for `x86_64-pc-windows-msvc`, Visual Studio C++ build tools and a Windows SDK. [RustBurner’s GPUI fork](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1) compiles Direct3D 11 shaders using the SDK’s `fxc.exe`. If the build cannot find it, check the SDK installation or set `GPUI_FXC_PATH` to the full path of that executable in your PowerShell session.
+
+From the development checkout root, fetch the [locked registry and Git dependencies](SOURCE_BUNDLE.md#build-the-extracted-copy) once. The remaining commands can use `--offline` with a populated Cargo cache.
 
 ```powershell
+cargo fetch --locked --target x86_64-pc-windows-msvc
 cargo build --workspace --locked -j 1
 cargo run --locked -j 1 --bin rustcapx
 cargo build --release --locked -j 1
 ```
 
-For CLI and MCP only use `cargo build --locked --no-default-features -j 1`. See [PACKAGING.md](PACKAGING.md) for the Windows ZIP, project update signatures, optional Authenticode signing and third-party notices. The separate [Windows validation guide](WINDOWS_VALIDATION.md) explains the offline evidence checker and remaining live tests. The Rust application builds independently of the inherited solution. It does not provide the original account service, injection-based fullscreen overlay or privileged sensor services.
+To build only the CLI and MCP server, use `cargo build --locked --no-default-features -j 1`. For a host application that only needs a HUD texture, enable the `hud` feature without the default `desktop` feature. The [host SDK](host-sdk/README.md) uses this smaller build and renders HUD pixels with `epaint` independently of GPUI.
+
+For a release-profile build with dependency checks, see [Build the Windows programs](PACKAGING.md#build-the-windows-programs). The separate [Windows validation guide](WINDOWS_VALIDATION.md) explains the offline evidence checker and remaining live tests. The Rust application builds independently of the inherited solution. It does not provide the original account service, injection-based fullscreen overlay or privileged sensor services.
 
 ## Measure HUD work on a saved recording
 
@@ -406,7 +425,7 @@ different requests apart and skip runs in which the HUD was switched during reco
 
 ## Offline verification
 
-Run the updater checks from the repository root in Windows PowerShell. They use local test data. No network or private release key is needed.
+After [fetching the build dependencies](#build-from-source), run these checks from the repository root in Windows PowerShell. They use local test data and require no private release key.
 
 ```powershell
 .\rust\tools\test_update_fetch.ps1
@@ -425,7 +444,7 @@ cargo build --locked -j 1 --bin rustcapx-cli
 python -B -X utf8 -m unittest discover -s rust/tools -p "test_*.py"
 python -B rust/tools/verify_metrics.py
 python -B rust/tools/check_pacing.py --keep
-cargo run --release --locked -j 1 --example desktop_preview -- --output target/previews
+cargo run --release --locked -j 1 --features preview --example desktop_preview -- --output target/previews
 ```
 
 The Python checks use the Python 3.11 standard library. Build the debug CLI before running the measurement scripts. The metrics check reads all nine generated CSV fixtures independently. Run `python -B rust/tools/generate_recordings.py --check` to verify their bytes. Tests marked as requiring original recordings or layouts are optional and need separate, locally supplied inputs.
@@ -434,7 +453,14 @@ The [source history check](SOURCE_BUNDLE.md#check-the-public-git-history) covers
 
 The pacing check verifies two synthetic runs at 100 FPS, all three release policies after a stall and 6,000 simulated fractional-rate intervals. With `--keep` it prints the new `pacing-demo.json` path. Open that file and compare runs, then try **Consistency** at 100 FPS. Mean change is 0 ms on the steady run and 8 ms on the alternating one. See [source bundles](SOURCE_BUNDLE.md) to reproduce an independent checkout.
 
-The preview example rasterizes the actual egui pages on the CPU. These tests cannot validate live ETW delivery, driver telemetry, game compatibility, real display timing or overlay behavior on a physical monitor.
+The preview example renders GPUI pages into offscreen Direct3D 11 textures. The renderer can use the WARP software adapter on machines without a GPU. To inspect a change on the built-in example, write each theme to a separate directory.
+
+```powershell
+cargo run --release --locked -j 1 --features preview --example desktop_preview -- --page Capture --theme dark --output target/previews/dark
+cargo run --release --locked -j 1 --features preview --example desktop_preview -- --page Capture --theme light --output target/previews/light
+```
+
+These previews check layout and readability. Live ETW delivery, driver telemetry, game compatibility, real display timing and floating HUD behavior still require [Windows testing](WINDOWS_VALIDATION.md).
 
 ### Optional check against CapFrameX
 

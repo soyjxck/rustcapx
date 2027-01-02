@@ -1,6 +1,7 @@
 //! Repeated benchmarks. Automatic runs require an explicit first start. This history
 //! owns only IDs and small summaries, never duplicate frame or sensor buffers.
 //! A cut-off or lossy recording stays open, but it is neither ranked nor combined.
+mod controls;
 mod quality;
 pub(super) use quality::losses;
 #[cfg(test)]
@@ -9,15 +10,13 @@ mod tests;
 use super::{
     Desktop, Page,
     records::{Id, Job, Selection},
-    settings::{Source, choice},
-    theme::*,
+    settings::Source,
 };
 use crate::{
     analysis,
     edit::{Metric, OutlierRule},
-    model::{Metrics, Session},
+    model::{Metrics, Run, Session},
 };
-use eframe::egui::{self, RichText, Ui};
 use quality::Quality;
 use std::{sync::Arc, time::Duration};
 
@@ -83,6 +82,40 @@ impl Target {
         let mut expected = self.setup.clone();
         expected.pid = next.setup.pid;
         expected == next.setup
+    }
+}
+
+/// A live session whose HUD may show the completed runs.
+pub(super) struct Viewer<'a> {
+    pub setup: Setup,
+    /// A monitor is no run, so its options say nothing about the next one.
+    pub monitor: bool,
+    /// The newest frames, which name the executable and its runtime.
+    pub stream: Option<&'a Run>,
+}
+
+impl Viewer<'_> {
+    /// Whether a recording of this session would join the series.
+    fn sees(&self, target: &Target, allow_restart: bool) -> bool {
+        let mut setup = self.setup.clone();
+        if self.monitor {
+            setup = Setup {
+                pid: setup.pid,
+                ..target.setup.clone()
+            };
+        }
+        // The same process. Its busiest stream of the moment may use another runtime.
+        if setup == target.setup {
+            return true;
+        }
+        self.stream.is_some_and(|run| {
+            let next = Target {
+                setup,
+                application: run.id.application.clone(),
+                runtime: run.runtime.clone(),
+            };
+            target.compatible(&next, allow_restart)
+        })
     }
 }
 
@@ -152,6 +185,7 @@ pub(super) struct Series {
     rows: Vec<Row>,
     left_out: Vec<LeftOut>,
     note: String,
+    expanded: Option<Selection>,
 }
 
 impl Default for Series {
@@ -170,6 +204,7 @@ impl Default for Series {
             rows: Vec::new(),
             left_out: Vec::new(),
             note: String::new(),
+            expanded: None,
         }
     }
 }
@@ -195,16 +230,26 @@ impl Series {
 
     /// Only display completed runs of the current benchmark. The inactive
     /// editor previews the enabled series. Other targets do not inherit it.
-    pub(super) fn history(&self, setup: Option<&Setup>) -> Vec<Metrics> {
-        if !self.enabled
-            || self
-                .target
-                .as_ref()
-                .is_none_or(|target| setup.is_some_and(|setup| *setup != target.setup))
-        {
+    pub(super) fn history(&self, live: Option<&Viewer>) -> Vec<Metrics> {
+        let shown = |target: &Target| live.is_none_or(|v| v.sees(target, self.allow_restart));
+        if !self.enabled || !self.target.as_ref().is_some_and(shown) {
             return Vec::new();
         }
         self.rows.iter().map(|row| row.metrics.clone()).collect()
+    }
+
+    /// Automatic repetitions ended early. The reason stays in the panel until the next run.
+    pub(super) fn stopped(&mut self, reason: &str) {
+        self.note = format!("Automatic repetitions stopped. {reason}");
+    }
+
+    pub(super) fn resumed(&mut self) {
+        self.note.clear();
+    }
+
+    #[cfg(test)]
+    pub(super) fn note(&self) -> &str {
+        &self.note
     }
 
     fn reset(&mut self) {
@@ -212,10 +257,14 @@ impl Series {
         self.rows.clear();
         self.left_out.clear();
         self.note.clear();
+        self.expanded = None;
         self.epoch = self.epoch.wrapping_add(1);
     }
 
     pub fn forget(&mut self, id: Id) {
+        if self.expanded.is_some_and(|s| s.record == id) {
+            self.expanded = None;
+        }
         self.rows.retain(|r| r.selection.record != id);
         self.left_out.retain(|r| r.selection.record != id);
         if self.rows.is_empty() {
@@ -325,31 +374,6 @@ impl Series {
         });
         self.ready()
     }
-
-    /// Says why recordings do not count. Returns one to open.
-    fn show_left_out(&self, ui: &mut Ui) -> Option<Selection> {
-        if self.left_out.is_empty() {
-            return None;
-        }
-        let mut view = None;
-        let earlier = self.left_out.len().saturating_sub(LISTED_LEFT_OUT);
-        for run in &self.left_out[earlier..] {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(colors(ui).gold, format!("Not counted  ·  {}", run.reason));
-                if ui.small_button("View").clicked() {
-                    view = Some(run.selection);
-                }
-            });
-        }
-        if earlier > 0 {
-            small(ui, format!("{earlier} earlier ones do not count either."));
-        }
-        small(
-            ui,
-            "These recordings stay open. Repeat the run, or pin it in Compare to use it anyway.",
-        );
-        view
-    }
 }
 
 impl Desktop {
@@ -424,176 +448,6 @@ impl Desktop {
             .collect();
         if selected.len() == self.series.rows.len() && selected.len() >= 2 {
             self.jobs.push(Job::Merge(selected));
-        }
-    }
-
-    pub(super) fn series_panel(&mut self, ui: &mut Ui, monitoring: bool) {
-        let pal = colors(ui);
-        let busy = self.live.busy();
-        let mut compare = false;
-        let mut combine = false;
-        let mut view = None;
-        let s = &mut self.series;
-        panel(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add_enabled_ui(!busy && !monitoring, |ui| {
-                if choice(
-                    ui,
-                    "Benchmark series",
-                    "Group repeated captures of one target. Each recording stays in the library.",
-                    &mut s.enabled,
-                ) {
-                    s.epoch = s.epoch.wrapping_add(1);
-                }
-            });
-            if !s.enabled {
-                return;
-            }
-            if monitoring {
-                small(ui, "Monitoring pauses the series. No run is added.");
-            }
-            if !monitoring && s.rows.len() < s.count {
-                ui.add_enabled_ui(!busy, |ui| {
-                    choice(
-                        ui,
-                        "Repeat automatically",
-                        "Start once to fill the remaining runs on the same process. Stop cancels further runs. Replace outliers manually.",
-                        &mut s.automatic,
-                    );
-                    if s.automatic {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Pause between runs");
-                            ui.add(egui::DragValue::new(&mut s.pause_s).range(PAUSE).suffix(" s"));
-                            small(ui, "The start delay applies only to the first run.");
-                        });
-                    }
-                });
-            }
-            let ready = s.ready();
-            ui.horizontal_wrapped(|ui| {
-                badge(ui, &format!("{} of {} runs", s.rows.len(), s.count), if ready { pal.trace } else { pal.neutral });
-                if ready {
-                    badge(ui, "Complete", pal.trace);
-                }
-                if let Some(target) = &s.target {
-                    small(ui, format!("{}  ·  {}  ·  {} s", target.setup.source.name(), target.application, target.setup.duration.as_secs()));
-                    if s.allow_restart && target.setup.source != Source::Replay {
-                        small(ui, "Restarts allowed");
-                    }
-                }
-                if ui.add_enabled(!busy, secondary("Reset series")).on_hover_text("Clear only this history. Keep all records.").clicked() {
-                    s.reset();
-                }
-            });
-            if s.rows.is_empty() {
-                ui.add_enabled_ui(!busy, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Runs");
-                        ui.add(egui::DragValue::new(&mut s.count).range(RUNS));
-                        ui.label("Mark deviations over");
-                        ui.add(egui::DragValue::new(&mut s.rule.limit_pct).speed(0.1).range(0.1..=100.).suffix("%"));
-                        ui.label("from median");
-                        for (metric, label) in [(Metric::P1Fps, "P1 FPS"), (Metric::AvgFps, "Average"), (Metric::P99Ms, "P99 ms")] {
-                            if option(ui, label, s.rule.metric == metric).clicked() {
-                                s.rule.metric = metric;
-                            }
-                        }
-                    });
-                    choice(
-                        ui,
-                        "Replace outliers",
-                        "When full, the next run replaces the largest deviation until every run is within the limit.",
-                        &mut s.replace,
-                    );
-                    if choice(
-                        ui,
-                        "Allow game restarts",
-                        "Match a new PID by executable name and runtime. Select the new window for each run. Different copies with the same name can match.",
-                        &mut s.allow_restart,
-                    ) {
-                        s.epoch = s.epoch.wrapping_add(1);
-                    }
-                    choice(ui, "Combine when complete", "Open a new unsaved group with the selected streams. Save it after review.", &mut s.auto_combine);
-                });
-                small(ui, "Uses present intervals from the busiest stream by frame count. Keep the game, scene and settings consistent. Runs that end well before their duration or lose trace events do not count.");
-            } else {
-                let metric = match s.rule.metric {
-                    Metric::AvgFps => "average FPS",
-                    Metric::P99Ms => "P99 ms",
-                    _ => "P1 FPS",
-                };
-                let policy = if s.replace { "replace outliers" } else { "mark only" };
-                small(ui, format!("Present timing  ·  {}% from median {metric}  ·  {policy}", s.rule.limit_pct));
-                egui::Grid::new("series readings").striped(true).spacing([18., 7.]).show(ui, |ui| {
-                    for text in ["Run", "Length", "Average FPS", "P1 FPS", "P99 ms", "Deviation", ""] {
-                        small(ui, text);
-                    }
-                    ui.end_row();
-                    for (i, (row, delta)) in s.rows.iter().zip(s.deviations()).enumerate() {
-                        let quality = &row.quality;
-                        let flagged = s.outlier(delta);
-                        let color = if flagged { pal.gold } else { pal.text };
-                        let mut label = format!("#{}", i + 1);
-                        if row.streams > 1 {
-                            label.push_str(&format!("  ·  stream {}/{}", row.selection.run + 1, row.streams));
-                        }
-                        ui.colored_label(color, label);
-                        let length = RichText::new(format!("{:.1} s", quality.length_s));
-                        ui.monospace(length.color(if quality.ended_early { pal.gold } else { pal.text }))
-                            .on_hover_text(&quality.basis);
-                        for value in [row.metrics.avg_fps, row.metrics.p1_fps, row.metrics.p99_ms] {
-                            ui.monospace(number(Some(value), 2));
-                        }
-                        let d = delta.map(|n| format!("{n:+.2}%")).unwrap_or_else(|| "—".into());
-                        ui.colored_label(color, if flagged { format!("{d}  outlier") } else { d });
-                        ui.horizontal(|ui| {
-                            if ui.small_button("View").clicked() {
-                                view = Some(row.selection);
-                            }
-                            let notes = match quality.notes.len() {
-                                0 => return,
-                                1 => "1 note".to_owned(),
-                                count => format!("{count} notes"),
-                            };
-                            small(ui, notes).on_hover_text(quality.notes.join("\n"));
-                        });
-                        ui.end_row();
-                    }
-                });
-                let bursts = s.rows.iter().filter(|r| r.quality.bursts).count();
-                if bursts > 0 {
-                    let runs = if bursts == 1 { "1 run shows".to_owned() } else { format!("{bursts} runs show") };
-                    ui.colored_label(pal.gold, format!("{runs} bursts or frame generation. For visible stutter, compare measured display intervals."));
-                }
-                if !ready && s.rows.len() == s.count {
-                    small(ui, "Start another run to replace the largest deviation.");
-                }
-                if ready {
-                    small(ui, "Series complete. Reset to collect another set. Later captures stay separate.");
-                }
-                ui.horizontal_wrapped(|ui| {
-                    compare = ui
-                        .add_enabled(s.rows.len() >= 2, secondary(if self.pins.is_empty() { "Compare series" } else { "Replace pins and compare" }))
-                        .clicked();
-                    combine = ui.add_enabled(s.ready() && !self.jobs.busy(), action(ui, "Combine series")).clicked();
-                });
-            }
-            view = s.show_left_out(ui).or(view);
-            if !s.note.is_empty() {
-                ui.colored_label(pal.gold, &s.note);
-            }
-        });
-        if let Some(selection) = view {
-            self.select(selection);
-            self.navigate(Page::Analysis);
-        }
-        if compare {
-            self.pins = self.series.rows.iter().map(|r| r.selection).collect();
-            self.comparison = None;
-            self.show_report();
-        }
-        if combine {
-            self.combine_series();
         }
     }
 }

@@ -4,6 +4,7 @@
 use super::calls::{Account, Call, Chain, Ledger, Present, Runtime, Tally};
 use super::events::{Providers, Subscription};
 use crate::model::{Frame, Metadata, Run, Session, StreamId};
+use crate::recording::spacing_s;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -12,9 +13,7 @@ use std::time::Duration;
 /// The worker looks at least this often for a process that exited or a session that ended.
 const POLL: Duration = Duration::from_millis(100);
 
-/// The latest events a preview is made of. A call has two.
-pub(super) const PREVIEW_EVENTS: usize = 20_000;
-/// The most frames it holds.
+/// The most frames a preview shows.
 const PREVIEW_FRAMES: usize = 1500;
 /// It shows the swap chain that presented most in this time. A game that replaces its swap chain
 /// would otherwise disappear from it until the new one has more frames than the old one.
@@ -410,6 +409,7 @@ pub(super) fn session(account: Account, outcome: Outcome) -> Result<Session> {
         strays,
         left_out,
         forgotten,
+        monitored,
         ..
     } = account;
     let frames = calls.len();
@@ -459,6 +459,10 @@ pub(super) fn session(account: Account, outcome: Outcome) -> Result<Session> {
         };
         let notes = notes(stream, results).into_iter();
         warnings.extend(notes.map(|note| number.clone() + &note));
+    }
+    // A monitoring has forgotten its first frames, and nobody evaluates it.
+    if !monitored {
+        warnings.extend(silence(&streams, covered_s));
     }
     // If Windows reports a loss, that explains them.
     if strays > 0 && notices == 0 && lost == Some(Lost::default()) {
@@ -568,6 +572,24 @@ fn notes(stream: &Stream, results: Results) -> Vec<String> {
         ));
     }
     notes
+}
+
+/// What the frames do not show because the process called no `Present` at the start or the end of the
+/// recording. The swap chains count together: a game that replaces its own goes on presenting.
+fn silence(streams: &[Stream], covered_s: f64) -> Option<String> {
+    let times = || {
+        let frames = streams.iter().flat_map(|stream| &stream.run.frames);
+        frames.map(|frame| frame.time_s)
+    };
+    let first_s = times().fold(f64::INFINITY, f64::min);
+    let last_s = times().fold(f64::NEG_INFINITY, f64::max);
+    let busiest = streams.first()?;
+    crate::recording::silence(
+        first_s,
+        covered_s - last_s,
+        covered_s,
+        spacing_s(&busiest.run.frames),
+    )
 }
 
 /// Why a recording is shorter than asked for, unless the caller wanted it so.
@@ -775,8 +797,19 @@ mod tests {
         }
     }
 
+    /// A capture that ends with the call so many milliseconds into the window.
+    fn until(ms: i64) -> Outcome {
+        let mut outcome = outcome(End::Complete);
+        outcome.span.end = at(ms).qpc;
+        outcome
+    }
+
+    /// The recording of these calls, which ends with the last one.
     fn recorded(calls: &[(Present, Option<u32>)]) -> Session {
-        session(answered(calls), outcome(End::Complete)).unwrap()
+        let last = calls.iter().map(|(present, _)| present.qpc).max();
+        let mut outcome = outcome(End::Complete);
+        outcome.span.end = last.unwrap_or(outcome.span.end);
+        session(answered(calls), outcome).unwrap()
     }
 
     #[test]
@@ -1164,11 +1197,11 @@ mod tests {
     #[test]
     fn a_clean_capture_has_no_warnings() {
         for (end, name) in [(End::Complete, "complete"), (End::Stopped, "stopped")] {
-            let calls = successful(&[at(0), at(10)]);
+            let calls = successful(&[at(0), at(1_990)]);
             let session = session(answered(&calls), outcome(end)).unwrap();
             assert!(session.warnings.is_empty(), "{:?}", session.warnings);
             assert_eq!(session.title, "game");
-            assert_eq!(session.runs, timed(&[at(0), at(10)]));
+            assert_eq!(session.runs, timed(&[at(0), at(1_990)]));
             let capture = &session.metadata["capture"];
             assert_eq!(capture["end"], name);
             assert_eq!(capture["pid"], 4711);
@@ -1187,6 +1220,40 @@ mod tests {
                 assert!(capture.get(rare).is_none(), "{rare}");
             }
         }
+    }
+
+    #[test]
+    fn a_silence_at_either_end_is_reported() {
+        let warnings = |presents: &[Present], monitored| {
+            let account = Account {
+                monitored,
+                ..answered(&successful(presents))
+            };
+            let session = session(account, outcome(End::Complete)).unwrap();
+            assert_eq!(session.metadata["capture"]["covered_s"], 2.0);
+            session.warnings
+        };
+        // The game froze after 14 frames and came back when the recording was over.
+        let frozen: Vec<_> = (0..14).map(|n| at(n * 10)).collect();
+        let told = "No frame came in the last 1.9 of 2.0 s.";
+        assert!(warnings(&frozen, false)[0].starts_with(told));
+        let late: Vec<_> = (0..14).map(|n| at(1_860 + n * 10)).collect();
+        let told = "No frame came in the first 1.9 of 2.0 s.";
+        assert!(warnings(&late, false)[0].starts_with(told));
+        // A monitoring only has the latest frames and is not evaluated.
+        assert!(warnings(&late, true).is_empty());
+
+        // The game replaced its swap chain, which the recording says anyway, and went on.
+        let replaced: Vec<_> = (0..200)
+            .map(|n| on(if n < 120 { 0xA } else { 0xB }, n * 10))
+            .collect();
+        let warnings = warnings(&replaced, false);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("2 swap chains"));
+        // At two frames per second it takes that long until the next one.
+        let slow = successful(&[at(400), at(900), at(1_400)]);
+        let slow = session(answered(&slow), outcome(End::Complete)).unwrap();
+        assert!(slow.warnings.is_empty(), "{:?}", slow.warnings);
     }
 
     #[test]
@@ -1215,7 +1282,7 @@ mod tests {
     #[test]
     fn losses_are_reported_even_if_windows_did_not_place_them() {
         let recorded = |lost, notices| {
-            let mut outcome = outcome(End::Complete);
+            let mut outcome = until(10);
             outcome.lost = lost;
             outcome.notices = notices;
             session(answered(&successful(&[at(0), at(10)])), outcome).unwrap()
@@ -1254,7 +1321,7 @@ mod tests {
                 result: 0,
                 losses: 0,
             });
-            let mut outcome = outcome(End::Complete);
+            let mut outcome = until(20);
             outcome.notices = notices;
             session(ledger.close(), outcome).unwrap()
         };
@@ -1274,7 +1341,7 @@ mod tests {
     fn a_capture_without_results_says_that_it_counts_every_call() {
         let calls = [(at(0), None), (at(10), None), (at(20), None)];
         for (returns, name) in [(true, "missing"), (false, "unavailable")] {
-            let mut outcome = outcome(End::Complete);
+            let mut outcome = until(20);
             if !returns {
                 outcome.providers.dxgi = Subscription::Starts;
             }
@@ -1324,7 +1391,7 @@ mod tests {
             forgotten: 34,
             ..answered(&successful(&[at(0), at(10)]))
         };
-        let session = session(account, outcome(End::Complete)).unwrap();
+        let session = session(account, until(10)).unwrap();
         assert_eq!(session.metadata["capture"]["calls_left_out"], 12);
         assert_eq!(session.metadata["capture"]["calls_forgotten"], 34);
         // A monitoring is expected to forget.

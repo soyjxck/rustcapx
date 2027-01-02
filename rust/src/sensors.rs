@@ -21,14 +21,16 @@
 use crate::model::{Run, Sample, SensorTrack, Window};
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod gpus;
 mod power;
 #[cfg(test)]
 mod tests;
 mod timeline;
 
 pub use power::gpu_power;
-#[cfg(feature = "desktop")]
+#[cfg(feature = "hud")]
 pub(crate) use power::is_gpu_power;
+pub(crate) use power::note as power_note;
 use timeline::{Average, Timeline, limits};
 
 /// The statistics of one track in a range, in the unit of the track.
@@ -156,7 +158,7 @@ pub fn summarize(track: &SensorTrack, range: Option<Window>) -> Option<SensorSum
     })
 }
 
-/// Frames per second for every 10 W of the graphics card: `avg_fps` over the average of
+/// Frames per second for every 10 W of the GPU that rendered them: `avg_fps` over the average of
 /// [`gpu_power`] in the range. 100 FPS at 250 W are 4.
 ///
 /// Compare it only between runs whose [`gpu_power`] is the same kind of reading. None when the run

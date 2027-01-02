@@ -1,7 +1,7 @@
 //! The HUD as a picture in memory, for an app or game that draws it into its own frames.
 //!
-//! [`show`](super::show) gives the HUD a window of its own above the game. A program that builds in
-//! this crate can do without that window: [`HostHud`] paints the same HUD, and the program puts the
+//! The desktop gives the HUD a window of its own above the game. For an embedded
+//! overlay, [`HostHud`] paints the same HUD in memory. The host puts the
 //! picture over its finished frame right before it presents it. The HUD is then a part of the frame
 //! and shows in every window mode.
 //!
@@ -55,10 +55,12 @@
 #![forbid(unsafe_code)]
 
 use super::hud::Hud;
+use super::layout::Metric;
+use super::paint::{Artboard, Painter};
 use super::software::Renderer;
 use super::{HudMode, Layout, MARGIN, Readout};
 use anyhow::{Result, ensure};
-use eframe::egui::{Color32, Context, Id, LayerId, Pos2, RawInput, Rect, Vec2};
+use epaint::{Color32, Pos2, Rect, Vec2};
 
 /// The longest side of a picture in pixels. Any desktop GPU has textures of this size.
 const MAX_SIDE: u32 = 8192;
@@ -86,10 +88,11 @@ pub struct HostHud {
     engine: Option<Engine>,
 }
 
-/// An egui context and the renderer that follows its textures. Neither is of use without the other.
+/// A HUD artboard and the renderer that follows its textures. Neither is of use without the other.
 #[derive(Default)]
 struct Engine {
-    ctx: Context,
+    cells: Vec<(Metric, Rect)>,
+    board: Artboard,
     renderer: Renderer,
 }
 
@@ -105,18 +108,35 @@ pub struct HudFrame<'a> {
 }
 
 impl HostHud {
+    /// Hit regions in the last rendered bitmap, in physical pixels. Imported templates
+    /// have no individually draggable metrics.
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    pub(crate) fn cells(&self) -> &[(Metric, Rect)] {
+        self.engine
+            .as_ref()
+            .map_or(&[], |engine| engine.cells.as_slice())
+    }
+
+    /// How many times over the last picture was painted.
+    #[cfg(test)]
+    pub(crate) fn layers(&self) -> f64 {
+        let engine = self.engine.as_ref();
+        engine.map_or(0.0, |engine| engine.renderer.layers())
+    }
+
     /// Paints the readings as the layout arranges them. Values of the layout that are out of range
     /// count as the nearest ones inside.
     ///
     /// Fails if the picture would exceed the limits of this [module](self). The next call is not
     /// affected by that.
     pub fn render(&mut self, layout: &Layout, readout: &Readout) -> Result<HudFrame<'_>> {
-        self.render_at(&layout.normalized(), readout, 1.0, None, HudMode::Live)
+        self.render_at(layout, readout, 1.0, None, HudMode::Live)
     }
 
-    /// The desktop supplies the physical density of the chosen monitor. Keep this separate
-    /// from the user's layout scale so text and the one-pixel rules stay sharp at mixed DPI.
-    pub(super) fn render_at(
+    /// Render a layout or a tile template at a monitor's physical pixels per logical pixel.
+    /// For example, use 1.5 at 150% display scaling. This is independent of layout and template
+    /// scales. The replay label, if requested, occupies its own strip above the content.
+    pub fn render_at(
         &mut self,
         layout: &Layout,
         readout: &Readout,
@@ -124,22 +144,38 @@ impl HostHud {
         design: Option<(&crate::templates::Template, f32)>,
         mode: HudMode,
     ) -> Result<HudFrame<'_>> {
+        if let Some(engine) = &mut self.engine {
+            engine.cells.clear();
+        }
         ensure!(
             density.is_finite() && density > 0.0,
             "Invalid HUD pixel density"
         );
+        let layout = layout.normalized();
+        let design =
+            design.map(|(template, scale)| (template, crate::templates::normalized_scale(scale)));
         // Only a pass that came to its end puts the engine back. After an error or a panic in
-        // between, egui and its textures may not agree any more, and the next call takes new ones.
+        // between, the atlas and its textures may not agree any more, and the next call takes new ones.
         let mut engine = self.engine.take().unwrap_or_default();
+        if let Some((template, _)) = design {
+            engine.board.use_fonts(template.fonts());
+        }
         let mut size = [0, 0];
-        let output = engine.ctx.run(input(density), |ctx| {
-            size = paint(ctx, layout, readout, density, design, mode)
+        let clip = Rect::from_min_size(Pos2::ZERO, Vec2::splat(MAX_SIDE as f32 / density));
+        let output = engine.board.draw(density, clip, |painter| {
+            size = paint(
+                painter,
+                &layout,
+                readout,
+                density,
+                design,
+                mode,
+                &mut engine.cells,
+            )
         });
         let is_allowed = is_within_limits(size);
         if is_allowed {
-            engine
-                .renderer
-                .paint(&engine.ctx, output, size, Color32::TRANSPARENT)?;
+            engine.renderer.paint(output, size, Color32::TRANSPARENT)?;
         } else {
             engine.renderer.skip(output)?;
         }
@@ -159,35 +195,20 @@ impl HostHud {
     }
 }
 
-/// The input of a pass. Without a time in it, egui counts passes and asks no clock.
-fn input(density: f32) -> RawInput {
-    // egui cuts off what is outside of the screen.
-    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::splat(MAX_SIDE as f32 / density));
-    let mut input = RawInput {
-        screen_rect: Some(screen),
-        ..Default::default()
-    };
-    input
-        .viewports
-        .entry(input.viewport_id)
-        .or_default()
-        .native_pixels_per_point = Some(density);
-    input
-}
-
 pub(super) fn margin_pixels(unit: f32, density: f32) -> f32 {
     (MARGIN * unit * density).ceil()
 }
 
-/// Paints the HUD in a pass of egui and returns the size of its picture in pixels. One beyond the
+/// Paints the HUD and returns the size of its picture in pixels. One beyond the
 /// limits is not painted, and one of a layout without metrics has no pixels.
 fn paint(
-    ctx: &Context,
+    painter: &Painter,
     layout: &Layout,
     readout: &Readout,
     density: f32,
     design: Option<(&crate::templates::Template, f32)>,
     mode: HudMode,
+    cells: &mut Vec<(Metric, Rect)>,
 ) -> [u32; 2] {
     let bounds = |size: Vec2, unit: f32| {
         let margin = margin_pixels(unit, density);
@@ -199,22 +220,26 @@ fn paint(
     if let Some((design, unit)) = design {
         let (size, origin) = bounds(design.size(), unit);
         if is_within_limits(size) {
-            let origin = mode.paint(ctx, origin, 1.);
-            super::paint_template(ctx, origin, design, readout, unit);
+            let origin = mode.paint(painter, origin, 1.);
+            design.draw(painter, origin, readout, unit);
         }
         return size;
     }
-    let Some(hud) = Hud::new(ctx, layout, readout) else {
+    let Some(hud) = Hud::new(painter, layout, readout) else {
         return [0, 0];
     };
     let unit = layout.scale;
     // In whole pixels, so that rounding the panel to pixels never makes its border narrower.
     let (size, origin) = bounds(hud.size, unit);
     if is_within_limits(size) {
-        let painter = ctx.layer_painter(LayerId::background());
-        let origin = mode.paint(ctx, origin, 1.);
-        let id = Id::new("HUD of a host");
-        hud.paint(&painter, id, origin, unit, layout, readout);
+        let origin = mode.paint(painter, origin, 1.);
+        hud.paint(painter, origin, unit, layout, readout);
+        let pixel = |p: Pos2| (origin + p.to_vec2() * unit) * density;
+        cells.extend(
+            hud.cells.into_iter().map(|(metric, rect)| {
+                (metric, Rect::from_min_max(pixel(rect.min), pixel(rect.max)))
+            }),
+        );
     }
     size
 }
@@ -268,12 +293,16 @@ mod tests {
 
     #[test]
     fn replay_banner_survives_dashboard_changes_and_leaves_live_pixels_alone() {
-        use crate::desktop::Dashboard;
-        use crate::palette::DARK;
         let mut hud = HostHud::default();
         let layout = Layout::default();
         let values = readout();
-        let dashboard = Dashboard::Display.template().unwrap();
+        #[cfg(all(windows, feature = "desktop"))]
+        let dashboard = crate::desktop::Dashboard::Display.template().unwrap();
+        #[cfg(not(all(windows, feature = "desktop")))]
+        let dashboard = crate::templates::read(
+            &include_bytes!("../../../fixtures/synthetic/layouts/strip.json")[..],
+        )
+        .unwrap();
         for design in [None, Some((&dashboard, 0.5))] {
             for density in [1.0, 1.25, 1.5, 2.0] {
                 let frame = hud
@@ -288,7 +317,12 @@ mod tests {
                 assert_eq!((replay.width, replay.height), (width, height + extra));
                 let pixels = colors(replay);
                 let top = &pixels[..(extra * width) as usize];
-                assert!(top.iter().filter(|c| **c == DARK.text.to_array()).count() > 200);
+                assert!(
+                    top.iter()
+                        .filter(|c| **c == Color32::WHITE.to_array())
+                        .count()
+                        > 200
+                );
                 assert!(
                     pixels
                         .chunks_exact(width as usize)
@@ -305,6 +339,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn only_visible_metrics_have_hit_regions_even_after_a_mode_or_template_change() {
+        let mut hud = HostHud::default();
+        let values = readout();
+        let layout = layout(Preset::Minimal, 1.5);
+        let density = 1.25;
+        hud.render_at(&layout, &values, density, None, HudMode::Live)
+            .unwrap();
+        let live = hud.cells().to_vec();
+        assert!(!live.is_empty());
+        hud.render_at(&layout, &values, density, None, HudMode::Replay)
+            .unwrap();
+        let banner = Vec2::new(0., HudMode::Replay.label().y * density);
+        assert_eq!(hud.cells().len(), live.len());
+        for ((metric, rect), (after, moved)) in live.iter().zip(hud.cells()) {
+            assert_eq!(metric, after);
+            assert!((rect.min + banner - moved.min).length() < 0.001);
+            assert!((rect.max + banner - moved.max).length() < 0.001);
+        }
+        let template = crate::templates::read(
+            &include_bytes!("../../../fixtures/synthetic/layouts/strip.json")[..],
+        )
+        .unwrap();
+        hud.render_at(
+            &layout,
+            &values,
+            density,
+            Some((&template, 1.)),
+            HudMode::Live,
+        )
+        .unwrap();
+        assert!(hud.cells().is_empty());
+        hud.render(&layout, &values).unwrap();
+        assert!(!hud.cells().is_empty());
+        assert!(
+            hud.render_at(&layout, &values, f32::NAN, None, HudMode::Live)
+                .is_err()
+        );
+        assert!(hud.cells().is_empty());
     }
 
     #[test]
@@ -348,6 +423,7 @@ mod tests {
         }
     }
 
+    #[cfg(all(windows, feature = "desktop"))]
     #[test]
     fn a_dashboard_replaces_the_editor_and_renders_at_the_monitors_density() {
         use crate::desktop::Dashboard;
@@ -539,7 +615,7 @@ mod tests {
         let error = result.err().unwrap().to_string();
         assert!(error.contains("8192"), "{error}");
 
-        // That was the first pass, in which egui hands out its fonts. They still arrived.
+        // That was the first pass, in which the renderer loads its fonts. They still arrived.
         assert!(hud.engine.is_some());
         let layout = Layout::default();
         let frame = hud.render(&layout, &readout()).unwrap();
@@ -557,6 +633,27 @@ mod tests {
         for size in [[MAX_SIDE + 1, 1], [1, u32::MAX], [3841, 2160]] {
             assert!(!is_within_limits(size), "{size:?}");
         }
+    }
+
+    #[test]
+    fn no_layout_comes_near_the_most_that_a_picture_may_be_painted_over() {
+        use super::super::layout::{Arrangement, GraphStyle};
+        let mut hud = HostHud::default();
+        let mut most = 0_f64;
+        for preset in Preset::ALL {
+            for arrangement in [Arrangement::List, Arrangement::Tiles, Arrangement::Strip] {
+                for style in [GraphStyle::Line, GraphStyle::Area, GraphStyle::Bars] {
+                    // Without a panel, every text and line has an outline.
+                    let mut layout = layout(preset, 1.5);
+                    layout.arrangement = arrangement;
+                    layout.graph.style = style;
+                    layout.panel_opacity = 0.0;
+                    hud.render(&layout, &readout()).unwrap();
+                    most = most.max(hud.layers());
+                }
+            }
+        }
+        assert!((1.0..5.0).contains(&most), "{most}");
     }
 
     #[test]

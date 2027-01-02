@@ -10,9 +10,11 @@ use super::args::{AnalyzeArgs, CompareArgs, Selection, Span, timing_name};
 use super::table::{Align, Table, fixed, printable};
 use super::{Extent, Source, ensure_frames, extent, note, print, print_json, same_name, show};
 use crate::analysis;
-use crate::edit::{self, Metric};
-use crate::model::{Metrics, Run, StreamId, Timing, Window};
+use crate::edit::{self, Metric, Origin};
+use crate::model::{Metrics, Run, Session, StreamId, Timing, Window};
+use crate::sensor_export::coverage_window;
 use crate::sensors::{self, SensorSummary};
+use crate::session_json::parallel_groups;
 
 /// The frame rates of the tables, in FPS.
 const RATES: [(&str, Metric); 5] = [
@@ -34,6 +36,17 @@ const TIMES: [(&str, Metric); 7] = [
     ("Stutter %", Metric::StutterPct),
 ];
 
+/// The name of a part of an [`Origin`], and the part.
+type OriginPart = (&'static str, fn(&Origin) -> &str);
+
+/// What the head of the tables says about a capture as a whole. The runs of a combined one can
+/// differ in it, and then a table says it for each of them.
+const ORIGIN: [OriginPart; 3] = [
+    ("Recorded", |origin| &origin.created),
+    ("CPU", |origin| &origin.cpu),
+    ("GPU", |origin| &origin.gpu),
+];
+
 /// What `analyze` found in a capture.
 ///
 /// It leaves out the comment, like the exports: that is text somebody wrote for themselves, and a
@@ -42,6 +55,8 @@ const TIMES: [(&str, Metric); 7] = [
 struct Report<'a> {
     file: String,
     title: &'a str,
+    /// The date and the devices of the capture as a whole. A combined one has the date of its
+    /// newest run here and the names of all devices, so every run also has its own.
     created: &'a str,
     cpu: &'a str,
     gpu: &'a str,
@@ -60,6 +75,8 @@ struct RunReport<'a> {
     stream: &'a StreamId,
     runtime: &'a str,
     synthetic: bool,
+    #[serde(flatten)]
+    origin: Origin,
     #[serde(flatten)]
     extent: Extent,
     /// The timing it was measured by, see [`measured_by`].
@@ -94,13 +111,11 @@ pub(super) fn analyze(args: &AnalyzeArgs) -> Result<()> {
         .map(|text| text.as_deref().unwrap_or_default().to_lowercase());
 
     let mut runs = Vec::new();
-    for (number, run) in source.runs() {
+    for ((number, run), origin) in source.runs().zip(edit::origins(&source.session)) {
         let (timing, metrics, presentation_pattern) =
             measure(&source, number, run, selection.timing, window);
-        let extent = extent(run, window);
-        // Without a range the sensors are summarized over the time that has frames, as in the app
-        // and the exports.
-        let part = window.or_else(|| extent.window());
+        // The sensors are summarized over the time that has frames, as in the app and the exports.
+        let part = coverage_window(run, window);
         let sensors = filter
             .as_ref()
             .map(|filter| read_sensors(run, filter, part));
@@ -112,7 +127,8 @@ pub(super) fn analyze(args: &AnalyzeArgs) -> Result<()> {
             stream: &run.id,
             runtime: &run.runtime,
             synthetic: run.is_synthetic(),
-            extent,
+            origin,
+            extent: extent(run, window),
             timing,
             metrics,
             pacing,
@@ -148,7 +164,7 @@ pub(super) fn analyze(args: &AnalyzeArgs) -> Result<()> {
         range: selection.range,
         runs,
         aggregate,
-        warnings: &session.warnings,
+        warnings: &source.notes,
     };
     if args.json {
         print_json(&report)
@@ -226,7 +242,7 @@ fn pool(source: &Source, selection: &Selection, window: Option<Window>) -> Resul
     let named = !selection.runs.numbers.is_empty();
     let runs = &source.session.runs;
     let pooled = || -> Result<Metrics> {
-        ensure_related(runs, &source.numbers, named)?;
+        ensure_related(&source.session, &source.numbers, named)?;
         let timing = measured_by(&runs[0], selection.timing);
         ensure!(
             runs.iter()
@@ -240,27 +256,38 @@ fn pool(source: &Source, selection: &Selection, window: Option<Window>) -> Resul
     pooled().with_context(|| format!("Could not pool the runs of {}", source.path.display()))
 }
 
-/// Pooled frames only mean something for repeated runs of one application. The swap chains of one
-/// recording present at the same time, so their frames do not add up to a frame rate. A file does
-/// not tell those from runs made one after another, and `named` says that the user did.
-fn ensure_related(runs: &[Run], numbers: &[usize], named: bool) -> Result<()> {
+/// Pooled frames only mean something for repeated runs of one application. The streams of one
+/// recording present at the same time, so their frames do not add up to a frame rate. A file from
+/// another program does not tell those from runs made one after another. `named` says that the user
+/// did.
+fn ensure_related(session: &Session, numbers: &[usize], named: bool) -> Result<()> {
+    let runs = &session.runs;
     ensure!(
         !runs.iter().any(Run::is_synthetic) || runs.iter().all(Run::is_synthetic),
         "Keep measurements and simulations separate when pooling frames"
     );
+    let recordings = parallel_groups(session);
     let runs: Vec<(usize, &StreamId)> = numbers
         .iter()
         .copied()
         .zip(runs.iter().map(|run| &run.id))
         .collect();
     for (index, (number, stream)) in runs.iter().enumerate() {
-        for (other_number, other) in &runs[..index] {
+        for ((other_number, other), recording) in runs[..index].iter().zip(&recordings) {
             ensure!(
                 same_name(&other.application, &stream.application),
                 "run {other_number} is of '{}' and run {number} of '{}'. Choose the runs of one \
                  application with --run",
                 other.application,
                 stream.application
+            );
+            // The parts that a cut leaves of one stream did follow each other.
+            let is_same_time =
+                recording.is_some() && *recording == recordings[index] && other != stream;
+            ensure!(
+                named || !is_same_time,
+                "runs {other_number} and {number} were recorded at the same time, so their frames \
+                 do not add up to a frame rate. Choose the runs to pool with --run"
             );
             ensure!(
                 named || other.pid != stream.pid || other.swap_chain == stream.swap_chain,
@@ -306,15 +333,38 @@ impl Report<'_> {
         } else {
             format!("{requested}, but {}", others.join(", "))
         };
+        let mut own = ORIGIN.to_vec();
+        own.retain(|(_, of)| {
+            let differ = |pair: &[RunReport]| of(&pair[0].origin) != of(&pair[1].origin);
+            self.runs.windows(2).any(differ)
+        });
+        let common = |name: &str, text| {
+            let is_own = own.iter().any(|(own, _)| *own == name);
+            if is_own { "" } else { text }
+        };
         let mut text = fields(&[
             ("File", self.file.as_str()),
             ("Title", self.title),
-            ("Recorded", self.created),
-            ("CPU", self.cpu),
-            ("GPU", self.gpu),
+            ("Recorded", common("Recorded", self.created)),
+            ("CPU", common("CPU", self.cpu)),
+            ("GPU", common("GPU", self.gpu)),
             ("Timing", timing.as_str()),
             ("Range", range_text(self.range).as_str()),
         ]);
+        if !own.is_empty() {
+            let mut columns = vec![("Run", Align::Right)];
+            columns.extend(own.iter().map(|(name, _)| (*name, Align::Left)));
+            let mut origins = Table::new(columns);
+            for run in &self.runs {
+                let mut cells = vec![run.run.to_string()];
+                cells.extend(own.iter().map(|(_, of)| match of(&run.origin) {
+                    "" => "-".to_owned(),
+                    text => text.to_owned(),
+                }));
+                origins.row(cells);
+            }
+            let _ = write!(text, "\n{origins}");
+        }
 
         let mut columns = vec![
             ("Run", Align::Right),
@@ -460,6 +510,7 @@ fn sensor_table(sensors: &[SensorReport]) -> Table {
         ("P95", Align::Right),
         ("Readings", Align::Right),
         ("Missing", Align::Right),
+        ("Coverage %", Align::Right),
     ]);
     for sensor in sensors {
         let summary = &sensor.summary;
@@ -479,6 +530,7 @@ fn sensor_table(sensors: &[SensorReport]) -> Table {
             fixed(summary.p95, decimals),
             summary.valid.to_string(),
             summary.missing.to_string(),
+            fixed(100.0 * summary.coverage, 1),
         ]);
     }
     table
@@ -759,6 +811,7 @@ mod tests {
         Source {
             path: "run.json".into(),
             numbers: (1..=runs.len()).collect(),
+            notes: Vec::new(),
             session: Session {
                 runs,
                 ..Session::default()
@@ -782,6 +835,7 @@ mod tests {
             stream: &run.id,
             runtime: &run.runtime,
             synthetic: run.is_synthetic(),
+            origin: Origin::default(),
             extent: extent(run, None),
             timing: Timing::Present,
             metrics,

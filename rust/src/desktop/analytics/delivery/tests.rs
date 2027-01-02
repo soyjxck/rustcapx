@@ -1,42 +1,34 @@
 use super::*;
-use crate::{
-    desktop::Desktop,
-    diagnostics::inspect,
-    model::{Frame, Session, Timing, Window},
-};
-use egui::{CentralPanel, Context, Pos2, RawInput, Rect, Shape};
+use crate::{diagnostics::inspect, model::Frame};
 
-fn analysis_text(run: Run, range: Option<Window>, timing: Timing, width: f32) -> String {
-    let mut app = Desktop::default();
-    app.insert(
-        Session {
-            runs: vec![run],
-            ..Default::default()
-        },
-        None,
-        false,
-        false,
-    );
-    app.range = range;
-    app.prefs.timing = timing;
-    let input = RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 2000.))),
-        ..Default::default()
+// Exercise exactly the same timing, fallback and coverage strings consumed by
+// the native widgets without requiring a desktop or access to a real capture.
+fn analysis_text(run: Run, range: Option<Window>, timing: Timing, _width: f32) -> String {
+    let key = AnalysisKey {
+        selection: Selection { record: 1, run: 0 },
+        timing,
+        range,
+        target: 120.,
     };
-    let output = Context::default().run(input, |ctx| {
-        CentralPanel::default().show(ctx, |ui| app.analysis_page(ui));
-    });
-    output
-        .shapes
-        .iter()
-        .filter_map(|item| match &item.shape {
-            Shape::Text(text) => Some(text.galley.text()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let a = Analysis::for_run(key, &run, None);
+    let d = &a.diagnostics;
+    let mut labels = vec![
+        frame_labels(d, Language::English),
+        drops(d, Language::English),
+    ];
+    for channel in channels(d, &run, Language::English) {
+        labels.extend([channel.coverage, channel.reading]);
+    }
+    if a.metrics.is_none() {
+        labels.push(NO_INTERVALS.into());
+    } else {
+        labels.push(budget_label(&a, Language::English));
+    }
+    if source(&a) != timing {
+        labels.push(FALLBACK.into());
+    }
+    labels.join("\n")
 }
-
 #[test]
 fn application_chart_keeps_both_observed_clocks_and_all_rows_in_the_selection() {
     let run = Run {
@@ -70,9 +62,9 @@ fn application_chart_keeps_both_observed_clocks_and_all_rows_in_the_selection() 
     let text = analysis_text(run, range, Timing::Application, 1150.);
     for expected in [
         "5/5 rows  ·  100%",
-        "8.40 ms mean  ·  16.00 ms change",
+        "8.40 ms mean  ·  Mean frame-to-frame change 16.00 ms",
         "3/5 rows  ·  60.0%",
-        "10.00 ms mean  ·  0.00 ms change",
+        "10.00 ms mean  ·  Mean frame-to-frame change 0.00 ms",
         "2/5 rows  ·  40.0%",
         "14.00 ms mean  ·  Sampled rows only",
         "1 generated (20.0% of rows)  ·  2 application  ·  1 repeated  ·  1 unclassified",
@@ -98,7 +90,7 @@ fn present_only_bursts_leave_display_generation_drops_and_latency_unresolved() {
     assert!(crate::analysis::presentation_pattern(&run, None).caution());
     let text = analysis_text(run, None, Timing::Display, 720.);
     assert!(text.contains("No usable intervals for this selection"));
-    assert!(text.contains("10.00 ms mean  ·  19.80 ms change"));
+    assert!(text.contains("10.00 ms mean  ·  Mean frame-to-frame change 19.80 ms"));
     assert_eq!(text.matches("0/16 rows  ·  0%").count(), 2);
     assert!(text.contains("16 unclassified  ·  None labelled as generated"));
     assert!(text.contains("Drop status unavailable"));
@@ -132,9 +124,12 @@ fn sparse_pc_latency_cannot_be_replaced_by_other_timings_or_zeroes() {
     };
     let d = inspect(&run, None, 120.);
     assert_eq!(d.latency_ms, Some(24.));
-    assert_eq!(latency(&d), "Insufficient coverage (below 40%)");
-    assert!(frame_labels(&d).contains("None labelled as generated"));
-    assert_eq!(drops(&d), "0 of 5 marked dropped");
+    assert_eq!(
+        latency(&d, Language::English),
+        "Insufficient coverage (below 40%)"
+    );
+    assert!(frame_labels(&d, Language::English).contains("None labelled as generated"));
+    assert_eq!(drops(&d, Language::English), "0 of 5 marked dropped");
     let text = analysis_text(run, None, Timing::Application, 1150.);
     assert!(text.contains("Showing present intervals."));
     assert!(text.contains("Present  ·  ") && text.contains("ms target"));

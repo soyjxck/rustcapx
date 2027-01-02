@@ -2,7 +2,8 @@
 
 use super::is_frame;
 use super::layout::{GraphStyle, Layout};
-use eframe::egui::{Color32, Id, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
+use super::paint::Painter;
+use epaint::{Color32, Mesh, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
 /// Tops of the automatic scale, in ms.
 const TOPS: [f32; 20] = [
@@ -14,10 +15,9 @@ const BAR: f32 = 3.0;
 
 /// Paints the graph and returns the top of its scale in ms, or `None` if there are no frames.
 ///
-/// An automatic scale is kept under `id`, so that it does not change with every frame.
+/// An automatic scale is kept per renderer, so that it does not change with every frame.
 pub(super) fn paint(
     painter: &Painter,
-    id: Id,
     rect: Rect,
     unit: f32,
     color: Color32,
@@ -36,11 +36,9 @@ pub(super) fn paint(
     }
     let target = settings.target_fps.map(|fps| 1000.0 / fps);
     let top = settings.ceiling_ms.unwrap_or_else(|| {
-        painter.ctx().data_mut(|data| {
-            let top = data.get_temp_mut_or(id, 0.0_f32);
-            *top = automatic_top(&frames, target, *top);
-            *top
-        })
+        let top = painter.graph_top();
+        top.set(automatic_top(&frames, target, top.get()));
+        top.get()
     });
     let y = |ms: f32| rect.bottom() - (ms / top).min(1.0) * rect.height();
 

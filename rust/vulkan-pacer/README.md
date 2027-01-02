@@ -50,6 +50,7 @@ To see whether the loader uses the layer, also set `VK_LOADER_DEBUG` to `layer`.
 
 - **Display timing.** V-Sync, queued GPU work and the compositor still decide when a frame appears. A slower application stays slower.
 - **Late frames.** In cadence mode a late frame can shorten the next interval. In strict mode late wake-ups reduce average throughput. Balanced shortens the next interval only for small wake-up delays. All three skip missed slots after a long pause.
+- **CPU time.** Windows wakes a sleeping thread up to a millisecond late, so the wait watches the clock for that last millisecond. That takes about 0.7 ms of CPU time per present.
 - **Each queue has a limit of its own.** One call that presents several swapchains counts once. Two windows that present one after the other on the same queue share its rate.
 - **Every present counts.** That includes the frames that frame generation in the application presents through Vulkan.
 - **The wait is inside the call.** Locks that the application holds around its present stay locked, and the finished frame shows input that is older by the wait. If you can change the render loop, call `rustcapx::pacer` there instead, before the frame reads its input. Use only one limiter at a time.

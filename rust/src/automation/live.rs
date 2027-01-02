@@ -3,7 +3,7 @@
 
 use super::labels;
 use crate::model::{Run, SensorTrack, Session, Timing};
-use crate::native_capture::{NativeCapture, NoNativeEvents};
+use crate::native_capture::{NativeCapture, NoNativeEvents, start_advice};
 use crate::{analysis, telemetry};
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
@@ -14,6 +14,12 @@ const STATUS: &str = "rustcapx_get_capture_status";
 const SNAPSHOT: &str = "rustcapx_get_live_sensor_snapshot";
 const MAX_SECONDS: u64 = 300;
 const MAX_SENSORS: usize = 256;
+
+/// How long a snapshot waits for the loads. A source that has told nothing for three seconds counts
+/// as silent, so the warnings are about it by then.
+const SNAPSHOT_LIMIT: Duration = Duration::from_millis(3500);
+/// From one look at the readings to the next.
+const LOOK: Duration = Duration::from_millis(100);
 
 pub(super) struct Live {
     pid: Option<u32>,
@@ -85,9 +91,10 @@ impl Live {
             tools.push(tool(
                 SNAPSHOT,
                 "Read live system sensors",
-                "Sample system-wide CPU, RAM and GPU readings on Windows for about a second. \
-                 Missing values are null. Sampling ends with this request and is independent \
-                 of frame capture.",
+                "Sample system-wide CPU, RAM and GPU readings on Windows, which takes one to four \
+                 seconds. Missing values are null, and so is the load of the CPU or a GPU that did \
+                 not come in that time. warnings counts the sources that failed. Sampling ends \
+                 with this request and is independent of frame capture.",
             ));
         }
         tools
@@ -123,11 +130,10 @@ impl Live {
             return Err(message.into());
         }
         // Native errors can include a process name. Return only our own diagnostics.
-        let handle = NativeCapture::start(pid, duration).map_err(|_| {
-            let message = "Native capture could not start. Check that the granted process is \
-                           running on Windows and this account already has ETW access.";
-            self.last = json!({"state": "failed", "diagnostic": message});
-            message.to_owned()
+        let handle = NativeCapture::start(pid, duration).map_err(|error| {
+            let message = start_advice(&error);
+            self.last = json!({"state": "failed", "diagnostic": &message});
+            message
         })?;
         self.recording = Some(Recording {
             handle,
@@ -262,12 +268,74 @@ fn completion(session: &Session) -> Value {
 fn snapshot() -> Result<Value, String> {
     let recorder = telemetry::Recorder::start_at(Instant::now(), Duration::from_secs(1), true)
         .map_err(|_| "Could not start system sensors. Live sensors require Windows.".to_owned())?;
-    // CPU and GPU counters need two reads at least one second apart. Keep just the
-    // latest sample, including gaps, and stop the workers before returning.
-    std::thread::sleep(Duration::from_millis(1250));
-    let tracks = recorder.latest();
+    // Keep just the latest sample, including gaps, and stop the workers before returning.
+    let began = Instant::now();
+    let tracks = settled(
+        // In this order, so that the readings have what the sources told until they settled.
+        || (recorder.is_settled(), recorder.latest()),
+        || {
+            std::thread::sleep(LOOK);
+            began.elapsed() < SNAPSHOT_LIMIT
+        },
+    );
     let (_, warnings) = recorder.finish_with_warnings();
     Ok(sensor_rows(&tracks, warnings.len()))
+}
+
+/// Looks whether the sources have settled, and at their readings, until all loads are there or
+/// `pause` says that the time is up.
+///
+/// Windows tells a load as the average between two reads of a counter that are a second apart. To
+/// open the counter before that takes it from a tenth of a second to more than half a second, and
+/// longer beside a game. So no fixed time is right for every PC, and a load that never came has to
+/// show as missing.
+fn settled(
+    mut look: impl FnMut() -> (bool, Vec<SensorTrack>),
+    mut pause: impl FnMut() -> bool,
+) -> Vec<SensorTrack> {
+    let mut is_over = false;
+    loop {
+        let (is_settled, mut tracks) = look();
+        let missing = missing_loads(&tracks);
+        if (is_settled && missing.is_empty()) || is_over {
+            tracks.extend(missing);
+            return tracks;
+        }
+        is_over = !pause();
+    }
+}
+
+/// The loads that are not among some readings, as tracks without a value: that of the CPU, and that
+/// of every GPU that has told anything or, as long as none has, of the one that most PCs have.
+fn missing_loads(tracks: &[SensorTrack]) -> Vec<SensorTrack> {
+    let mut expected = vec![("/cpu/0".to_owned(), "CPU Total".to_owned())];
+    for track in tracks.iter().filter(|track| track.key.starts_with("/gpu-")) {
+        // Keys end with a kind and a number, and names begin with "GPU", "GPU1" and so on.
+        let device = track.key.rsplitn(3, '/').last().unwrap_or_default();
+        let gpu = track.name.split(' ').next().unwrap_or_default();
+        let load = if device.starts_with("/gpu-windows/") {
+            "3D Engine"
+        } else {
+            "Core"
+        };
+        if expected.iter().all(|(known, _)| known != device) {
+            expected.push((device.to_owned(), format!("{gpu} {load}")));
+        }
+    }
+    if expected.len() == 1 {
+        expected.push((String::new(), "GPU Core".to_owned()));
+    }
+    expected
+        .into_iter()
+        .map(|(device, name)| SensorTrack {
+            key: format!("{device}/load/0"),
+            name,
+            kind: "Load".into(),
+            unit: "%".into(),
+            samples: Vec::new(),
+        })
+        .filter(|load| tracks.iter().all(|track| track.key != load.key))
+        .collect()
 }
 
 fn sensor_rows(tracks: &[SensorTrack], warnings: usize) -> Value {
@@ -458,6 +526,81 @@ mod tests {
         assert_eq!(status["covered_s"], 1.5);
         assert!(!status.to_string().contains("private"));
         assert!(live.take_session(17).is_none());
+    }
+
+    fn reading(key: &str, name: &str) -> SensorTrack {
+        SensorTrack {
+            key: key.into(),
+            name: name.into(),
+            kind: "Load".into(),
+            unit: "%".into(),
+            samples: vec![Sample {
+                time_s: 0.,
+                value: Some(50.),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_snapshot_waits_for_loads_that_come_late() {
+        // Counters that open slowly, as beside a game. Nothing but the recorder knows that the last
+        // GPU is on its way while all the others have told their loads.
+        let arrivals = [
+            (1, reading("/ram/load/0", "RAM Usage")),
+            (
+                8,
+                reading("/gpu-windows/a/data/0", "GPU Dedicated Memory Used"),
+            ),
+            (17, reading("/cpu/0/load/0", "CPU Total")),
+            (25, reading("/gpu-windows/a/load/0", "GPU 3D Engine")),
+            (30, reading("/gpu-windows/b/load/0", "GPU1 3D Engine")),
+        ];
+        for settles in [1, 30] {
+            let mut looks = 0;
+            let look = || {
+                looks += 1;
+                let known = arrivals.iter().filter(|(look, _)| *look <= looks);
+                let known = known.map(|(_, track)| track.clone()).collect();
+                (looks >= settles, known)
+            };
+            let tracks = settled(look, || true);
+            let expected = if settles == 1 { 4 } else { 5 };
+            let arrived = arrivals.iter().map(|(_, track)| track).take(expected);
+            assert!(tracks.iter().eq(arrived), "{tracks:?}");
+        }
+    }
+
+    #[test]
+    fn a_load_that_never_comes_is_null() {
+        let snapshot = |known: &[SensorTrack]| {
+            let mut pauses = 0;
+            let pause = || {
+                pauses += 1;
+                pauses < 30
+            };
+            let tracks = settled(|| (true, known.to_vec()), pause);
+            let reply = sensor_rows(&tracks, 1);
+            let row = |row: &Value| (row["name"].clone(), row["value"].clone());
+            let rows = reply["sensors"].as_array().unwrap().iter().map(row);
+            rows.collect::<Vec<_>>()
+        };
+        let null = |name: &str| (json!(name), Value::Null);
+        let half = |name: &str| (json!(name), json!(50.));
+        let ram = reading("/ram/load/0", "RAM Usage");
+        assert_eq!(
+            snapshot(std::slice::from_ref(&ram)),
+            [half("RAM Usage"), null("CPU Total"), null("GPU Core")]
+        );
+        // What a GPU has told names it, and each one has a load of its own.
+        let known = [
+            reading("/cpu/0/load/0", "CPU Total"),
+            reading("/gpu-nvidia/0000:01:00.0/load/0", "GPU Core"),
+            reading("/gpu-nvidia/0000:41:00.0/power/0", "GPU1 Power"),
+            reading("/gpu-windows/c/data/0", "GPU2 Dedicated Memory Used"),
+        ];
+        let mut expected: Vec<_> = known.iter().map(|track| half(&track.name)).collect();
+        expected.extend([null("GPU1 Core"), null("GPU2 3D Engine")]);
+        assert_eq!(snapshot(&known), expected);
     }
 
     #[test]

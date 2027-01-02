@@ -11,6 +11,8 @@
 //! - **NVML** is missing on a PC without an NVIDIA card, where Windows tells about the GPUs. That
 //!   is as it should be. It only gets a word if there is such a card, or if Windows tells nothing
 //!   about a GPU either.
+//! - **One of several devices** can be silent while others answer. That is an outage of its own, with
+//!   the number of the device. A time in which none of them answers is an outage of the source.
 //!
 //! The warnings are about a whole recording and come at its end. While it goes on, the status says
 //! what is wrong at that moment, in the same way. All of it is made of the words in this file and
@@ -90,6 +92,14 @@ impl Health {
         }
     }
 
+    /// Of something that nobody misses until it is asked.
+    pub fn quiet() -> Self {
+        Self {
+            silent_s: None,
+            ..Self::new()
+        }
+    }
+
     /// The source is asked for values.
     pub fn ask(&mut self, now_s: f64) {
         if self.silent_s.is_none() {
@@ -101,6 +111,11 @@ impl Health {
     /// It told values, which are about the time from `since_s` on.
     pub fn answer(&mut self, since_s: f64, patience_s: f64) {
         self.end_silence(since_s, patience_s);
+    }
+
+    /// It has nothing to tell, and that is as it should be.
+    pub fn excuse(&mut self) {
+        self.silent_s = None;
     }
 
     /// It told none, and this is why.
@@ -196,6 +211,56 @@ impl Health {
             warnings.push(format!("{name} {event}. {cause}."));
         }
         warnings
+    }
+}
+
+/// How one of several devices of a source did while the others answered.
+pub(super) struct Device {
+    /// What the warnings call it.
+    name: String,
+    health: Health,
+    has_answered: bool,
+}
+
+impl Device {
+    pub fn new(name: String) -> Self {
+        Self {
+            name,
+            health: Health::quiet(),
+            has_answered: false,
+        }
+    }
+
+    /// It was asked at `asked_s`, and others have answered. `silence` tells why it has not. None if
+    /// it has as well.
+    pub fn hear(&mut self, asked_s: f64, silence: Option<Cause>, patience_s: f64) {
+        match silence {
+            None => {
+                self.has_answered = true;
+                self.health.answer(asked_s, patience_s);
+            }
+            Some(cause) => {
+                self.health.ask(asked_s);
+                self.health.blame(cause);
+            }
+        }
+    }
+
+    /// What the user should know about it after a recording that ended at `end_s`.
+    pub fn warnings(&mut self, end_s: f64, patience_s: f64) -> Vec<String> {
+        self.health.finish(end_s, patience_s, false);
+        self.health.warnings(&self.name, self.has_answered)
+    }
+
+    /// What is wrong with it at `now_s`.
+    #[cfg(feature = "desktop")]
+    pub fn status(&self, now_s: f64, patience_s: f64) -> Vec<String> {
+        let Self {
+            name,
+            health,
+            has_answered,
+        } = self;
+        health.status(name, *has_answered, now_s, patience_s)
     }
 }
 

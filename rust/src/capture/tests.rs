@@ -139,6 +139,9 @@ fn every_capture_has_a_trace_session_of_its_own() {
         assert!(name.starts_with("RustCapX-"));
         // Nothing that would need quotes on a command line.
         assert!(name.bytes().all(|b| b == b'-' || b.is_ascii_alphanumeric()));
+        // If this program is killed, the next one finds out that the session was its.
+        let owner = crate::native_capture::session_owner(&name);
+        assert_eq!(owner, Some(process::id()));
     }
 }
 
@@ -296,6 +299,111 @@ fn a_recording_that_ends_early_is_kept_and_says_why() {
 }
 
 #[test]
+fn a_stall_that_presentmon_leaves_out_is_reported() {
+    // CX-PresentMon 2.6.1 forgets a swap chain 4 s after its last present. The first present after
+    // the stall gets no row, and the next one is counted from it.
+    let rows = |chain: &str, starts: &[i32]| -> String {
+        let rows = starts.iter().flat_map(|start_ms| {
+            (1..=100).map(move |index| {
+                let presented = start_ms + 16 * index;
+                let start = 500_000 + presented - 16;
+                format!("Game.exe,4242,{chain},DXGI,{presented}.0000,{start}.1000,16.0000\n")
+            })
+        });
+        rows.collect()
+    };
+    let recorded = |rows: String, monitor_only: bool| {
+        let header = "Application,ProcessID,SwapChainAddress,PresentRuntime,TimeInMs,\
+                      CPUStartQPCTimeInMs,MsBetweenPresents\n";
+        let mut recorder = recording(0);
+        if monitor_only {
+            recorder.keep_recent();
+        }
+        let recorder = Mutex::new(recorder);
+        recorder::record((header.to_owned() + &rows).as_bytes(), &recorder, |_| {}).unwrap();
+        session(recorder.into_inner().unwrap(), &outcome(End::Stopped))
+    };
+
+    let data = recorded(rows("0xA", &[0, 8_000]), false);
+    let frames = &data.runs[0].frames;
+    let span_s = frames.last().unwrap().time_s - frames[0].time_s;
+    let told_s = frames[1..]
+        .iter()
+        .filter_map(|frame| frame.present_ms)
+        .sum::<f64>()
+        / 1e3;
+    assert!(span_s - told_s > 6.0, "{span_s} s, {told_s} s");
+    let told = "PresentMon reported no frame for 6.4 s, in 1 gap. The results do not include this \
+                time, even if the game froze.";
+    assert_eq!(data.warnings, [told]);
+
+    // It is about one of several swap chains, and there can be more than one stall.
+    let several = rows("0xA", &[0, 1_600, 3_200]) + &rows("0xB", &[0, 8_000, 16_000]);
+    let data = recorded(several, false);
+    assert_eq!(data.runs[1].id.swap_chain, "0xB");
+    let told = "Run 2: PresentMon reported no frame for 12.8 s, in 2 gaps.";
+    assert!(data.warnings[0].starts_with(told), "{:?}", data.warnings);
+    assert_eq!(data.warnings.len(), 2);
+    assert_eq!(crate::edit::warnings_for_run(&data, 0).len(), 1);
+
+    // Nobody evaluates a monitoring.
+    let data = recorded(rows("0xA", &[0, 8_000]), true);
+    assert!(data.warnings.is_empty(), "{:?}", data.warnings);
+}
+
+#[test]
+fn a_silence_up_to_the_end_of_a_recording_is_reported() {
+    // Frames for 14 s. The next ones come after the window, which is complete therefore.
+    let mut recorder = recording(141);
+    for time_s in [125.0, 125.1, 125.2] {
+        push(&mut recorder, PID, "0xA", time_s);
+    }
+    let complete = session(recorder, &outcome(End::Full));
+    assert_eq!(complete.metadata["capture"]["end"], "complete");
+    let told = "No frame came in the last 5.9 of 20.0 s.";
+    assert!(complete.warnings[0].starts_with(told));
+    assert_eq!(complete.warnings.len(), 1);
+
+    // The user stops the recording of a game that hangs, on the clock that its frames have.
+    let stopped = |stopped_s: f64, qpc_ms: fn(f64) -> Option<f64>| {
+        let mut recorder = recording(0);
+        for step in 0..=140 {
+            let time_s = 100.0 + f64::from(step) / 10.0;
+            let id = StreamId {
+                pid: PID,
+                ..StreamId::default()
+            };
+            let frame = Frame {
+                time_s,
+                present_ms: Some(100.0),
+                qpc_ms: qpc_ms(time_s),
+                ..Frame::default()
+            };
+            recorder.push(id, "DXGI".into(), frame, None);
+        }
+        recorder.stopped_s = Some(stopped_s);
+        session(recorder, &outcome(End::Stopped)).warnings
+    };
+    let same_clock = |time_s: f64| Some(time_s * 1e3);
+    let warnings = stopped(118.0, same_clock);
+    assert!(warnings[0].starts_with("No frame came in the last 3.9 of 18.0 s."));
+    // The last rows can still be on their way when the time is over.
+    let warnings = stopped(123.0, same_clock);
+    assert!(warnings[0].starts_with("No frame came in the last 5.9 of 20.0 s."));
+    type Interval = fn(f64) -> Option<f64>;
+    let quiet: [(f64, Interval); 4] = [
+        (114.3, same_clock),
+        // Nothing is concluded from two clocks that differ.
+        (118.0, |_| None),
+        (118.0, |time_s| Some(time_s * 1e3 + 5_000.0)),
+        (7.0, same_clock),
+    ];
+    for (stopped_s, qpc_ms) in quiet {
+        assert!(stopped(stopped_s, qpc_ms).is_empty(), "{stopped_s}");
+    }
+}
+
+#[test]
 fn what_went_wrong_around_the_frames_becomes_a_warning() {
     let mut recorder = recording(50);
     push(&mut recorder, PID, "0xB", 101.0);
@@ -437,6 +545,27 @@ fn a_capture_without_frames_fails_with_the_reason() {
     ] {
         let error = failure(&outcome(end), b"");
         assert!(error.contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn a_full_list_of_trace_sessions_is_explained() {
+    let refused = Outcome {
+        exit_code: Some(6),
+        losses: None,
+        ..outcome(End::PresentMonExited)
+    };
+    let error = failure(
+        &refused,
+        b"error: failed to start trace session: error code 1450.\r\n",
+    );
+    for expected in [
+        "All trace sessions are taken.",
+        "logman query -ets",
+        "logman stop <name> -ets",
+        "PresentMon: error: failed to start trace session: error code 1450.",
+    ] {
+        assert!(error.contains(expected), "{error}");
     }
 }
 

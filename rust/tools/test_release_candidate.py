@@ -25,6 +25,7 @@ class Candidates(unittest.TestCase):
         for name in ("Cargo.lock", "rust/Cargo.toml"):
             files[name] = files[name].replace(b"1.2.3", b"9.9.9")  # Version in pe.write_package.
         files["rust/notices/manifest.json"] = b"[]"
+        files["rust/notices/windows.json"] = b"{}"  # No Git revisions reviewed in this checkout.
         tree.write(self.root, files)
         docs = {name: self.root / path.relative_to(package.ROOT)
                 for name, path in package.DOCUMENTS.items()}
@@ -209,6 +210,16 @@ class Candidates(unittest.TestCase):
         self.refuse("Sidecar mismatch", "check", self.folder)
         Path(f"{portable}.sha256").write_bytes(source.sidecar(portable.name, portable.read_bytes()))
         self.refuse("manifest mismatch", "check", self.folder)
+
+    @mock.patch.object(package, "windows_inventory", return_value={})
+    def test_unreviewed_git_inputs_block_candidate_and_release_before_handoff(self, _inventory):
+        release = self.release()
+        tree.write(self.root, {"Cargo.lock": (source.ROOT / "Cargo.lock").read_bytes()})
+        before = tree.contents(self.root)
+        for command in (("prepare", self.preview), ("check", self.folder), release):
+            self.refuse("GPUI packaging is blocked", *command)
+        self.review.assert_not_called()
+        self.assertEqual(tree.contents(self.root), before)
 
     def test_changed_checkout_and_extra_files_are_refused(self):
         (self.root / "README.md").write_bytes(b"Different source-only file")

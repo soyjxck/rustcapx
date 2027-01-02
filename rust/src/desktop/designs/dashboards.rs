@@ -96,7 +96,7 @@ impl Dashboard {
             Self::Display => (
                 ROW + GAP + 108,
                 vec![
-                    metric(0, 0, "fps", "Present rate", "FPS", 1, PRIMARY),
+                    metric(0, 0, "fpsCurrent", "Present rate", "FPS", 1, PRIMARY),
                     metric(1, 0, "displayTime", "Mean display", "ms", 2, SECONDARY),
                     metric(2, 0, "pcLatency", "PC latency", "ms", 2, WARM),
                     tile(

@@ -1,9 +1,9 @@
 [package]
 name = "rustcapx-vulkan-pacer"
 build = "../build.rs"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.100"
 publish = false
 license = "MIT"
 description = "Explicit Vulkan layer that limits the frame rate of applications that ask for it"

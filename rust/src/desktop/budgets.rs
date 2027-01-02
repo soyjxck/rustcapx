@@ -1,19 +1,23 @@
 //! Compare frame delivery independently of the average frame rate.
 use super::{
+    Desktop,
+    analytics::{decimal, note, wrap},
+    records::Selection,
     records::{Job, Jobs},
     spacing,
-    theme::*,
+    ui::*,
 };
 use crate::{
     analysis::{self, Consistency},
     model::{Metrics, Session, Timing},
 };
-use egui::{Align, Color32, Layout, RichText, Sense, Ui};
+use gpui::{Context, Div, div, prelude::*};
 use std::sync::Arc;
 
 type Source = (Arc<Session>, usize);
 
 pub(super) struct View<'a> {
+    pub lang: super::language::Language,
     pub sources: &'a [Source],
     pub metrics: &'a [(String, Option<Metrics>)],
     pub timing: Timing,
@@ -70,20 +74,19 @@ impl Budgets {
 
     pub fn show(
         &mut self,
-        ui: &mut Ui,
         view: View<'_>,
-        target: &mut f64,
+        target: f64,
         jobs: &mut Jobs,
-    ) -> Option<usize> {
-        let pal = colors(ui);
-        if spacing::reference(ui, target) {
-            small(ui, "Release to compare the runs at this reference.");
-            return None;
-        }
+        keys: &[Selection],
+        cx: &mut Context<Desktop>,
+    ) -> Div {
+        let p = colors(cx);
+        let lang = view.lang;
+        let mut page = col().child(spacing::reference(target, view.lang, cx));
         let key = Key {
             revision: view.revision,
             timing: view.timing,
-            fps: *target,
+            fps: target,
         };
         if self.batch.as_ref().is_none_or(|batch| batch.key != key) {
             if self.waiting != Some(key) {
@@ -100,21 +103,29 @@ impl Budgets {
                     .sum::<usize>();
                 if total > 50_000 {
                     jobs.push(Job::Budgets(request));
-                    ui.ctx().request_repaint();
+                    cx.notify();
                 } else {
                     self.accept(request.measure());
                 }
             }
+
             if self.waiting == Some(key) {
                 if jobs.busy() {
-                    small(ui, "Calculating frame pacing…");
-                } else if ui.button("Retry pacing comparison").clicked() {
-                    self.waiting = None;
+                    return page.child(note(lang.text("Calculating frame pacing…"), p));
                 }
-                return None;
+                return page.child(button(
+                    "budgets-retry",
+                    lang.text("Retry pacing comparison"),
+                    false,
+                    true,
+                    cx,
+                    |s| s.charts.budgets.waiting = None,
+                ));
             }
         }
-        let batch = self.batch.as_ref()?;
+        let Some(batch) = &self.batch else {
+            return page;
+        };
         let baseline = batch
             .rows
             .first()
@@ -132,134 +143,124 @@ impl Budgets {
             .flatten()
             .filter_map(|s| s.p99_step_ms)
             .fold(0., f64::max);
-        small(
-            ui,
-            "Step measures adjacent intervals. Late frames exceed the reference period by more than 1 µs.",
-        );
-        let mut inspect = None;
-        for (i, ((label, metrics), row)) in view.metrics.iter().zip(&batch.rows).enumerate() {
-            ui.separator();
-            ui.horizontal(|ui| {
-                badge(
-                    ui,
-                    &format!("{:02}", i + 1),
-                    if i == 0 { pal.trace } else { pal.neutral },
-                );
-                let width = (ui.available_width() - 385.).clamp(155., 420.);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(width, 24.),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(label).strong().color(pal.text))
-                                .truncate(),
-                        )
-                        .on_hover_text(label);
+
+        page=page.child(note(lang.text("Change compares adjacent frame times. Late frames exceed the target by more than 1 µs."),p));
+        for (i, ((title, metrics), sample)) in view.metrics.iter().zip(&batch.rows).enumerate() {
+            let mut header = wrap().child(heading(format!("{:02}   {title}", i + 1), p));
+            if let Some(m) = metrics {
+                header = header.child(note(format!("{:.2} FPS", m.avg_fps), p));
+            }
+            if i == 0 {
+                header = header.child(label(lang.text("Baseline"), 12., p.blue));
+            } else if let Some((before, after)) =
+                baseline.zip(sample.as_ref().and_then(|s| s.mean_step_ms))
+            {
+                let change = after - before;
+                let color = if change.abs() < 0.005 {
+                    p.muted
+                } else if change < 0. {
+                    p.green
+                } else {
+                    p.gold
+                };
+                header = header.child(label(
+                    lang.message("{} ms vs baseline", [format!("{change:+.2}")]),
+                    13.,
+                    color,
+                ));
+            }
+            if let Some(&selection) = keys.get(i) {
+                header = header.child(button(
+                    ("inspect-budget", i),
+                    lang.text("Inspect"),
+                    false,
+                    true,
+                    cx,
+                    move |s| {
+                        s.select(selection);
+                        s.range = None;
+                        s.show_consistency();
                     },
+                ));
+            }
+            let mut entry = card(p).child(header);
+            if let Some(s) = sample {
+                let mut grid = wrap();
+                for (name, value, max, unit, color) in [
+                    (
+                        lang.text("Mean frame-to-frame change"),
+                        s.mean_step_ms,
+                        max_step,
+                        "ms",
+                        p.accent,
+                    ),
+                    (
+                        lang.text("P99 change"),
+                        s.p99_step_ms,
+                        max_tail,
+                        "ms",
+                        p.blue,
+                    ),
+                    (
+                        lang.text("Frames over budget"),
+                        Some(s.over.frames_pct),
+                        100.,
+                        "%",
+                        p.gold,
+                    ),
+                ] {
+                    let share = value
+                        .filter(|&v| v > 0. && max > 0.)
+                        .map_or(0., |v| (v / max).min(1.) as f32);
+                    grid = grid.child(
+                        col()
+                            .gap(px(5.))
+                            .min_w(px(140.))
+                            .flex_1()
+                            .child(note(format!("{name}  ·  {} {unit}", decimal(value, 2)), p))
+                            .child(
+                                div().w_full().h(px(5.)).bg(p.tile).rounded_full().child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(share))
+                                        .rounded_full()
+                                        .bg(color),
+                                ),
+                            ),
+                    );
+                }
+                let unit = if s.longest_over_frames == 1 {
+                    "frame"
+                } else {
+                    "frames"
+                };
+                let detail = lang.message(
+                    "{} of {} late  ·  {}% of time  ·  longest streak {} {}  ·  Mean absolute error {} ms",
+                    [s.over.frames.to_string(),s.valid.to_string(),format!("{:.2}",s.over.time_pct),
+                    s.longest_over_frames.to_string(),lang.text(unit).into(),format!("{:.2}",s.mean_absolute_error_ms)]
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .button("Inspect")
-                        .on_hover_text("Open this full run in Consistency")
-                        .clicked()
-                    {
-                        inspect = Some(i);
-                    }
-                    if let Some(m) = metrics {
-                        ui.monospace(format!("{:.2} FPS", m.avg_fps));
-                    }
-                    if i == 0 {
-                        small(ui, "Baseline");
-                    } else if let Some((before, after)) =
-                        baseline.zip(row.as_ref().and_then(|s| s.mean_step_ms))
-                    {
-                        let change = after - before;
-                        let color = if change.abs() < 0.005 {
-                            pal.muted
-                        } else if change < 0. {
-                            pal.trace
-                        } else {
-                            pal.gold
-                        };
-                        ui.colored_label(color, format!("{change:+.2} ms step"))
-                            .on_hover_text("Mean step compared with the first row");
-                    }
-                });
-            });
-            let Some(s) = row else {
-                small(ui, "No intervals for the selected timing.");
-                continue;
-            };
-            ui.columns(3, |columns| {
-                meter(
-                    &mut columns[0],
-                    "Mean step",
-                    s.mean_step_ms,
-                    max_step,
-                    "ms",
-                    pal.trace,
-                );
-                meter(
-                    &mut columns[1],
-                    "P99 step",
-                    s.p99_step_ms,
-                    max_tail,
-                    "ms",
-                    pal.alternate,
-                );
-                meter(
-                    &mut columns[2],
-                    "Late frames",
-                    Some(s.over.frames_pct),
-                    100.,
-                    "%",
-                    pal.gold,
-                );
-            });
-            let unit = if s.longest_over_frames == 1 {
-                "frame"
+
+                entry = entry.child(grid).child(note(detail, p)).child(note(
+                    lang.message(
+                        "Total excess {} ms  ·  Longest late streak {} ms",
+                        [
+                            format!("{:.3}", s.excess_ms),
+                            format!("{:.3}", s.longest_over_ms),
+                        ],
+                    ),
+                    p,
+                ));
             } else {
-                "frames"
-            };
-            let detail = format!(
-                "{} of {} late  ·  {:.2}% of time  ·  longest streak {} {unit}  ·  {:.2} ms mean target error",
-                s.over.frames,
-                s.valid,
-                s.over.time_pct,
-                s.longest_over_frames,
-                s.mean_absolute_error_ms
-            );
-            small(ui, detail).on_hover_text(format!(
-                "Total time beyond budget  {:.3} ms\nLongest late streak by duration  {:.3} ms",
-                s.excess_ms, s.longest_over_ms
-            ));
+                entry = entry.child(note(lang.text("No intervals for the selected timing."), p));
+            }
+            page = page.child(entry);
         }
-        small(
-            ui,
+        page.child(note(
             "Each step column scales to its largest value. Late frames use a fixed 0–100% scale.",
-        );
-        inspect
+            p,
+        ))
     }
 }
-
-fn meter(ui: &mut Ui, title: &str, value: Option<f64>, max: f64, unit: &str, color: Color32) {
-    let pal = colors(ui);
-    ui.spacing_mut().item_spacing.y = 3.;
-    ui.horizontal(|ui| {
-        small(ui, title);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let text = value.map_or_else(|| "—".to_owned(), |v| format!("{v:.2} {unit}"));
-            ui.label(RichText::new(text).monospace().color(pal.text));
-        });
-    });
-    let (mut bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 5.), Sense::hover());
-    ui.painter().rect_filled(bar, 2., pal.border);
-    if let Some(value) = value.filter(|v| *v > 0. && max > 0.) {
-        bar.set_width(bar.width() * (value / max).min(1.) as f32);
-        ui.painter().rect_filled(bar, 2., color);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

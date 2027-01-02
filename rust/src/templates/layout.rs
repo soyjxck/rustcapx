@@ -5,7 +5,8 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use anyhow::{Result, ensure};
-use egui::{Align, Color32, Pos2, Rect, Vec2, pos2, vec2};
+use emath::Align;
+use epaint::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use super::Template;
 use super::design::{
@@ -16,6 +17,7 @@ use super::heatmap;
 use super::history;
 use super::picture::{Picture, Pictures};
 use super::readings::{self, CORE_TYPES, Clock, Format, Quantity, Reading, STUTTER_FACTOR, Source};
+use crate::overlay::fonts;
 
 /// Room for the display of a 4K screen, upright or across. An overlay needs no more.
 pub(super) const MAX_SIDE: f32 = 4096.0;
@@ -50,6 +52,11 @@ const MAX_LINE: usize = 500;
 const MAX_LINES: usize = 16;
 /// The most lines in one chart.
 const MAX_CURVES: usize = 4;
+/// How many times over panels and pictures may cover the canvas. A picture takes the CPU about 20 ns
+/// per pixel, again for every update of the overlay. The public designs need two layers at most.
+const MAX_LAYERS: f64 = 8.0;
+/// The most characters that a note repeats.
+const MAX_SAMPLE: usize = 20;
 
 /// What CapFrameX uses for an outline or an empty bar, a plot and a stutter threshold without a
 /// color of their own.
@@ -96,6 +103,35 @@ pub(super) enum Widget {
     RunHistory(RunHistory),
     Icon(Icon),
     Image(Image),
+}
+
+impl Widget {
+    /// What it writes besides numbers.
+    fn texts(&self) -> Vec<&str> {
+        let texts: Vec<&String> = match self {
+            Self::Panel(_) | Self::Icon(_) | Self::Image(_) => Vec::new(),
+            Self::Text(text) => text.lines.iter().collect(),
+            Self::Metric(metric) => {
+                let second = metric.second.iter();
+                let second = second.flat_map(|(separator, second)| [separator, &second.unit]);
+                let first = [&metric.label, &metric.value.unit];
+                first.into_iter().chain(second).collect()
+            }
+            Self::Bar(bar) => vec![&bar.label, &bar.value.unit],
+            Self::Strip(strip) => strip.bars.iter().map(|bar| &bar.label).collect(),
+            Self::Gauge(gauge) => vec![&gauge.label, &gauge.value.unit],
+            Self::Heatmap(map) => vec![&map.title, &map.unit],
+            Self::Chart(chart) => {
+                let curves = chart.curves.iter().map(|curve| &curve.label);
+                [&chart.title, &chart.unit]
+                    .into_iter()
+                    .chain(curves)
+                    .collect()
+            }
+            Self::RunHistory(table) => vec![&table.title],
+        };
+        texts.into_iter().map(String::as_str).collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -375,6 +411,15 @@ pub(super) fn compile(design: &Design) -> Result<Template> {
         !compiler.items.is_empty(),
         "The overlay template holds nothing that can be drawn here"
     );
+    let covered: f64 = compiler.items.iter().map(covered).sum();
+    ensure!(
+        covered <= MAX_LAYERS * f64::from(area.area()),
+        "The overlay template stacks too many large panels and pictures to draw it live"
+    );
+    let texts = compiler.items.iter().flat_map(|item| item.widget.texts());
+    let (fonts, missing) = fonts::find(texts.clone());
+    compiler.notes.needs_shaping = texts.flat_map(str::chars).any(fonts::needs_shaping);
+    compiler.notes.without_font = missing;
     let name = clean(design.name.trim(), MAX_LABEL);
     Ok(Template {
         name: if name.trim().is_empty() {
@@ -384,8 +429,21 @@ pub(super) fn compile(design: &Design) -> Result<Template> {
         },
         warnings: compiler.notes.warnings(design),
         size: area.size(),
+        #[cfg(any(test, all(windows, feature = "desktop")))]
+        shows_clock: compiler.notes.has_clock,
+        fonts,
         items: compiler.items,
     })
+}
+
+/// The part of the canvas that a panel or a picture fills. Everything else paints little or fills
+/// its tile once.
+fn covered(item: &Item) -> f64 {
+    let visible = item.rect.intersect(item.clip);
+    match item.widget {
+        Widget::Panel(_) | Widget::Image(_) if visible.is_positive() => visible.area().into(),
+        _ => 0.0,
+    }
 }
 
 /// What elements fall back to when they do not say.
@@ -1018,6 +1076,12 @@ struct Notes {
     /// Values that only the newest frames give.
     recent: Vec<&'static str>,
     has_foreign_sensors: bool,
+    /// Whether a value is the time since the start, which never rests.
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    has_clock: bool,
+    /// Characters that show as squares.
+    without_font: String,
+    needs_shaping: bool,
     /// Anything else, in whole sentences.
     remarks: Vec<&'static str>,
 }
@@ -1043,8 +1107,11 @@ impl Notes {
     fn explain(&mut self, reading: Reading, is_foreign_sensor: bool) {
         self.has_foreign_sensors |= is_foreign_sensor;
         match reading {
+            #[cfg(any(test, all(windows, feature = "desktop")))]
+            Reading::Elapsed => self.has_clock = true,
             Reading::GpuName => add_once(&mut self.models, "GPU"),
             Reading::CpuName => add_once(&mut self.models, "CPU"),
+            Reading::P1 => add_once(&mut self.recent, "P1"),
             Reading::Low1 => add_once(&mut self.recent, "1% low"),
             Reading::Low02 => add_once(&mut self.recent, "0.2% low"),
             Reading::P02 => add_once(&mut self.recent, "P0.2"),
@@ -1094,6 +1161,17 @@ impl Notes {
         );
         if !font.trim().is_empty() {
             warnings.push(format!("Text uses the font of this app instead of {font}."));
+        }
+        if !self.without_font.is_empty() {
+            warnings.push(format!(
+                "No font on this PC has these characters, so they show as squares: {}",
+                clean(&self.without_font, MAX_SAMPLE)
+            ));
+        }
+        if self.needs_shaping {
+            warnings.push(
+                "Arabic, Hebrew and Indic text is hard to read here. Its letters stand one by one from left to right.".to_owned(),
+            );
         }
         if design.full_width {
             warnings.push("The overlay keeps its width instead of spanning the screen.".to_owned());

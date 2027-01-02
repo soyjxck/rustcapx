@@ -29,7 +29,7 @@ Figures:
   P1, P0.1          frame rate that 1 % or 0.1 % of the frames stay below
   1% low, 0.1% low  average frame rate of the slowest 1 % or 0.1 % of the frames
   P99, P99.9        frame time that 99 % or 99.9 % of the frames do not exceed
-  Stutters          frames that take more than 2.5 times the moving average before them
+  Stutters          frames that take more than 2.5 times the moving average up to and including them
   Stutter %         share of the time that these frames take
   Missing           frames without a value for the chosen timing
 
@@ -203,9 +203,9 @@ pub(super) struct AnalyzeArgs {
 
     /// Also show one result over the frames of all selected runs
     ///
-    /// Meant for repeated runs of one application; runs of different applications are refused. Two
-    /// swap chains of one process may have been recorded at the same time, so they are only pooled
-    /// when --run names them.
+    /// Meant for repeated runs of one application; runs of different applications are refused. So
+    /// are streams that one recording holds side by side, such as two processes of a browser or two
+    /// swap chains of a game, unless --run names them.
     #[arg(long)]
     pub aggregate: bool,
 
@@ -331,6 +331,10 @@ pub(super) struct AttachArgs {
     #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
     pub offset: f64,
 
+    /// Keep the full RustCapX session, including individual sensor clocks.
+    #[arg(long)]
+    pub archive: bool,
+
     /// New capture file, ending in .json
     #[arg(short, long, value_name = "FILE")]
     pub output: PathBuf,
@@ -370,9 +374,10 @@ pub(super) enum Format {
     Csv,
     /// Results for other programs
     Json,
-    /// Every frame of one run as it was recorded, as CSV
+    /// Every recorded frame of one run, as CSV. Click-to-photon, input and instrumented latencies
+    /// are in sensors
     Frames,
-    /// All sensor samples of one run, as CSV
+    /// All sensor samples of one run and the latencies that frames leaves out, as CSV
     Sensors,
 }
 

@@ -21,6 +21,7 @@ $work = [IO.Path]::Combine($root, 'target', 'test-update-fetch-' + [guid]::NewGu
 $feedPath = [IO.Path]::Combine($work, 'feed.json')
 $zipPath = [IO.Path]::Combine($work, 'payload.zip')
 $sigPath = [IO.Path]::Combine($work, 'payload.sig')
+$link = [IO.Path]::Combine($work, 'link')
 
 function Assert-Fetch([int]$Expected, [object[]]$Replies, [string]$Url = $api,
                       [string]$Size = '3', [string]$Directory = $work) {
@@ -72,6 +73,18 @@ try {
     foreach ($size in '', '0', '03', '-2', '3e0', '67108865') { Assert-Fetch 1 @() $zip $size }
     Assert-Fetch 1 @() -Directory 'relative'
     Assert-Fetch 1 @() -Directory '\\unavailable\share'
+    # Windows puts TEMP in 8.3 form for account names that are long or contain a space.
+    $short = $env:SystemDrive + '\PROGRA~1'
+    if ([IO.Directory]::Exists($short)) {
+        Assert-Fetch 44 (New-TestReply 404) -Directory $short
+        Assert-Fetch 1 @() -Directory ($short + '\..\Windows')
+        Assert-Fetch 1 @() -Directory ($short + '.')
+    } else { Write-Warning 'This drive has no 8.3 names. Short paths were not tested.' }
+    [void](New-Item -ItemType Junction -Path $link -Value $root)
+    foreach ($bad in $link, ($link + '\rust'), ($work + '\.'), ($work + '\..\..\rust'), ($work + '\nul'), ($work + '\missing')) {
+        Assert-Fetch 1 @() -Directory $bad
+    }
+    Assert-Fetch 44 (New-TestReply 404) -Directory ($work + '\')
     Assert-Fetch 44 (New-TestReply 404)
     Assert-Fetch 44 (New-TestReply 404) $zip
     Assert-Fetch 44 (New-TestReply 404) ($zip + '.sig') '64'
@@ -120,8 +133,23 @@ try {
     try { Wait-RustCapXRead $pending.Task 5 }
     catch { $timedOut = $_.Exception.Message -eq 'Download timed out' }
     if (!$timedOut) { throw 'Unbounded read' }
+
+    # A download that keeps receiving data must not end early, even at 32 kbit/s.
+    foreach ($case in @(3145728, $api, ''), @(8073446, $zip, '8073446'), @(64MB, $portable, '67108864')) {
+        $longest = 0
+        & {
+            $read = ${function:Wait-RustCapXRead}
+            function Wait-RustCapXRead($Task, [int]$Remaining) {
+                $script:longest = [Math]::Max($script:longest, $Remaining)
+                & $read $Task $Remaining
+            }
+            Assert-Fetch 44 (New-TestReply 404) $case[1] $case[2]
+        }
+        if ($longest -lt $case[0] / 4) { throw ('Only {0} ms for {1} bytes' -f $longest, $case[0]) }
+    }
     Write-Output 'RustCapX offline update download tests passed.'
 } finally {
+    if ([IO.Directory]::Exists($link)) { [IO.Directory]::Delete($link) }
     [IO.File]::Delete($feedPath)
     [IO.File]::Delete($zipPath)
     [IO.File]::Delete($sigPath)

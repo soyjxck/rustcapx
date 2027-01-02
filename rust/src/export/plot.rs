@@ -1,5 +1,7 @@
 //! The numbers behind the charts: axes, slices of time and bins.
 
+use crate::model::Metrics;
+
 /// A time on the run's timeline in seconds and what was measured there. For a frame that is its
 /// interval in milliseconds.
 pub(super) type Point = (f64, f64);
@@ -153,7 +155,7 @@ pub(super) fn round_slices(points: &[Point], count: usize) -> Vec<Slice> {
 /// A bin holds its lower edge and not its upper one, so every frame is counted once: `bins` and
 /// `slower` add up to the number of frames.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Histogram {
+pub(crate) struct Histogram {
     pub width_ms: f64,
     /// How many times `width_ms` the first bin starts at.
     first: f64,
@@ -163,6 +165,12 @@ pub(super) struct Histogram {
 }
 
 impl Histogram {
+    /// The bulk of the frames makes the shape. Those far slower are counted in one bar.
+    pub fn of(points: &[Point], metrics: &Metrics) -> Option<Self> {
+        let limit_ms = metrics.p99_ms + 0.5 * (metrics.p99_ms - metrics.min_ms);
+        Self::new(points, limit_ms)
+    }
+
     /// Counts the points. Bins end near `limit_ms`, so that a few slow frames do not press all the
     /// others into one bar. `None` without a point.
     pub fn new(points: &[Point], limit_ms: f64) -> Option<Self> {

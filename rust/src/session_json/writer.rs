@@ -5,10 +5,10 @@
 //! and a missing `Runs` or `AppVersion` breaks it now or when CapFrameX saves it the next time.
 
 use super::{
-    Gaps, INFO, NATIVE, PMD, PRESENT_MODES, Places, ROOT, RTSS_FRAME_TIMES, RecordDetails,
-    RunDetails, TICKS_PER_MS, unit,
+    CAPTURE_NUMBERS, Gaps, INFO, NATIVE, PMD, PRESENT_MODES, Places, ROOT, RTSS_FRAME_TIMES,
+    RecordDetails, RunDetails, TICKS_PER_MS, TRACKS, unit,
 };
-use crate::model::{Frame, Metadata, Run, SensorTrack, Session};
+use crate::model::{Frame, Metadata, Run, Sample, SensorTrack, Session};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, NaiveDateTime};
 use serde::Serialize;
@@ -57,7 +57,7 @@ const INFO_NAMES: [&str; 10] = [
     "Hash",
     ROOT,
 ];
-const RUN_NAMES: [&str; 4] = ["Hash", "PresentMonRuntime", "SampleTime", NATIVE];
+const RUN_NAMES: [&str; 5] = ["Hash", "PresentMonRuntime", "SampleTime", NATIVE, TRACKS];
 /// Members of a run whose unknown parts the reader kept below the same names.
 const KEPT_NAMES: [&str; 7] = [
     "CaptureData",
@@ -68,31 +68,20 @@ const KEPT_NAMES: [&str; 7] = [
     "PmdCpuPower",
     "PmdSystemPower",
 ];
-const CAPTURE_NAMES: [&str; 18] = [
-    "TimeInSeconds",
-    "MsBetweenPresents",
-    "MsInPresentAPI",
-    "MsBetweenDisplayChange",
-    "MsUntilRenderComplete",
-    "MsUntilDisplayed",
-    "QPCTime",
-    "PresentMode",
-    "AllowsTearing",
-    "SyncInterval",
-    "Dropped",
-    "FrameType",
-    "PcLatency",
-    "AnimationError",
-    "GpuActive",
-    "CpuActive",
-    "LayerIndex",
-    // A constructor argument in CapFrameX, which Newtonsoft.Json takes from the record as well.
-    "numberOfCapturePoints",
-];
+/// The names in `CaptureData` beside [`CAPTURE_NUMBERS`]. The second one is a constructor argument in
+/// CapFrameX, which Newtonsoft.Json takes from the record as well.
+const CAPTURE_NAMES: [&str; 2] = ["FrameType", "numberOfCapturePoints"];
 const SENSOR_NAMES: [&str; 3] = ["Name", "Type", "Values"];
 
-/// The most values the sensors of a run may need. Tracks with times of their own multiply them.
-const MAX_SENSOR_VALUES: usize = 50_000_000;
+/// How many places the sensors of a run may have in a record, which are one for every sensor at every
+/// time of the axis. Four for each reading take about as much as the readings in an archive.
+const PLACES_PER_READING: usize = 4;
+/// So many are always fine. They take a few MiB.
+const FEW_PLACES: usize = 1_000_000;
+/// More than these only for sensors that fill all of them.
+const MAX_PLACES: usize = 50_000_000;
+/// How far apart the times of the axis may be where a track has readings that are not on it (s).
+const AXIS_STEP_S: f64 = 1.0;
 
 pub(super) fn session(output: &mut impl Write, session: &Session) -> Result<()> {
     ensure!(
@@ -236,8 +225,9 @@ fn write_run(json: &mut Json, run: &Run, start_s: f64, measured: [bool; 4]) -> R
     json.member("SensorData", kept(run, "SensorData"))?;
     // Charts of CapFrameX fail if a run of several lacks this block.
     json.open("SensorData2")?;
-    write_sensors(json, run, &pmd, &mut native)?;
+    let apart = write_sensors(json, run, &pmd, &mut native)?;
     json.0.push(b'}');
+    write_own_clocks(json, &apart)?;
     json.member(RTSS_FRAME_TIMES, kept(run, RTSS_FRAME_TIMES))?;
     for ((_, _, member), track) in PMD.into_iter().zip(pmd.tracks) {
         match track {
@@ -363,7 +353,8 @@ fn write_frames(
     let layers = frames.iter().filter(|_| is_layered);
     json.array("LayerIndex", layers.map(|frame| frame.layer.unwrap_or(-1)))?;
 
-    json.unknown(kept.into_iter().flatten(), &CAPTURE_NAMES)?;
+    let taken = [&CAPTURE_NUMBERS[..], &CAPTURE_NAMES[..]].concat();
+    json.unknown(kept.into_iter().flatten(), &taken)?;
     Ok(())
 }
 
@@ -490,7 +481,153 @@ fn times(track: &SensorTrack) -> impl Iterator<Item = f64> {
     track.samples.iter().map(|sample| sample.time_s)
 }
 
-fn write_sensors(json: &mut Json, run: &Run, pmd: &Pmd<'_>, native: &mut RunDetails) -> Result<()> {
+/// The times that the sensors of a run share in a record.
+struct Axis {
+    slots: Vec<Moment>,
+    /// All sensors were read together, so that every slot is a sample of each.
+    is_shared: bool,
+    /// For each track the number of its clock if that is not on the axis.
+    apart: Vec<Option<usize>>,
+}
+
+impl Axis {
+    /// The axis with the times of all tracks, except for clocks that are too fast. Each of their
+    /// readings would be a gap of every other sensor: an hour of a power meter that sends 1000
+    /// packets per second leaves 3.6 million gaps in each of 200 sensors.
+    fn of(tracks: &[&SensorTrack]) -> Self {
+        let clocks = clocks(tracks);
+        let mut apart = vec![None; tracks.len()];
+        if let [clock] = clocks.as_slice()
+            && times(tracks[clock[0]]).all(f64::is_finite)
+        {
+            return Self {
+                slots: times(tracks[clock[0]]).map(|time| (time, 0)).collect(),
+                is_shared: true,
+                apart,
+            };
+        }
+
+        let readings: usize = tracks.iter().map(|track| track.samples.len()).sum();
+        let places = PLACES_PER_READING.saturating_mul(readings);
+        let places = places.clamp(FEW_PLACES, MAX_PLACES).max(readings);
+        let room = places / tracks.len().max(1);
+        let mut slots: Vec<Moment> = Vec::new();
+        let mut fast = Vec::new();
+        for clock in clocks {
+            let track = tracks[clock[0]];
+            let fits = track.samples.len() <= room;
+            let all = fits.then(|| {
+                let own = moments(track).filter(|(time, _)| time.is_finite());
+                let mut all: Vec<Moment> = slots.iter().copied().chain(own).collect();
+                all.sort_by(by_time);
+                all.dedup_by(|a, b| by_time(a, b).is_eq());
+                all
+            });
+            if let Some(all) = all.filter(|all| all.len() <= room) {
+                slots = all;
+            } else {
+                for index in &clock {
+                    apart[*index] = Some(fast.len());
+                }
+                fast.push(track);
+            }
+        }
+        for track in fast {
+            fill_gaps(&mut slots, track, room);
+        }
+        Self {
+            slots,
+            is_shared: false,
+            apart,
+        }
+    }
+}
+
+/// The tracks by their times, each as a list of indices. The one with the fewest samples comes first.
+fn clocks(tracks: &[&SensorTrack]) -> Vec<Vec<usize>> {
+    let mut clocks: Vec<Vec<usize>> = Vec::new();
+    // Most tracks with other times differ in these, so few have to be compared in full.
+    let mut known: HashMap<(usize, [Option<u64>; 2]), Vec<usize>> = HashMap::new();
+    for (index, track) in tracks.iter().enumerate() {
+        let ends = [track.samples.first(), track.samples.last()];
+        let ends = ends.map(|sample| Some(sample?.time_s.to_bits()));
+        let alike = known.entry((track.samples.len(), ends)).or_default();
+        let same = alike
+            .iter()
+            .find(|clock| times(tracks[clocks[**clock][0]]).eq(times(track)));
+        if let Some(clock) = same {
+            clocks[*clock].push(index);
+        } else {
+            alike.push(clocks.len());
+            clocks.push(vec![index]);
+        }
+    }
+    clocks.sort_by_key(|clock| tracks[clock[0]].samples.len());
+    clocks
+}
+
+/// Adds times of a track to the axis where that has none for a while, as far as there is room. The
+/// other sensors may have stopped early, or have a single reading.
+fn fill_gaps(slots: &mut Vec<Moment>, track: &SensorTrack, room: usize) {
+    let mut own: Vec<f64> = times(track).filter(|time| time.is_finite()).collect();
+    own.sort_by(f64::total_cmp);
+    let mut added = Vec::new();
+    let mut later = slots.iter().map(|(time, _)| *time).peekable();
+    let mut last_s = f64::NEG_INFINITY;
+    for time_s in own {
+        while let Some(slot_s) = later.next_if(|slot_s| *slot_s <= time_s) {
+            last_s = slot_s;
+        }
+        let is_far = |other_s: f64| (other_s - time_s).abs() >= AXIS_STEP_S;
+        if slots.len() + added.len() < room
+            && is_far(last_s)
+            && later.peek().is_none_or(|slot_s| is_far(*slot_s))
+        {
+            added.push((time_s, 0));
+            last_s = time_s;
+        }
+    }
+    slots.extend(added);
+    slots.sort_by(by_time);
+}
+
+/// What CapFrameX gets of a track that is not on the axis: at every slot the mean of what was read
+/// since the slot before. The time between two slots is what CapFrameX weighs a reading with.
+fn means(track: &SensorTrack, slots: &[Moment]) -> Vec<Option<f64>> {
+    let mut samples: Vec<&Sample> = timed(track).collect();
+    samples.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    let mut samples = samples.into_iter().peekable();
+    let mean = |(slot_s, _): &Moment| {
+        let (mut sum, mut count) = (0.0, 0_u32);
+        while let Some(sample) = samples.next_if(|sample| sample.time_s <= *slot_s) {
+            if let Some(value) = finite(sample.value) {
+                sum += value;
+                count += 1;
+            }
+        }
+        (count > 0).then(|| sum / f64::from(count))
+    };
+    slots.iter().map(mean).collect()
+}
+
+/// The samples that have a time.
+fn timed(track: &SensorTrack) -> impl Iterator<Item = &Sample> {
+    track
+        .samples
+        .iter()
+        .filter(|sample| sample.time_s.is_finite())
+}
+
+/// Tracks that were read together, with the keys they have in the record.
+type OwnTracks<'a> = Vec<(String, &'a SensorTrack)>;
+
+/// Writes the sensors on the axis they share. Returns those that are too fast for it, by clock.
+fn write_sensors<'a>(
+    json: &mut Json,
+    run: &'a Run,
+    pmd: &Pmd<'_>,
+    native: &mut RunDetails,
+) -> Result<Vec<OwnTracks<'a>>> {
     let in_array = |track: &SensorTrack| {
         let mut others = pmd.tracks.iter().flatten();
         others.any(|other| std::ptr::eq(*other, track))
@@ -500,27 +637,8 @@ fn write_sensors(json: &mut Json, run: &Run, pmd: &Pmd<'_>, native: &mut RunDeta
         .iter()
         .filter(|track| !in_array(track))
         .collect();
-
-    // Sensors that were read together have the same times, and every slot is a sample of each.
-    let shared = tracks.first().copied().filter(|first| {
-        times(first).all(f64::is_finite) && tracks.iter().all(|track| times(track).eq(times(first)))
-    });
-    let slots: Vec<Moment> = match shared {
-        Some(track) => times(track).map(|time| (time, 0)).collect(),
-        None => {
-            let all = tracks.iter().flat_map(|track| moments(track));
-            let mut slots: Vec<Moment> = all.filter(|(time, _)| time.is_finite()).collect();
-            slots.sort_by(by_time);
-            slots.dedup_by(|a, b| by_time(a, b).is_eq());
-            slots
-        }
-    };
-    ensure!(
-        slots.len().saturating_mul(tracks.len()) <= MAX_SENSOR_VALUES,
-        "Its {} sensors were read at {} different times, too many for the time axis of a record",
-        tracks.len(),
-        slots.len()
-    );
+    let axis = Axis::of(&tracks);
+    let slots = axis.slots.as_slice();
 
     let origin_s = native.origin_s;
     let measured = slots.iter().map(|(time, _)| number(Some(origin_s + time)));
@@ -537,27 +655,38 @@ fn write_sensors(json: &mut Json, run: &Run, pmd: &Pmd<'_>, native: &mut RunDeta
 
     let kept = kept(run, "SensorData2").as_object();
     let mut keys = HashSet::from(["MeasureTime".to_owned(), gap.to_owned()]);
-    for track in &tracks {
+    let mut own_clocks: Vec<OwnTracks> = Vec::new();
+    for (track, clock) in tracks.iter().zip(&axis.apart) {
         let mut key = track.key.clone();
         while !keys.insert(key.clone()) {
             key.push('+');
         }
 
-        let mut values = vec![None; slots.len()];
-        let mut own = Vec::with_capacity(track.samples.len());
-        for (index, (sample, moment)) in track.samples.iter().zip(moments(track)).enumerate() {
-            let slot = match shared {
-                Some(_) => Ok(index),
-                None => slots.binary_search_by(|slot| by_time(slot, &moment)),
-            };
-            if let Ok(slot) = slot {
-                values[slot] = sample.value;
-                own.push(slot);
+        let values = if let Some(clock) = *clock {
+            if clock >= own_clocks.len() {
+                own_clocks.resize_with(clock + 1, Vec::new);
             }
-        }
-        if !own.iter().copied().eq(0..slots.len()) {
-            native.slots.insert(key.clone(), own);
-        }
+            own_clocks[clock].push((key.clone(), *track));
+            means(track, slots)
+        } else {
+            let mut values = vec![None; slots.len()];
+            let mut own = Vec::with_capacity(track.samples.len());
+            for (index, (sample, moment)) in track.samples.iter().zip(moments(track)).enumerate() {
+                let slot = if axis.is_shared {
+                    Ok(index)
+                } else {
+                    slots.binary_search_by(|slot| by_time(slot, &moment))
+                };
+                if let Ok(slot) = slot {
+                    values[slot] = sample.value;
+                    own.push(slot);
+                }
+            }
+            if !own.iter().copied().eq(0..slots.len()) {
+                native.slots.insert(key.clone(), own);
+            }
+            values
+        };
         if track.unit != unit(&track.kind, &key) {
             native.units.insert(key.clone(), track.unit.clone());
         }
@@ -574,6 +703,28 @@ fn write_sensors(json: &mut Json, run: &Run, pmd: &Pmd<'_>, native: &mut RunDeta
             json.member(key, sensor)?;
         }
     }
+    Ok(own_clocks)
+}
+
+/// Writes every reading of the tracks that only have their means on the axis.
+fn write_own_clocks(json: &mut Json, clocks: &[OwnTracks]) -> Result<()> {
+    if clocks.is_empty() {
+        return Ok(());
+    }
+    json.name(TRACKS)?;
+    json.0.push(b'[');
+    for tracks in clocks {
+        json.separate();
+        json.0.push(b'{');
+        let first = tracks.iter().take(1).flat_map(|(_, track)| timed(track));
+        json.array("times", first.map(|sample| sample.time_s))?;
+        json.open("values")?;
+        for (key, track) in tracks {
+            json.array(key, timed(track).map(|sample| finite(sample.value)))?;
+        }
+        json.0.extend(b"}}");
+    }
+    json.0.push(b']');
     Ok(())
 }
 

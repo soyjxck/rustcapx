@@ -1,14 +1,14 @@
 //! Exercise the actual CLI, file formats and exit codes. No commands that start
 //! a recording, query hardware or talk to a service are invoked here.
 use rustcapx::{
-    model::{Frame, Run, Session, StreamId},
+    model::{Frame, Run, Sample, SensorTrack, Session, StreamId},
     storage,
 };
 use serde_json::Value;
 use std::{
     fs,
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 fn cli(dir: &Path, args: &[&str], exit: i32) -> Output {
@@ -58,6 +58,366 @@ fn setup() -> tempfile::TempDir {
     fs::write(dir.path().join("sensors.csv"),
         "time_s,key,name,unit,value\n1,private-key,GPU Power,W,220\n1.5,private-key,GPU Power,W,\n2,private-key,GPU Power,W,235\n").unwrap();
     dir
+}
+
+fn json(out: &Output) -> Value {
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn messages(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).replace('\r', "")
+}
+
+/// A recording of 20 s in which one process presents every 10 ms. Every second a frame of another
+/// one is in between.
+fn two_streams(second: &str) -> String {
+    let mut log = String::from(
+        "Application,ProcessID,SwapChainAddress,Runtime,TimeInSeconds,MsBetweenPresents\n",
+    );
+    for i in 0..2000 {
+        let time_s = f64::from(i) * 0.01;
+        log += &format!("browser.exe,100,0xA1,DXGI,{time_s:.4},10\n");
+        if i % 100 == 0 {
+            log += &format!("browser.exe,{second},DXGI,{:.4},1000\n", time_s + 0.001);
+        }
+    }
+    log
+}
+
+fn power(readings: impl Iterator<Item = f64>) -> SensorTrack {
+    SensorTrack {
+        name: "GPU Power".into(),
+        kind: "Power".into(),
+        unit: "W".into(),
+        samples: readings
+            .map(|time_s| Sample {
+                time_s,
+                value: Some(200.),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn notes_of_selected_runs_keep_the_numbers_of_the_tables() {
+    let tmp = setup();
+    let root = tmp.path();
+    let mut session = storage::open(&root.join("input.json")).unwrap();
+    for pid in [10, 11, 12] {
+        let mut run = session.runs[0].clone();
+        run.id.pid = pid;
+        session.runs.push(run);
+    }
+    let third = "Run 3: only about the third run";
+    let twice = "Run 4 is the same recording as run 3 and counts twice in a figure over all runs";
+    session.warnings = [
+        third,
+        "Run 1: only about the first run",
+        "Runs 2-4: about three",
+        twice,
+    ]
+    .map(Into::into)
+    .into();
+    storage::save_archive(&root.join("four.json"), &session).unwrap();
+
+    let out = cli(root, &["analyze", "four.json", "--run", "4,3", "--json"], 0);
+    let data = json(&out);
+    for (place, run, pid) in [(0, 3, 11), (1, 4, 12)] {
+        assert_eq!(data["runs"][place]["run"], run);
+        assert_eq!(data["runs"][place]["pid"], pid);
+    }
+    let expected = [third, "Runs 2-4: about three", twice];
+    assert_eq!(data["warnings"], serde_json::json!(expected));
+    let told = messages(&out);
+    for note in expected {
+        assert!(
+            told.contains(&format!("warning: four.json: {note}\n")),
+            "{told}"
+        );
+    }
+    assert!(!told.contains("the first run"));
+    let all = cli(root, &["analyze", "four.json", "--json"], 0);
+    assert_eq!(json(&all)["warnings"], serde_json::json!(session.warnings));
+
+    // A file with these runs alone counts them from 1, but says what it read under the old number.
+    let import = ["import", "four.json", "--run", "3", "-o", "third.json"];
+    assert!(messages(&cli(root, &import, 0)).contains(third));
+    let alone = storage::open(&root.join("third.json")).unwrap();
+    assert_eq!(alone.warnings, ["only about the third run", "about three"]);
+}
+
+#[test]
+fn simultaneous_processes_of_one_recording_are_not_pooled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("log.csv"), two_streams("200,0xB2")).unwrap();
+    let out = cli(root, &["analyze", "log.csv", "--aggregate"], 1);
+    assert!(messages(&out).contains("runs 1 and 2 were recorded at the same time"));
+    assert!(out.stdout.is_empty());
+    // A saved copy still knows it, and so does a comparison.
+    cli(root, &["import", "log.csv", "-o", "log.json"], 0);
+    cli(root, &["compare", "log.json", "log.csv", "--aggregate"], 1);
+    // What nobody else can know is up to the user.
+    let named = [
+        "analyze",
+        "log.json",
+        "--aggregate",
+        "--run",
+        "1,2",
+        "--json",
+    ];
+    assert_eq!(json(&cli(root, &named, 0))["aggregate"]["valid"], 2020);
+
+    // The parts that a cut leaves of one stream followed each other.
+    cli(
+        root,
+        &["trim", "log.csv", "--remove", "5..6", "-o", "parts.json"],
+        0,
+    );
+    let out = cli(root, &["analyze", "parts.json", "--aggregate"], 1);
+    assert!(messages(&out).contains("runs 1 and 3 were recorded at the same time"));
+    let one = [
+        "trim", "log.csv", "--run", "1", "--remove", "5..6", "-o", "one.json",
+    ];
+    cli(root, &one, 0);
+    cli(root, &["analyze", "one.json", "--aggregate"], 0);
+}
+
+#[test]
+fn a_range_without_an_end_still_shows_that_a_sensor_stopped() {
+    let tmp = setup();
+    let root = tmp.path();
+    let mut session = storage::open(&root.join("input.json")).unwrap();
+    let times = |tenths: std::ops::RangeInclusive<i32>| tenths.map(|i| f64::from(i) / 10.);
+    session.runs[0].sensors = vec![
+        power(times(0..=5)),
+        power(times(6..=10)),
+        power(times(0..=10)),
+    ];
+    storage::save_archive(&root.join("stopped.json"), &session).unwrap();
+    let measured = |range: &[&str]| {
+        let args = ["analyze", "stopped.json", "--sensors", "--json"];
+        let data = json(&cli(root, &[&args[..], range].concat(), 0));
+        let sensors = data["runs"][0]["sensors"].as_array().unwrap().iter();
+        sensors
+            .map(|s| ["coverage", "longest_gap_s", "mean"].map(|name| s[name].as_f64().unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        measured(&["--range", "0.2.."]),
+        measured(&["--range", "0.2..1"])
+    );
+    assert_eq!(
+        measured(&["--range", "..0.8"]),
+        measured(&["--range", "0..0.8"])
+    );
+    assert_eq!(measured(&["--range", "0..5"]), measured(&[]));
+    let [stopped, late, complete] = measured(&["--range", "0.2.."])[..] else {
+        panic!("three sensors")
+    };
+    assert!(stopped[0] < 0.5 && stopped[1] > 0.4, "{stopped:?}");
+    assert!(late[0] < 0.6 && late[1] > 0.3, "{late:?}");
+    assert!(complete[0] > 0.99 && complete[1] < 1e-9, "{complete:?}");
+
+    // The table does not hide it either.
+    let args = ["analyze", "stopped.json", "--sensors", "--range", "0.2.."];
+    let text = String::from_utf8(cli(root, &args, 0).stdout).unwrap();
+    let coverage = format!("{:.1}", 100. * stopped[0]);
+    let row = text
+        .lines()
+        .find(|line| line.starts_with("GPU Power"))
+        .unwrap();
+    assert!(
+        text.contains("Coverage %") && row.ends_with(&coverage),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_error_cannot_control_the_terminal() {
+    let tmp = setup();
+    let root = tmp.path();
+    let head = "Application,ProcessID,SwapChainAddress,Runtime,TimeInSeconds,MsBetweenPresents";
+    fs::write(
+        root.join("header.csv"),
+        "\u{1b}]52;c;Y2FsYw==\u{7}a,b\n1,2\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("cell.csv"),
+        format!("{head}\ngame.exe,1,0x1,DXGI,\u{1b}[2J,10\n"),
+    )
+    .unwrap();
+    let mut session = storage::open(&root.join("input.json")).unwrap();
+    session.runs.push(session.runs[0].clone());
+    session.runs[1].id.application = "\u{1b}[31mother\nerror: none.exe".into();
+    storage::save_archive(&root.join("names.json"), &session).unwrap();
+    let check = |file: &str, out: &Output| {
+        let told = messages(out);
+        let is_control = |c: char| c.is_control() && c != '\n';
+        assert!(!told.contains(is_control), "{told:?}");
+        // One line says what failed and why.
+        let errors = told.lines().filter(|line| line.starts_with("error: "));
+        assert_eq!(errors.count(), 1, "{told}");
+        assert!(told.contains(file), "{told}");
+    };
+    for file in ["header.csv", "cell.csv"] {
+        check(file, &cli(root, &["analyze", file], 1));
+        // The MCP server opens the same files and can be started by hand.
+        let server = Command::new(env!("CARGO_BIN_EXE_rustcapx-mcp"))
+            .current_dir(root)
+            .arg(file)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(server.status.code(), Some(1));
+        check(file, &server);
+    }
+    let pool = ["analyze", "names.json", "--aggregate"];
+    check("names.json", &cli(root, &pool, 1));
+}
+
+#[test]
+fn a_note_with_times_does_not_outlive_its_timeline() {
+    let tmp = setup();
+    let root = tmp.path();
+    let mut session = storage::open(&root.join("input.json")).unwrap();
+    let frames = (0..=100).map(|i| Frame {
+        time_s: f64::from(i) / 10.,
+        present_ms: Some(100.),
+        ..Default::default()
+    });
+    session.runs[0].frames = frames.collect();
+    storage::save_archive(&root.join("long.json"), &session).unwrap();
+    let readings = (4..=10).map(|second| format!("{second},200\n"));
+    let log = format!("time_s,GPU Power [W]\n{}", readings.collect::<String>());
+    fs::write(root.join("late.csv"), log).unwrap();
+    cli(
+        root,
+        &["attach", "long.json", "late.csv", "-o", "power.json"],
+        0,
+    );
+    let whole = storage::open(&root.join("power.json")).unwrap();
+    let note = "GPU Power [W] has no reading from 0.0 to 4.0 s of the run";
+    assert_eq!(whole.warnings, [note]);
+
+    let old = format!("Before the cut: {note}");
+    for (source, how, part, output) in [
+        ("power.json", "--keep", "5..9", "kept.json"),
+        ("power.json", "--remove", "5..6", "rest.json"),
+        ("kept.json", "--keep", "1..2", "twice.json"),
+    ] {
+        cli(root, &["trim", source, how, part, "-o", output], 0);
+        let cut = storage::open(&root.join(output)).unwrap();
+        assert_eq!(cut.warnings, [old.as_str()], "{output}");
+    }
+}
+
+#[test]
+fn an_analysis_tells_the_runs_of_a_group_apart() {
+    let tmp = setup();
+    let root = tmp.path();
+    let mut session = storage::open(&root.join("input.json")).unwrap();
+    session.cpu = "Same processor".into();
+    for (name, day, gpu) in [
+        ("old", "2026-03-02", "First card"),
+        ("new", "2026-12-30", ""),
+    ] {
+        session.created = format!("{day}T18:00:00+01:00");
+        session.gpu = gpu.into();
+        session.runs[0].id.pid += 1;
+        storage::save_archive(&root.join(format!("{name}.json")), &session).unwrap();
+    }
+    cli(
+        root,
+        &["merge", "old.json", "new.json", "-o", "both.json"],
+        0,
+    );
+    let data = json(&cli(root, &["analyze", "both.json", "--json"], 0));
+    assert_eq!(data["created"], "2026-12-30T18:00:00+01:00");
+    assert_eq!(data["runs"][0]["created"], "2026-03-02T18:00:00+01:00");
+    assert_eq!(data["runs"][0]["gpu"], "First card");
+    assert_eq!(data["runs"][1]["gpu"], "");
+    assert_eq!(data["runs"][1]["cpu"], "Same processor");
+
+    let text = String::from_utf8(cli(root, &["analyze", "both.json"], 0).stdout).unwrap();
+    for line in [
+        "CPU          Same processor",
+        "  1  2026-03-02T18:00:00+01:00  First card",
+        "  2  2026-12-30T18:00:00+01:00  -",
+    ] {
+        assert!(
+            text.lines().any(|found| found == line),
+            "no {line:?} in\n{text}"
+        );
+    }
+    assert!(!text.lines().any(|line| line.starts_with("Recorded")));
+}
+
+#[test]
+fn a_frame_table_says_which_latencies_it_leaves_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut log = String::from(
+        "Application,ProcessID,SwapChainAddress,PresentRuntime,TimeInSeconds,MsBetweenPresents,\
+         MsPCLatency,MsClickToPhotonLatency,MsAllInputToPhotonLatency\n",
+    );
+    for i in 0..100 {
+        log += &format!(
+            "game.exe,1,0x1,DXGI,{:.2},10,30,40,41\n",
+            f64::from(i) / 100.
+        );
+    }
+    fs::write(root.join("log.csv"), log).unwrap();
+    let export = |source: &str, format: &str, name: &str| {
+        let args = ["export", source, "--format", format, "-o", name];
+        let told = messages(&cli(root, &args, 0));
+        (told, fs::read_to_string(root.join(name)).unwrap())
+    };
+    let (told, frames) = export("log.csv", "frames", "frames.csv");
+    for name in ["Click to photon", "All input to photon", "--format sensors"] {
+        assert!(told.contains(name), "{told}");
+    }
+    assert!(frames.contains("MsPCLatency") && !frames.contains("ClickToPhoton"));
+    // The file says it as well, for whoever gets it without this message.
+    assert!(
+        frames
+            .lines()
+            .nth(1)
+            .unwrap()
+            .contains("only in the sensor export")
+    );
+    let (told, sensors) = export("log.csv", "sensors", "sensors.csv");
+    assert!(!told.contains("leaves out"));
+    assert!(sensors.contains("Click to photon,ms,40"));
+    // Nothing is missing from a table of frames that only had these fields.
+    let (told, frames) = export("frames.csv", "frames", "again.csv");
+    assert!(!told.contains("leaves out") && !frames.contains("only in the sensor export"));
+}
+
+#[test]
+fn the_frame_itself_belongs_to_the_average_a_stutter_exceeds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let count = |slow_ms: f64| {
+        let mut log = String::from("Application,TimeInSeconds,MsBetweenPresents\n");
+        let mut time_s = 0.;
+        for i in 0..1500 {
+            let ms = if i % 100 == 99 { slow_ms } else { 2. };
+            time_s += ms / 1e3;
+            log += &format!("game.exe,{time_s:.6},{ms}\n");
+        }
+        fs::write(root.join("log.csv"), log).unwrap();
+        let data = json(&cli(root, &["analyze", "log.csv", "--json"], 0));
+        data["runs"][0]["metrics"]["stutter_count"].clone()
+    };
+    // Both take more than 2.5 times the 2 ms of the frames before them.
+    assert_eq!(count(5.6), 0);
+    assert_eq!(count(5.9), 15);
+    let help = cli(root, &["help", "analyze"], 0).stdout;
+    let help = String::from_utf8(help).unwrap();
+    assert!(help.contains("2.5 times the moving average up to and including them"));
 }
 
 #[test]
@@ -377,10 +737,10 @@ fn labelled_exports_and_trim_follow_the_original_run_through_groups() {
     let root = tmp.path();
     let mut data = storage::open(&root.join("input.json")).unwrap();
     data.title = "Stock".into();
-    data.created = "2026-11-13T10:15:00Z".into();
+    data.created = "2026-11-13T10:15:00+01:00".into();
     storage::save_archive(&root.join("a.json"), &data).unwrap();
     data.title = "Tuned".into();
-    data.created = "2026-11-03T12:00:00Z".into();
+    data.created = "2026-11-03T12:00:00+01:00".into();
     for f in &mut data.runs[0].frames {
         f.present_ms = Some(50.);
     }
@@ -712,6 +1072,24 @@ fn attach_and_reopen_a_log_with_an_earlier_clock_and_missing_sample() {
 }
 
 #[test]
+fn attach_can_save_an_archive() {
+    let dir = setup();
+    let root = dir.path();
+    let attach = ["attach", "input.json", "sensors.csv", "--offset", "-1"];
+    for (name, archive) in [("record.json", None), ("full.json", Some("--archive"))] {
+        let output = ["--output", name];
+        let args: Vec<&str> = attach.into_iter().chain(archive).chain(output).collect();
+        cli(root, &args, 0);
+    }
+    let open = |name: &str| storage::open(&root.join(name)).unwrap();
+    assert_eq!(open("full.json").runs, open("record.json").runs);
+    let text = fs::read_to_string(root.join("full.json")).unwrap();
+    let archive: Session = serde_json::from_str(&text).unwrap();
+    assert_eq!(archive, open("full.json"));
+    assert!(!text.contains("SensorData2"));
+}
+
+#[test]
 fn trim_compare_merge_and_export_do_not_implicitly_select_a_stream() {
     let dir = setup();
     let root = dir.path();
@@ -795,7 +1173,6 @@ fn trim_compare_merge_and_export_do_not_implicitly_select_a_stream() {
 
 #[test]
 fn summaries_require_opt_in_for_names_but_never_copy_comments() {
-    use rustcapx::model::{Sample, SensorTrack};
     let dir = setup();
     let root = dir.path();
     let mut session = storage::open(&root.join("input.json")).unwrap();

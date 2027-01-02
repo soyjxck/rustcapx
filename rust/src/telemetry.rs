@@ -1,7 +1,7 @@
 //! Hardware readings for a recording: the load of the CPU and the memory in use from Windows, and
-//! the load, temperature, power, memory, clocks and fan target of NVIDIA cards from NVML. On a PC
-//! where no card answers NVML, Windows tells the engine loads and dedicated memory of the GPUs of
-//! any make.
+//! the load, temperature, power, memory, clocks and fan target of NVIDIA cards from NVML. Of all
+//! other GPUs, Windows tells the engine loads and the dedicated memory in use. It also does for
+//! NVIDIA cards if none answers NVML.
 //!
 //! | Name | Kind | Unit | Key |
 //! |---|---|---|---|
@@ -23,20 +23,23 @@
 //! | GPU Video Decode Engine | Load | % | `/gpu-windows/<LUID>/load/3` |
 //! | GPU Video Encode Engine | Load | % | `/gpu-windows/<LUID>/load/4` |
 //! | GPU Video Processing Engine | Load | % | `/gpu-windows/<LUID>/load/5` |
+//! | GPU Video Codec Engine | Load | % | `/gpu-windows/<LUID>/load/6` |
 //! | GPU Dedicated Memory Used | Data | GB | `/gpu-windows/<LUID>/data/0` |
 //!
 //! Nothing is loaded, opened or read before [`Recorder::start`], and then everything is only read.
 //! No driver or service is installed or started, no setting is changed, and no administrator rights
 //! are needed.
 //!
-//! - **A source** is the CPU, the memory or the GPUs. A driver can take long to answer, so every
-//!   source is opened, read and closed on a thread of its own. One that hangs or fails takes
-//!   neither the others nor its earlier readings along, and it delays the end of a recording by at
-//!   most half a second.
-//! - **The GPUs** come from NVML or from Windows, never from both in one recording. NVML knows more
-//!   and is asked first. The two do not mean the same by load, so their tracks have different names
-//!   and keys. `adapters` describes what those of Windows mean and what they leave out. All of them
-//!   are about a whole GPU with every program on it, not about the recorded game alone.
+//! - **A source** is the CPU, the memory, the GPUs or the other GPUs beside those of NVIDIA. A
+//!   driver can take long to answer, so every source is opened, read and closed on a thread of its
+//!   own. One that hangs or fails takes neither the others nor its earlier readings along, and it
+//!   delays the end of a recording by at most half a second.
+//! - **A GPU** comes from NVML or from Windows, never from both in one recording. NVML knows more and
+//!   is asked first. Only if no card answers it, the counters of Windows stand in for it. Otherwise
+//!   they have the GPUs of other makers, because the game may run on one of those while a GeForce is
+//!   idle. The two do not mean the same by load, so their tracks have different names and keys.
+//!   `adapters` describes what those of Windows mean and what they leave out. All of them are about a
+//!   whole GPU with every program on it, not about the recorded game alone.
 //! - **Missing.** A sensor becomes a track with its first value, so what this PC does not have
 //!   leaves none. From then on a read without an answer is a sample without a value. The last value
 //!   is never repeated. When a whole source tells nothing, or nothing for a while, a warning says
@@ -64,22 +67,28 @@
 //!   Available" in CapFrameX.
 //! - **The key** of a GPU has its PCI address, such as `0000:01:00.0`, because the order in which
 //!   NVML lists GPUs can change. Windows only tells its LUID, such as
-//!   `luid_0x00000000_0x0000d1a3_phys_0`, which is another one after the next start of the PC. The
-//!   first GPU is named "GPU", the next one "GPU1".
+//!   `luid_0x00000000_0x0000d1a3_phys_0`, which is another one after the next start of the PC.
+//! - **The number** of a GPU is a part of its name, and no two GPUs of a recording share one. The
+//!   first is named "GPU", the next one "GPU1". NVIDIA cards come first, then other cards, then the
+//!   graphics of a processor. HWiNFO's are numbered in the same order.
 //!
 //! All unsafe code is in `native` and `pdh`. The code that interprets the answers is compiled
 //! everywhere, so its tests need neither Windows nor a device.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use crate::model::{Sample, SensorTrack};
+use crate::{
+    model::{Sample, SensorTrack},
+    system_info::gpus::Gpu,
+};
 use anyhow::{Context, Result};
-use health::{Cause, Health};
+use health::{Cause, Device, Health};
 use std::{
     ops::Range,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        mpsc::{self, Receiver},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -92,7 +101,7 @@ mod gpu;
 #[forbid(unsafe_code)]
 mod health;
 #[cfg(windows)]
-mod native;
+pub(crate) mod native;
 #[cfg(windows)]
 mod pdh;
 #[forbid(unsafe_code)]
@@ -142,6 +151,8 @@ pub struct Recorder {
     origin: Instant,
     workers: Vec<Worker>,
     monitor_only: bool,
+    /// How many GPUs have a number, whichever source reads them.
+    gpus: Arc<AtomicUsize>,
 }
 
 /// The thread of a source and what it has read.
@@ -155,7 +166,7 @@ struct Worker {
 impl Recorder {
     /// Starts to read all sensors once per `interval`, which is kept between 250 ms and 5 s. The
     /// performance counters of Windows are read once per second at most: the load of the CPU, and
-    /// the GPUs if no card answers NVML.
+    /// the GPUs that NVML does not read.
     ///
     /// Returns at once, because the sources open on their threads. The call is second 0 of all
     /// times, which come from QueryPerformanceCounter like those of the frames. It only fails if
@@ -181,9 +192,12 @@ impl Recorder {
         recorder.add("RAM", interval, |log| {
             Ok(system::Memory::new(log, native::physical_memory))
         })?;
-        recorder.add("GPU", interval, |log| {
-            open_gpus(log, native::Session::open, pdh::GpuCounters::open)
-        })?;
+        recorder.add_gpus(
+            interval,
+            native::Session::open,
+            pdh::GpuCounters::open,
+            crate::system_info::gpus::list,
+        )?;
         Ok(recorder)
     }
 
@@ -203,6 +217,15 @@ impl Recorder {
     pub fn latest(&self) -> Vec<SensorTrack> {
         let logs = self.workers.iter().map(|worker| &worker.log);
         logs.flat_map(|log| log.latest()).collect()
+    }
+
+    /// Whether every source has been read twice or has ended. A load can be the average between two
+    /// reads, so until then [`Self::latest`] may lack one that this PC does have.
+    pub(crate) fn is_settled(&self) -> bool {
+        let is_settled = |worker: &Worker| {
+            worker.log.reads.load(Ordering::Acquire) >= 2 || worker.thread.is_finished()
+        };
+        self.workers.iter().all(is_settled)
     }
 
     /// Why readings are missing at this moment, in whole sentences. There is none as long as every
@@ -256,7 +279,37 @@ impl Recorder {
             origin: Instant::now(),
             workers: Vec::new(),
             monitor_only: false,
+            gpus: Arc::default(),
         }
+    }
+
+    /// Starts the threads of the GPUs: one for those that [`open_gpus`] finds, and one for the
+    /// others.
+    fn add_gpus<N, C>(
+        &mut self,
+        interval: Duration,
+        nvml: impl FnMut() -> Result<N, gpu::Refusal> + Send + 'static,
+        windows: impl Fn() -> Option<C> + Clone + Send + 'static,
+        list: impl Fn() -> Vec<Gpu> + Send + 'static,
+    ) -> Result<()>
+    where
+        N: gpu::Nvml + 'static,
+        C: adapters::Counters + 'static,
+    {
+        let (answers, nvml_answers) = mpsc::channel();
+        let stand_in = windows.clone();
+        self.add("GPU", interval, move |log| {
+            let gpus = open_gpus(log, nvml, stand_in)?;
+            if log.state().health.refusal.is_none() {
+                // It does not matter whether anybody still waits for this.
+                let _ = answers.send(());
+            }
+            Ok(gpus)
+        })?;
+        let period = interval.max(COUNTER_PERIOD);
+        self.add_optional("Other GPU", period, move |log| {
+            open_others(log, &nvml_answers, list, windows)
+        })
     }
 
     /// Starts the thread of a source. If this PC does not have it, `open` returns the cause and the
@@ -267,15 +320,39 @@ impl Recorder {
         period: Duration,
         open: impl FnOnce(&Log) -> Result<S, Cause> + Send + 'static,
     ) -> Result<()> {
-        let mut log = Log::new(self.origin, period);
+        let log = Log::new(self.origin, period);
+        self.spawn(name, log, |log| open(log).map(Some))
+    }
+
+    /// The same for a source that a PC may well lack. `open` returns None then, and the user does not
+    /// hear about it. Nobody misses its readings before `open` or a read has asked for them.
+    fn add_optional<S: Source + 'static>(
+        &mut self,
+        name: &'static str,
+        period: Duration,
+        open: impl FnOnce(&Log) -> Result<Option<S>, Cause> + Send + 'static,
+    ) -> Result<()> {
+        let log = Log::new(self.origin, period);
+        log.state().health = Health::quiet();
+        self.spawn(name, log, open)
+    }
+
+    fn spawn<S: Source + 'static>(
+        &mut self,
+        name: &'static str,
+        mut log: Log,
+        open: impl FnOnce(&Log) -> Result<Option<S>, Cause> + Send + 'static,
+    ) -> Result<()> {
         log.monitor_only = self.monitor_only;
+        log.gpus = Arc::clone(&self.gpus);
         let log = Arc::new(log);
         let shared = Arc::clone(&log);
         let thread = thread::Builder::new()
             .name(format!("sensors-{}", name.to_ascii_lowercase()))
             .spawn(move || {
                 let read = || match open(&shared) {
-                    Ok(mut source) => shared.fill(&mut source),
+                    Ok(Some(mut source)) => shared.fill(&mut source),
+                    Ok(None) => {}
                     Err(cause) => shared.end(cause),
                 };
                 // Nobody joins this thread to hear about a panic, because that could take for ever:
@@ -300,7 +377,10 @@ impl Worker {
         let patience_s = self.log.patience_s();
         let mut state = self.log.state();
         state.health.finish(end_s, patience_s, is_waiting);
-        state.health.warnings(self.name, has_readings)
+        let mut warnings = state.health.warnings(self.name, has_readings);
+        let devices = state.devices.iter_mut();
+        warnings.extend(devices.flat_map(|device| device.warnings(end_s, patience_s)));
+        warnings
     }
 }
 
@@ -335,7 +415,7 @@ impl Source for Box<dyn Source> {
 }
 
 /// Opens the source of the GPUs: NVML or, if no card answers it, the counters that Windows has for
-/// the GPUs of any make. Fails if this PC has neither.
+/// the GPUs of any make. Fails if this PC has neither. [`open_others`] opens what NVML leaves out.
 ///
 /// The choice is made once and holds for the whole recording, even if that source stops answering
 /// or the other one could answer later. Otherwise a card would show up twice, and its load would
@@ -353,9 +433,29 @@ where
         Ok(cards) => return Ok(Box::new(cards)),
         Err(refusal) => log.state().health.refusal = Some(refusal),
     }
+    // A card that NVML only lists is numbered again, like all others.
+    log.gpus.store(0, Ordering::Relaxed);
     let counters = windows().ok_or(Cause::NoCounters)?;
     log.slow_down(COUNTER_PERIOD);
     Ok(Box::new(adapters::Adapters::new(counters)))
+}
+
+/// Opens the counters that Windows has for the GPUs beside those of NVIDIA. None if this PC has no
+/// other one, or if no card answers NVML. Then these counters are open already, for all GPUs.
+///
+/// Somebody sends to `nvml` as soon as a card has answered it, and drops the other end if none does.
+fn open_others<C: adapters::Counters>(
+    log: &Log,
+    nvml: &Receiver<()>,
+    list: impl FnOnce() -> Vec<Gpu>,
+    windows: impl FnOnce() -> Option<C>,
+) -> Result<Option<adapters::Adapters<C>>, Cause> {
+    if nvml.recv().is_err() || log.stopping() || list().iter().all(Gpu::is_nvidia) {
+        return Ok(None);
+    }
+    log.begin_read();
+    let counters = windows().ok_or(Cause::NoCounters)?;
+    Ok(Some(adapters::Adapters::beside_nvml(counters)))
 }
 
 /// Whether the values of a read count, which nobody can place in time if it took too long.
@@ -370,14 +470,20 @@ struct Log {
     /// See [`Log::period`].
     period_ns: AtomicU64,
     monitor_only: bool,
+    /// See [`Log::next_gpu`].
+    gpus: Arc<AtomicUsize>,
     stop: AtomicBool,
     state: Mutex<State>,
+    /// How often the source has been read.
+    reads: AtomicU64,
 }
 
 struct State {
     /// Those of a source in the order in which it added them, also without a sample.
     sensors: Vec<Sensor>,
     health: Health,
+    /// The devices of a source that can have several, in the same order.
+    devices: Vec<Device>,
 }
 
 /// A track that is still growing.
@@ -393,11 +499,14 @@ impl Log {
             origin,
             period_ns: AtomicU64::new(period.as_nanos() as u64),
             monitor_only: false,
+            gpus: Arc::default(),
             stop: AtomicBool::new(false),
             state: Mutex::new(State {
                 sensors: Vec::new(),
                 health: Health::new(),
+                devices: Vec::new(),
             }),
+            reads: AtomicU64::new(0),
         }
     }
 
@@ -443,6 +552,7 @@ impl Log {
         let mut due = Instant::now();
         while !self.stopping() {
             source.poll(self);
+            self.reads.fetch_add(1, Ordering::Release);
             let period = self.period();
             // Missed reads are not made up for, and a slow driver has some rest between two reads.
             due = (due + period).max(Instant::now() + period / 2);
@@ -469,6 +579,18 @@ impl Log {
         let sensors = sensors.map(|track| Sensor { track, read_s: 0.0 });
         state.sensors.extend(sensors);
         first
+    }
+
+    /// Adds a device of the source and returns its place. `name` is what the warnings call it.
+    fn add_device(&self, name: String) -> usize {
+        let mut state = self.state();
+        state.devices.push(Device::new(name));
+        state.devices.len() - 1
+    }
+
+    /// The number of the next GPU. All sources of a recording share the numbers.
+    fn next_gpu(&self) -> usize {
+        self.gpus.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Returns the time at which a read begins. From then on the source has to answer.
@@ -513,7 +635,9 @@ impl Log {
         let patience_s = self.patience_s();
 
         let mut state = self.state();
-        let State { sensors, health } = &mut *state;
+        let State {
+            sensors, health, ..
+        } = &mut *state;
         if values.iter().any(Option::is_some) {
             health.answer(since_s.unwrap_or(read.end), patience_s);
         } else {
@@ -540,6 +664,21 @@ impl Log {
     /// Tells more about why the last answer had no values. It means nothing if it had some.
     fn blame(&self, cause: Cause) {
         self.state().health.blame(cause);
+    }
+
+    /// The last answer had no values, and nobody has to miss them.
+    fn excuse(&self) {
+        self.state().health.excuse();
+    }
+
+    /// Notes which devices told nothing in a read that began at `asked_s`, although others did. Each
+    /// comes with its place and the cause of its silence, None if it has answered.
+    fn hear(&self, asked_s: f64, devices: impl IntoIterator<Item = (usize, Option<Cause>)>) {
+        let patience_s = self.patience_s();
+        let mut state = self.state();
+        for (place, silence) in devices {
+            state.devices[place].hear(asked_s, silence, patience_s);
+        }
     }
 
     /// Nothing more is read from the source.
@@ -577,7 +716,10 @@ impl Log {
         let mut sensors = state.sensors.iter();
         let has_readings = sensors.any(|sensor| !sensor.track.samples.is_empty());
         let (now_s, patience_s) = (self.now(), self.patience_s());
-        state.health.status(name, has_readings, now_s, patience_s)
+        let mut status = state.health.status(name, has_readings, now_s, patience_s);
+        let devices = state.devices.iter();
+        status.extend(devices.flat_map(|device| device.status(now_s, patience_s)));
+        status
     }
 
     /// Hands over all readings. Whatever is read later is lost.
@@ -615,5 +757,13 @@ fn gpu_name(number: usize) -> String {
     match number {
         0 => "GPU".to_owned(),
         _ => format!("GPU{number}"),
+    }
+}
+
+/// What the warnings call a single GPU. "GPU" stands for all of them there.
+fn device_name(number: usize) -> String {
+    match number {
+        0 => "First GPU".to_owned(),
+        _ => gpu_name(number),
     }
 }

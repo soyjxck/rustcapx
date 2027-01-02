@@ -1,7 +1,7 @@
 //! Windows only. Feed and asset data are never interpreted as PowerShell.
 use super::{
     feed::{self, Release},
-    install::{self, Prepared},
+    install::{self, Prepared, Stage},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -10,15 +10,21 @@ use std::{
     os::windows::{ffi::OsStringExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    ptr,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::System::{
-    SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW,
+use windows_sys::Win32::{
+    Security::{
+        CheckTokenMembership, CreateWellKnownSid, SECURITY_MAX_SID_SIZE,
+        WinBuiltinAdministratorsSid,
+    },
+    System::{SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW},
 };
 
 const FEED: &str = "https://api.github.com/repos/soyjxck/rustcapx/releases?per_page=30";
+const MAX_FEED: u64 = 3 * 1024 * 1024;
 const FETCH: &str = include_str!("fetch.ps1");
 const VERIFY: &str = include_str!("verify.ps1");
 
@@ -30,12 +36,45 @@ fn system_dir() -> Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_wide(&buf[..n])))
 }
 
+/// Whether this process has administrator rights, asked as verify.ps1 does.
+pub(super) fn elevated() -> bool {
+    let mut sid = [0u32; SECURITY_MAX_SID_SIZE as usize / 4];
+    let mut size = SECURITY_MAX_SID_SIZE;
+    let mut member = 0;
+    // SAFETY: sid has room for the longest SID, and both outputs live through
+    // the calls. Without a token Windows takes the one of this process.
+    unsafe {
+        CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            ptr::null_mut(),
+            sid.as_mut_ptr().cast(),
+            &mut size,
+        ) != 0
+            && CheckTokenMembership(ptr::null_mut(), sid.as_mut_ptr().cast(), &mut member) != 0
+            && member != 0
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Job<'a> {
     Feed,
     Signature(&'a Release),
     Archive(&'a Release),
     Verify(&'a Release, &'a Path),
+}
+
+impl Job<'_> {
+    /// A backstop. fetch.ps1 ends a stalled download itself and allows one that
+    /// still receives data 20 s plus 4 KB/s. Add 15 s to start PowerShell.
+    fn time_limit(self) -> Duration {
+        let bytes = match self {
+            Self::Feed => MAX_FEED,
+            Self::Signature(_) => 64,
+            Self::Archive(asset) => asset.size,
+            Self::Verify(..) => return Duration::from_secs(150),
+        };
+        Duration::from_secs(35 + bytes / 4000)
+    }
 }
 
 fn run(script: &'static str, work: &Path, job: Job<'_>, cancel: &AtomicBool) -> Result<String> {
@@ -82,13 +121,7 @@ fn run(script: &'static str, work: &Path, job: Job<'_>, cancel: &AtomicBool) -> 
     let mut child = command
         .spawn()
         .context("Could not start Windows PowerShell.")?;
-    let timeout = Duration::from_secs(if verifying {
-        150
-    } else if matches!(job, Job::Archive(_)) {
-        105
-    } else {
-        30
-    });
+    let timeout = job.time_limit();
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -107,13 +140,17 @@ fn run(script: &'static str, work: &Path, job: Job<'_>, cancel: &AtomicBool) -> 
     match status.code() {
         Some(0) => {}
         _ if verifying => bail!(
-            "RustCapX could not verify the project signature or package. Run without elevation and check for a new release."
+            "RustCapX could not verify the project signature or package. Check for a new release."
         ),
         Some(44) if matches!(job, Job::Feed) => bail!(
             "The public RustCapX release feed is unavailable. The repository may still be private."
         ),
         Some(44) => bail!("This release is no longer available. Check again."),
         Some(43) => bail!("GitHub has limited requests. Try again later."),
+        Some(45) if matches!(job, Job::Feed) => bail!(
+            "The Windows temporary folder (TEMP) must be on a local drive, without links or junctions."
+        ),
+        Some(45) => bail!("Update folders must be local, without links or junctions."),
         _ => bail!("Could not download from GitHub. Check your connection and try again."),
     }
     let mut reply = String::new();
@@ -130,10 +167,10 @@ pub(super) fn check(cancel: &AtomicBool) -> Result<Option<Release>> {
     run(FETCH, temp.path(), Job::Feed, cancel)?;
     let mut bytes = Vec::new();
     std::fs::File::open(temp.path().join("feed.json"))?
-        .take(3 * 1024 * 1024 + 1)
+        .take(MAX_FEED + 1)
         .read_to_end(&mut bytes)?;
     ensure!(
-        bytes.len() <= 3 * 1024 * 1024,
+        bytes.len() as u64 <= MAX_FEED,
         "The release feed is too large."
     );
     feed::latest(&bytes, env!("CARGO_PKG_VERSION"))
@@ -141,10 +178,7 @@ pub(super) fn check(cancel: &AtomicBool) -> Result<Option<Release>> {
 
 pub(super) fn prepare(current: &Path, release: &Release, cancel: &AtomicBool) -> Result<Prepared> {
     install::eligible(current)?;
-    let work = tempfile::Builder::new()
-        .prefix(".rustcapx-update-")
-        .tempdir_in(current.parent().context("No program folder.")?)
-        .context("RustCapX needs a writable program folder.")?;
+    let work = Stage::new(current.parent().context("No program folder.")?)?;
     run(FETCH, work.path(), Job::Signature(release), cancel)?;
     run(FETCH, work.path(), Job::Archive(release), cancel)?;
     let manifest = run(VERIFY, work.path(), Job::Verify(release, current), cancel)?;
@@ -159,6 +193,7 @@ pub(super) fn prepare(current: &Path, release: &Release, cancel: &AtomicBool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::language::Language;
     #[test]
     fn windows_helper_passes_paths_as_data_and_receives_only_the_receipt() {
         let path = Path::new(r"C:\test & ' example\雪");
@@ -198,6 +233,43 @@ mod tests {
         );
         assert!(failed.is_err());
         assert!(!root.path().join("next").exists());
+    }
+
+    /// The script refuses this folder before it makes any request.
+    #[test]
+    fn an_unusable_temporary_folder_is_not_called_a_connection_problem() {
+        let job = Job::Feed;
+        let error = run(FETCH, Path::new("relative"), job, &AtomicBool::new(false)).unwrap_err();
+        let text = *error.downcast_ref::<&'static str>().unwrap();
+        assert!(text.contains("(TEMP)"), "{text}");
+        assert_ne!(Language::German.text(text), text);
+    }
+
+    #[test]
+    fn a_slow_download_gets_time_for_its_size() {
+        let mut release = Release {
+            tag: "v1.2.3".into(),
+            version: "1.2.3".into(),
+            size: 0,
+            sha256: "a1".repeat(32),
+            authenticode: false,
+        };
+        // 0.5.1 and the largest ZIP, both at 4 KB/s after the 20 s of the script.
+        for size in [8_073_446, 64 * 1024 * 1024] {
+            release.size = size;
+            let limit = Job::Archive(&release).time_limit();
+            assert!(limit > Duration::from_secs(20 + size / 4000));
+        }
+        assert!(Job::Feed.time_limit() > Duration::from_secs(20 + MAX_FEED / 4000));
+    }
+
+    #[test]
+    fn the_desktop_and_the_verifier_agree_about_administrator_rights() {
+        let functions = VERIFY.trim_end().strip_suffix("Confirm-RustCapXUpdate");
+        let script = format!("{}Test-UpdateElevation", functions.unwrap());
+        let script = Box::leak(script.into_boxed_str());
+        let reply = run(script, Path::new("."), Job::Feed, &AtomicBool::new(false)).unwrap();
+        assert_eq!(reply, elevated().to_string());
     }
 
     #[test]

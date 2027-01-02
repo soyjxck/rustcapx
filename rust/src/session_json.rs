@@ -26,8 +26,13 @@
 //!   belong to no frame. They stay in [`Run::extras`](crate::model::Run::extras) as
 //!   [`RTSS_FRAME_TIMES`].
 //!
+//! - **Limits.** A few bytes can stand for a run, a sensor or an object, each of which takes a
+//!   hundred times as much. So the shape of a file is read first, and one that would take more than
+//!   2 GiB is refused before any of it is built.
+//!
 //! What the model has no place for keeps its name and its place: `Session::metadata` mirrors `Info`
 //! (with `Hash`, and unknown members of the record below `Root`), `Run::extras` mirrors the run.
+//! Only the list of sources of a merge of many merges gets shorter, see [`SOURCES`].
 //!
 //! # Writing
 //!
@@ -37,7 +42,8 @@
 //! were not read together, the import notes. With it [`read`] restores the session as it was,
 //! except that
 //!
-//! - times are rounded to a nanosecond, unless they belong to a first run that starts at 0,
+//! - times are rounded to a nanosecond, unless they belong to a first run that starts at 0 or to a
+//!   sensor with a clock of its own,
 //! - a number that is not finite becomes a missing one, and a sample without a time is left out,
 //! - PMD tracks come last, and of two sensors with one key the second gets a `+`.
 //!
@@ -56,11 +62,16 @@
 //!   whole session looks like a column that PresentMon did not have.
 //! - **Sensors** share one time axis per run. It has every time of any track, with `"NaN"` where
 //!   another one was read. CapFrameX fills such gaps with the reading before them, so its averages
-//!   weigh readings differently.
+//!   weigh readings differently. A track that is so much faster than the others that its times would
+//!   multiply the record, such as the log of a power meter, is not on that axis. There CapFrameX gets
+//!   the mean of its readings since the time before. `NativeTracks`, which it skips, has all of them.
 //! - **PMD power** starts with the first frame. Tracks that are not evenly spaced by whole
 //!   milliseconds are ordinary sensors.
 //! - **Text.** A creation date has to be in ISO 8601, a version two to four numbers and a present
 //!   mode one of PresentMon's.
+//! - **Depth.** Its reader takes JSON up to a depth of [`CAPFRAMEX_DEPTH`].
+//!
+//! [`SOURCES`]: crate::edit::SOURCES
 
 use crate::model::{Metadata, Session, StreamId};
 use anyhow::{Context, Result};
@@ -143,6 +154,26 @@ const INFO: [&str; 17] = [
 /// record a session came from.
 const IDENTITY: [&str; 3] = ["AppVersion", "Id", "Hash"];
 
+/// The arrays of a record with a number for every frame. Booleans count as numbers.
+const CAPTURE_NUMBERS: [&str; 16] = [
+    "TimeInSeconds",
+    "MsBetweenPresents",
+    "MsInPresentAPI",
+    "MsBetweenDisplayChange",
+    "MsUntilRenderComplete",
+    "MsUntilDisplayed",
+    "QPCTime",
+    "PresentMode",
+    "AllowsTearing",
+    "SyncInterval",
+    "Dropped",
+    "PcLatency",
+    "AnimationError",
+    "GpuActive",
+    "CpuActive",
+    "LayerIndex",
+];
+
 /// The present modes 1 to 9 of a record, as PresentMon spells them. 0 is an unknown one.
 const PRESENT_MODES: [&str; 9] = [
     "Hardware: Legacy Flip",
@@ -168,6 +199,13 @@ const TICKS_PER_MS: f64 = 10_000.0;
 const NATIVE: &str = "Native";
 /// The member with the runs that are not in `Runs`, in their order. See [`legacy_runs`].
 const STREAMS: &str = "NativeStreams";
+/// The member of a run with the sensors that are too fast for the time axis of a record: a list of
+/// [`OwnClock`].
+const TRACKS: &str = "NativeTracks";
+
+/// How deep arrays and objects may lie inside each other for CapFrameX. That is the limit of
+/// Newtonsoft.Json, which counts the members it skips as well.
+const CAPFRAMEX_DEPTH: usize = 64;
 
 /// What a record cannot say about a session.
 #[derive(Serialize, Deserialize)]
@@ -219,6 +257,16 @@ struct RunDetails {
     extras: Metadata,
 }
 
+/// Sensors that were read together, with every time and every reading. Their names and units are in
+/// `SensorData2`, where they have the same keys.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct OwnClock {
+    /// On the clock of the run.
+    times: reader::Numbers,
+    values: BTreeMap<String, reader::Numbers>,
+}
+
 /// All frames of an array (`true`) or the numbers of some.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
@@ -242,9 +290,15 @@ pub fn read<R: Read>(mut input: R) -> Result<Session> {
 /// Writes a session as a record that CapFrameX opens. See the [module](self) for its limits.
 ///
 /// Nothing is written if the session has no frames, which CapFrameX could not open, or a frame has
-/// no time.
+/// no time. Whether the text fits into the limits of a reader is for [`check`] to say.
 pub fn write<W: Write>(mut output: W, session: &Session) -> Result<()> {
     writer::session(&mut output, session)
+}
+
+/// Fails if [`read`] would refuse this text of a session, or CapFrameX if it is meant to open it.
+/// It only looks at the shape of the text, since there may be no memory for the whole twice.
+pub(crate) fn check(text: &[u8], session: &Session, for_capframex: bool) -> Result<()> {
+    reader::check(text, session, for_capframex)
 }
 
 /// The unit of a sensor type. CapFrameX stores the type alone.

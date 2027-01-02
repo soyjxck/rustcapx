@@ -17,7 +17,7 @@ The DLLs in this kit have no reason to be in a third-party game's folder. Do not
 
 ## Upgrading an integration
 
-Version 0.5.0 changes the names of the libraries and their exported functions. Renaming an old DLL leaves its exported names unchanged. Rebuild your application with the matching kit.
+If upgrading from RustCap, version 0.5.0 changed the names of the libraries and their exported functions. Renaming an old DLL leaves its exported names unchanged. Rebuild your application with the matching kit.
 
 - **Rust** — Update the dependency and imports to `rustcapx`.
 - **C and C++** — Include `rustcapx_host.h`, update calls to `rustcapx_host_…` and constants to `RUSTCAPX_HOST_…`, then link `rustcapx_host.dll.lib`. Ship the matching `rustcapx_host.dll`.
@@ -31,7 +31,7 @@ The default `Policy::Cadence` keeps an absolute schedule. A late release can lea
 
 To measure an uncapped interval in the C or C++ host, call `rustcapx_host_pacer_set_enabled(pacer, 0)` and continue calling `rustcapx_host_pacer_wait` once per frame. Set it to `1` to resume pacing at the saved rate. Each mode change clears the interval clock. Ignore the first all-zero sample after a change. Link and deploy the matching header, import library and DLL together.
 
-In a Rust project using the source distribution, the library dependency can be declared with `rustcapx = { path = "path/to/rust", default-features = false }` for the limiter alone. Turn on the `desktop` feature to use the HUD renderer.
+In a Rust project using the source distribution, the library dependency can be declared with `rustcapx = { path = "path/to/rust", default-features = false }` for the limiter alone. Turn on the `hud` feature to draw the HUD without linking the GPUI desktop.
 
 ```rust
 fn submit_frames(mut present: impl FnMut(), frames: usize) -> anyhow::Result<()> {
@@ -62,7 +62,17 @@ Open the simulation in **Compare** and choose **Present**. The timer probe measu
 
 ## Build from source
 
-Run in the source root using the Windows x64 Rust MSVC toolchain, SDK and Python 3.11 or newer. The build below uses cached dependencies. Set `$portableZip` to the path from the first command and `$kitZip` to the path from the second.
+Use Rust 1.100 or newer for Windows x64 MSVC, the Windows SDK and Python 3.11 or newer. The developer kit archive depends on the [Windows desktop notice inventory](REDISTRIBUTION.md). To build the libraries locally and run the CPU-only C and C++ checks, open an x64 Visual Studio developer shell at the source root.
+
+```powershell
+cargo fetch --locked --target x86_64-pc-windows-msvc
+cargo build --locked -j 1 -p rustcapx-host -p rustcapx-vulkan-pacer
+python -B -X utf8 rust/tools/developer_kit.py --check-debug-host
+```
+
+### Packaging a reviewed revision
+
+These archive steps require a matching desktop inventory and cached dependencies. Set `$portableZip` to the path from the first command and `$kitZip` to the path from the second.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File rust\package.ps1 -Offline
@@ -72,6 +82,6 @@ python -B -X utf8 rust/tools/developer_kit.py --verify $kitZip
 
 Every build uses a new directory in `target`. The verifier checks the ZIP and sidecar, hashes, expected source files, target architecture, linked file version and type, named exports and static imports without loading either DLL. These checks detect inconsistencies. A user with write access to both a ZIP and its checksum can change both. This local preview has no publisher signature or hardware qualification.
 
-In an x64 Visual Studio developer shell, add `--check-host` to the build command to compile and run the ABI checks as both C and C++. This also runs a 13-frame CPU example. Only the host DLL built in that invocation is used. The check never registers a layer or starts Vulkan. The kit’s `BUILD.json` records a successful run as `host_abi_checked: true`. This is build information, with the same trust limits as the other unsigned metadata. For the equivalent development check from a local checkout, run `python -B -X utf8 rust/tools/developer_kit.py --check-debug-host`.
+In an x64 Visual Studio developer shell, add `--check-host` to the build command to compile and run the ABI checks as both C and C++. This also runs a 13-frame CPU example. Only the host DLL built in that invocation is used. The check never registers a layer or starts Vulkan. The kit’s `BUILD.json` records a successful run as `host_abi_checked: true`. This is build information, with the same trust limits as the other unsigned metadata.
 
 The kit includes the app’s license inventory, Rust standard library notices, the SDK build’s dependency list and additional notices for the libraries. `THIRD-PARTY-LICENSES.txt` retains the historical CapFrameX notices and PresentMon credits. Keep the loader header credits in `vulkan-pacer/README.md` and the Apache terms in `notices/vulkan-headers-LICENSE.txt` with the Vulkan layer. Redistribution review remains open.

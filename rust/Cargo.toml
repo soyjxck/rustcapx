@@ -1,8 +1,8 @@
 [package]
 name = "rustcapx"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.100"
 publish = false
 license = "MIT"
 description = "Frame capture, timing analysis, cooperative frame pacing and a Windows overlay"
@@ -11,10 +11,15 @@ autobins = false
 
 [features]
 default = ["desktop"]
+hud = ["dep:epaint", "dep:emath", "dep:png", "dep:base64"]
 desktop = [
-    "dep:eframe", "dep:egui", "dep:png", "dep:base64",
+    "hud",
+    "dep:gpui", "dep:gpui_platform_windows", "dep:raw-window-handle",
+    "dep:unicode-segmentation", "dep:image",
     "dep:windows", "dep:windows-core",
 ]
+# The offscreen renderer of examples/desktop_preview.rs. No program of a release turns it on.
+preview = ["desktop", "gpui/test-support", "gpui_platform_windows/test-support"]
 
 [dependencies]
 anyhow = "1.0"
@@ -28,10 +33,15 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10.9"
 tempfile = "3.27"
 png = { version = "0.18", optional = true }
-egui = { version = "0.33.3", optional = true }
-eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "glow", "x11"], optional = true }
+epaint = { version = "0.33.3", features = ["default_fonts"], optional = true }
+emath = { version = "0.33.3", optional = true }
+gpui = { optional = true, git = "https://github.com/soyjxck/gpui", tag = "v0.3.0-hibiki.1", default-features = false, features = ["image"] }
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = { version = "0.6", optional = true }
+unicode-segmentation = { version = "1", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+gpui_platform_windows = { optional = true, git = "https://github.com/soyjxck/gpui", tag = "v0.3.0-hibiki.1", default-features = false, features = ["d3d11"] }
 libloading = "0.8.9"
 windows = { version = "0.62.2", optional = true, features = [
     "Graphics_Capture",
@@ -57,6 +67,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Media_Audio",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Xps",
     "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_Diagnostics_Etw",
@@ -76,6 +87,14 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# GPUI's simulated windows bring in packages such as proptest that a release neither needs nor
+# has notices for. Keep test-support out of [dependencies].
+[dev-dependencies]
+gpui = { git = "https://github.com/soyjxck/gpui", tag = "v0.3.0-hibiki.1", default-features = false, features = ["test-support"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+gpui_platform_windows = { git = "https://github.com/soyjxck/gpui", tag = "v0.3.0-hibiki.1", default-features = false, features = ["test-support"] }
+
 [[bin]]
 name = "rustcapx"
 path = "src/main.rs"
@@ -92,9 +111,9 @@ path = "src/rustcapx_mcp.rs"
 [[example]]
 name = "hud_cost"
 path = "examples/hud_cost.rs"
-required-features = ["desktop"]
+required-features = ["hud"]
 
 [[example]]
 name = "desktop_preview"
 path = "examples/desktop_preview.rs"
-required-features = ["desktop"]
+required-features = ["preview"]

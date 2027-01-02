@@ -1,6 +1,39 @@
 # Reviewing a RustCapX distribution
 
-**Redistribution remains open.** Keep the review with the SHA-256 of each archive. Recheck
+The 0.6.0 desktop uses GPUI on Windows x64 MSVC. The notice inventory covers
+the default release features of the desktop, CLI and MCP server. It does not cover
+the test harness, the development preview renderer, GNU/LLVM or other platforms.
+Each unsigned ZIP still needs verification against the actual build. The automated
+checks never grant approval to redistribute a build or sign it.
+
+## GPUI package inputs
+
+- [The source policy](SOURCE_BUNDLE.md#build-the-extracted-copy) pins the Git sources.
+  The [inventory](notices/windows.json) covers 281 registry archives and 12 Git
+  packages. Cargo also locks `gpui_bench_metrics` for test support. A release
+  rejects `test-support` on GPUI. The preview example requires `--features preview`.
+- The seventh column of `DEPENDENCIES.tsv` is Cargo's full `source` ID.
+  Registry keys use `name version`. Git keys use `name version (source)`, including
+  the requested tag or revision and resolved commit. This distinguishes the two
+  `async-task 4.8.0` packages. Each Git review row carries its source ID.
+- The package builder compares compiler artifacts and build roles to the inventory.
+  It checks app input paths, all three executable headers and imported DLLs.
+  GPUI introduces Direct3D 11, DXGI, DirectComposition, DirectWrite, Windows
+  Imaging Component, UI Automation and the Windows property system. A new import,
+  linked native library or changed dependency needs a fresh review.
+- The offline audit resolves GPUI workspace license links from the pinned Git
+  objects. The Windows builder resolves link stubs within the checkout and checks
+  the resulting text against the same hash. Both include the Zed Industries
+  Apache license and retain the MIT credits for [isahc](notices/isahc-LICENSE.txt),
+  [rust-glass](notices/rust-glass-LICENSE.txt),
+  [Slug](notices/slug-LICENSE-MIT.txt) and [Windows Terminal](notices/windows-terminal-LICENSE.txt).
+  The editor and UI helpers retain [RustBurner’s MIT notice](notices/RustBurner-MIT.txt),
+  including the Afterglow contributors credit.
+- For old archives use the exact checkout, inventory and verifier that built them.
+  The 0.5.1 inventory covered egui and eframe. That version's EGL and WGL notices,
+  fallback icon change notice and GNU/LLVM import substitutions do not apply to GPUI.
+
+Keep the review with the SHA-256 of each archive. Recheck
 the hash after rebuilding, signing or changing notices. Record which build you reviewed,
 who checked it, the license choices and evidence, and which issues still need a decision.
 
@@ -25,31 +58,45 @@ authenticates the publisher or grants permission to ship.
 | Check | Limit |
 | --- | --- |
 | ZIP members, sidecar and every internal checksum, plus byte comparisons of `LICENSE` and `Cargo.lock` with this checkout | Anyone replacing the ZIP could also replace the checksums. Use the separate verifier for executables and the source fingerprint. |
-| All 163 rows in [the reviewed Windows inventory](notices/windows.json), including 137 program dependencies and 26 build-only dependencies. Each name, version, role, declared license, repository and locked archive checksum must match. | The inventory covers this x64 desktop configuration. Other targets and features need their own review. Compilation alone cannot establish what the linker retained. |
-| Every one of the 440 labels must have its reviewed SHA-256 after CRLF normalization and trimming outer whitespace. Identical texts may share a block. Dropping both a TSV entry and its notice still fails. | Source ranges identify reviewed excerpts. A scan for conventional filenames cannot find every embedded work. Reinspect source and generated code on changes. |
-| Pinned upstream supplements, the [Host Grotesk notice](fonts/OFL-HostGrotesk.txt), four egui font notices, EGL and WGL headers and the eframe change notice | The Rust standard library HTML gets marker checks only. Compare it with the exact compiler used. |
+| All 293 rows in [the reviewed Windows inventory](notices/windows.json), including 257 program dependencies and 36 build-only dependencies. Each name, version, role, declared license, repository and locked source identity or archive checksum must match. | The inventory covers this x64 desktop configuration. Other targets and features need their own review. Compilation alone cannot establish what the linker retained. |
+| Every one of the 812 labels must have its reviewed SHA-256 after CRLF normalization and trimming outer whitespace. Identical texts may share a block. Dropping both a TSV entry and its notice still fails. | Source ranges identify reviewed excerpts. A scan for conventional filenames cannot find every embedded work. Reinspect source and generated code on changes. |
+| Pinned upstream supplements, the [Host Grotesk notice](fonts/OFL-HostGrotesk.txt), four epaint font notices and GPUI shader credits | The Rust standard library HTML gets marker checks only. Compare it with the exact compiler used. |
 | Six expected TrueType files inside `rustcapx.exe`. The two Host Grotesk instances must match this checkout. Four egui fonts must match pinned SHA-256 hashes. | This checks for the expected bytes. It cannot rule out additional fonts or artwork, or tell which assets appear on screen. |
-| Recognizable text for every declared alternative and one recorded selection per required group. Unexpected terms, changed fonts and additional reported static libraries stop the check. | The checks cover the known expressions in this build. They cannot interpret arbitrary SPDX or determine compliance. |
+| Recognizable text for each available alternative and one recorded selection per required group. Unexpected terms, changed fonts and additional reported static libraries stop the check. | The checks cover the known expressions in this build. They cannot interpret arbitrary SPDX or determine compliance. |
 
 ## Recheck the source of each notice
 
-Use a local directory containing the locked `.crate` archives. This optional, offline check
-reads the archives in memory and uses no compiler or unpacked source tree.
+Run from a checkout with a populated Cargo cache. The first command compares
+the Windows dependency graph against the inventory without compiling. The second
+reads the locked `.crate` archives in memory and uses Git to read the pinned
+commits from the same Cargo home's local object databases. Both run offline.
 
 ```powershell
-$cache = Join-Path $HOME '.cargo/registry/cache/index.crates.io-1949cf8c6b5b557f'
-python -B -X utf8 rust/tools/review_licenses.py --cache $cache
-python -B -X utf8 rust/tools/review_licenses.py --cache $cache --llvm-mingw
+python -B -X utf8 rust/tools/review_licenses.py --pending
+python -B -X utf8 rust/tools/review_licenses.py --cache
 ```
+
+The dependency check ignores build-only edges from crates without a build script. For example, `derive_more-impl 2.1.1` declares a build dependency on `rustc_version` but disables its build script. The package script separately requires an exact match against the compiler artifacts.
+
+Use `--pending --drafts` to obtain unapproved rows for new dependencies. Inspect
+source and notices before filling in selections and evidence. An inventory row
+must name every applicable supplement and every reviewed source excerpt.
+To inspect a different Cargo home, set `CARGO_HOME` before running the commands.
 
 The checker compares archive hashes with the Windows inventory and `Cargo.lock`, reads
 the published metadata, license files and reviewed line ranges, and checks the four font
 files. In `DEPENDENCIES.tsv`, `#Lx-Ly` means lines x through y inclusive, starting at one.
 The [supplement manifest](notices/manifest.json) records the exact URL and SHA-256 of each
 local text. `repo/` entries come from the parent workspace at the revision recorded in
-`.cargo_vcs_info.json`. For `component/` entries, `evidence` identifies the parent crate's
+`.cargo_vcs_info.json` or the Git source ID. For `component/` entries, `evidence` identifies the parent crate's
 reference to a separate work. The URL pins the notice revision, including a line range
 for an excerpt. Only some references specify the exact original revision.
+
+The [seahash 4.1.0 archive](https://gitlab.redox-os.org/redox-os/seahash/-/tree/94b632aeac099031c373599313d5b5f0acbbaec0)
+declares MIT and omits a license file. The
+[upstream correction](https://gitlab.redox-os.org/redox-os/seahash/-/commit/3088c5c912b70b586d27bf553fbe964e025a2c89)
+adds its text. Both commits have identical `Cargo.toml` bytes. Both revision IDs
+and the corrected text digest are pinned for this package alone.
 
 On upgrades, compare the compiled rows with the previous inventory, inspect new files,
 source headers, embedded data, enabled features and build scripts, then review each
@@ -60,34 +107,38 @@ Run both checks for the updated build. Keep the review with the matching source 
 ## License selections and attributions
 
 The `selected` field in [windows.json](notices/windows.json) records the choice for each
-crate. The build uses Apache-2.0 wherever offered except for `clap` and `clap_builder`
-(MIT, matching their source headers) and `moxcms` and `pxfm` (BSD-3-Clause, with the dated
-source notices). The Unlicense/MIT alternatives use MIT. Single terms are unchanged.
-The ZIP keeps all the offered texts. For combined terms keep the following together.
+crate. The default choice is Apache-2.0 when offered. Exceptions include MIT for
+`clap`, `clap_builder`, `etagere` and the two Lyon packages, BSD-3-Clause for
+`moxcms` and `pxfm`, CC0-1.0 for `dunce` and Zlib for `zune-inflate`.
+The `no_text` field names alternatives for which upstream did not include a full
+license. A selected license cannot appear there. Single terms are unchanged.
+For combined terms keep the following together.
 
 | Crate | Selected terms and additional evidence |
 | --- | --- |
-| `dpi` | Apache-2.0 and MIT, including `LICENSE-LIBM-MIT` and the `src/libm.rs` credits |
 | `encoding_rs` | Apache-2.0 and BSD-3-Clause, including the WHATWG notice |
 | `unicode-ident` | Apache-2.0 and Unicode-3.0 |
 | `epaint_default_fonts` | Apache-2.0, OFL-1.1 and Ubuntu-font-1.0, plus the individual font notices below |
 
-The 24 MIT blocks without a copyright line have separate `mit_evidence` entries. Twenty-one
-include the published `Cargo.toml` authors field. This identifies package authors only.
-`pin-project-lite` and `serde_json` publish no authors field, so the package preserves
-their original manifest sections and selects Apache-2.0. The remaining block is the
-`tectonic_cfg_support` MIT text in `cfg_aliases/NOTICES.md`. The [cited macro source](https://github.com/tectonic-typesetting/tectonic/blob/f2439b936470ad27bdf92882064bc4702ee01899/cfg_support/src/lib.rs#L1-L2)
-supplies the Tectonic Project credit. None of these additions changes the original grants.
+There are 53 `mit_evidence` entries for MIT blocks without copyright lines.
+Forty-six include the published `Cargo.toml` authors field. This identifies
+package authors only. The other seven have no authors field. They preserve
+original manifest excerpts and select Apache-2.0. The grants remain unchanged.
 
 The component selections in [manifest.json](notices/manifest.json) apply alongside the
 crate selections. In particular, keep the following evidence with the ZIP.
 
+- The [GPUI HTTP client](https://github.com/soyjxck/gpui/blob/dde808e1b48e916968a8e87d6299a87b57ff9852/crates/http_client/src/async_body.rs#L12-L13)
+  credits [isahc’s `AsyncBody` implementation](https://github.com/sagebind/isahc/blob/5c533f1ef4d6bdf1fd291b5103c22110f41d0bf0/src/body/mod.rs).
+  The ZIP retains those two lines and [Stephen M. Coakley’s MIT notice](notices/isahc-LICENSE.txt)
+  from the cited revision.
 - `serde_json 1.0.157` enables the `lexical` parser through `float_roundtrip`. Its
   `src/lexical/mod.rs` header credits Alexander Huszagh and offers the same alternatives.
   The selection is Apache-2.0. The documentation macro in `image 0.25.10` credits
   Guillaume Gomez. Its source excerpt travels with the [doc-comment MIT text](notices/doc-comment-LICENSE.txt)
-  even though the macro is for documentation. Recheck the JPEG module's separate
-  notice if enabling that codec. This Windows build uses the PNG feature.
+  even though the macro is for documentation. GPUI also pulls in image codecs. See the
+  `zune-jpeg` stb_image credit, the Zlib notice for `zune-inflate` and the
+  NeuQuant and Piston notices in `color_quant`.
 - The subpixel binning code in `epaint 0.33.3` credits
   [cosmic-text](https://github.com/pop-os/cosmic-text/blob/974ddaed96b334f560b606ebe5d2ca2d2f9f23ef/src/glyph_cache.rs).
   The ZIP includes the reference at `src/text/font.rs` lines 60–61 and
@@ -102,11 +153,10 @@ crate selections. In particular, keep the following evidence with the ZIP.
   that text verbatim and the package author metadata in their separate entries.
   [Victor Zverovich's MIT notice](notices/zmij-cpp-LICENSE.txt) applies to the
   [C++ source](https://github.com/vitaut/zmij/blob/b32688a1849d1b8f092c1740c61a6b05ea4679ae/LICENSE).
-- `winit` and `cursor-icon` carry the W3C license, short notices and original document
-  references from their keyboard and cursor headers. Other retained credits include
-  the `tracing-core` spin license, the joint `memoffset` raw-field MIT header and
-  `clap_builder`'s textwrap and vec-map sources. Keep the distinction between a
-  pinned notice revision and the version from which a contributor took code.
+- The AccessKit packages carry the workspace texts and [Chromium BSD notice](notices/accesskit-LICENSE-CHROMIUM.txt).
+  The inventory also preserves queue source headers in `futures-channel`, Sun and
+  FreeBSD credits in `libm`, the Adobe glyph list in `read-fonts`, the regular
+  expression excerpt in `schemars` and `clap_builder`'s textwrap and vec-map references.
 
 ### Source references without a version
 
@@ -154,7 +204,7 @@ portable desktop ZIP omits the layer.
 
 ## Embedded fonts and graphics
 
-The desktop [adds two Host Grotesk faces](src/desktop/theme/typefaces.rs) to egui's defaults.
+The desktop embeds two Host Grotesk faces for GPUI and four fonts for the software HUD.
 Keep the [static instance details](fonts/README.md) with the source and review the naming
 and modification conditions. The other four fonts come from `epaint_default_fonts 0.33.3`.
 In `THIRD-PARTY-LICENSES.txt`, find the following entries under that crate's name.
@@ -173,26 +223,13 @@ then update [the packager](package.ps1) and [the verifier](tools/verify_package.
 Recheck any repackaged copy for user-visible credits. Older ZIPs without these headers fail
 the current checks.
 
-The Windows build generates bindings through `glutin_egl_sys` and `glutin_wgl_sys`.
-Alongside the gl-rs Apache license, the packager includes the permission notice from
-`khronos_api 3.1.0, api_egl/api/egl.xml` and the Apache header from
-`khronos_api 3.1.0, api/xml/wgl.xml`. Check the selected registries again if the target,
-extensions or graphics backend change.
-
-The portable packaging step omits `eframe 0.33.3`'s fallback `data/icon.png` and disables
-its fallback path. RustCapX [sets its own window icon](src/desktop/startup.rs). Keep the
-eframe workspace licenses and the change notice in both `THIRD-PARTY-LICENSES.txt`
-and `BUILD-INFO.txt`. The executable verifier checks for the original fallback PNG.
-
 ## Choose the Windows runtime
 
-Check the exact `Target` line of `BUILD-INFO.txt` before reviewing the package. A verifier
-uses the [MSVC inventory](notices/windows.json) for the default build. For the optional
-`x86_64-pc-windows-gnullvm` build it [replaces one Windows import library](notices/gnullvm.json).
-Both inventories use the same Cargo lockfile. The two commands above check each cache inventory
-separately. Reviewing a ZIP selects its matching inventory automatically.
+The current verifier accepts the GPUI inventory for Windows x64 MSVC only.
+Check the exact `Target` line of `BUILD-INFO.txt`. The legacy GNU/LLVM import
+library replacement requires the older lockfile and inventory.
 
-The [LLVM-MinGW build](PACKAGING.md#build-the-zip) uses the Windows Universal CRT via
+The legacy LLVM-MinGW build uses the Windows Universal CRT via
 system imports. It still needs startup objects and compiler runtime code. The packager
 pins the three startup objects, MinGW support libraries, compiler builtins, unwind library
 and both UCRT import archives. In this toolchain the `libmsvcrt.a` and `libucrt.a` files

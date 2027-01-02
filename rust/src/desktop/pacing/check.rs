@@ -1,9 +1,10 @@
 //! Check the rate observed in a recording independently of the timer simulator.
 //! Use disjoint spans of complete intervals. Never bridge missing data, round a
 //! fractional target to an integer, or imply that a particular limiter ran.
-use super::super::{records, theme::*};
+use super::{Desktop, caption};
+use crate::desktop::{records, series, ui::*};
 use crate::model::Session;
-use egui::Ui;
+use gpui::{Context, Div, prelude::*};
 use std::sync::{Arc, Weak};
 
 #[derive(Default, Debug)]
@@ -59,59 +60,119 @@ impl Checked {
     }
 }
 
-pub(super) fn draw(
-    ui: &mut Ui,
-    session: &Arc<Session>,
-    index: usize,
-    target: f64,
-    check: &mut Option<Checked>,
-) {
-    ui.collapsing("Check a recorded frame limit", |ui| {
-        let run = &session.runs[index];
-        let pal = colors(ui);
-        let paced = run.sensors.iter().any(|s| s.key == "wait_ms" && s.name == "Pacing Wait");
-        ui.horizontal_wrapped(|ui| {
-            section(ui, if paced { "Pacer release rate" } else { "Present rate" });
-            badge(ui, &format!("{target:.4} FPS"), pal.trace);
-            small(ui, format!("Full run  ·  {}  ·  {}", records::display_name(session), records::run_label(run, index)));
-        });
-        if run.is_synthetic() {
-            small(ui, "Open a game recording in Analysis first. A simulation cannot verify a game limit.");
-        } else if ui.add(secondary("Check this run")).clicked() {
-            *check = Some(Checked {
-                source: Arc::downgrade(session),
-                index,
-                target,
-                rate: measure(run.frames.iter().map(|f| f.present_ms), target),
-                losses: super::super::series::losses(session, session.metadata.get("capture").unwrap_or(&serde_json::Value::Null)),
-            });
-        }
-        if let Some(checked) = check.as_ref().filter(|c| c.current(session, index, target)) {
-            let r = &checked.rate;
-            if r.blocks > 0 {
-                ui.horizontal_wrapped(|ui| {
-                    badge(ui, &format!("{} of {} above target +1%", r.above, r.blocks),
-                        if r.above == 0 { pal.neutral } else { pal.gold });
-                    small(ui, format!("{} within ±1%  ·  {} below  ·  Fastest block {:.2} FPS",
-                        r.blocks - r.above - r.below, r.below, r.peak));
-                });
-                small(ui, format!("{} of {} intervals covered by complete blocks  ·  {} intervals over 1% shorter than budget", r.included, r.valid, r.early));
-            } else {
-                ui.colored_label(pal.gold, "Need a continuous second of usable intervals.");
-            }
-            for reason in &checked.losses {
-                ui.colored_label(pal.gold, format!("Unreliable recording · {reason}"));
-            }
-            if r.missing != 0 || !session.warnings.is_empty() {
-                ui.colored_label(pal.gold, format!("{} missing or invalid intervals  ·  {} recording warnings. Check the source before comparing.",r.missing,session.warnings.len()));
-            }
-            if (1..5).contains(&r.blocks) {
-                small(ui, "Short sample. Record a longer repeatable scene.");
-            }
-        }
-        small(ui, "Each block ends at the first complete interval reaching one second. Gaps reset the block. Short bursts may average out. A slower game can stay under target even without a limiter.");
-        small(ui, "For other games on NVIDIA, choose the game under Manage 3D settings → Program Settings → Max Frame Rate in NVIDIA Control Panel. Use one limiter at a time. RustCapX leaves driver settings unchanged.");
+fn check_current(app: &mut Desktop) {
+    let session = &app.selected().data;
+    let index = app.current.run;
+    let run = &session.runs[index];
+    if run.is_synthetic() {
+        return;
+    }
+    let target = app.prefs.target;
+    app.pacer.check = Some(Checked {
+        source: Arc::downgrade(session),
+        index,
+        target,
+        rate: measure(run.frames.iter().map(|f| f.present_ms), target),
+        losses: series::losses(
+            session,
+            session
+                .metadata
+                .get("capture")
+                .unwrap_or(&serde_json::Value::Null),
+        ),
     });
+}
+
+pub(super) fn draw(app: &Desktop, cx: &mut Context<Desktop>) -> Div {
+    let record = app.selected();
+    let session = &record.data;
+    let index = app.current.run;
+    let run = &session.runs[index];
+    let target = app.prefs.target;
+    let pal = colors(cx);
+    let lang = app.prefs.language;
+    let paced = run
+        .sensors
+        .iter()
+        .any(|s| s.key == "wait_ms" && s.name == "Pacing Wait");
+    let mut header = row()
+        .flex_wrap()
+        .child(heading(
+            if paced {
+                lang.text("Pacer release rate")
+            } else {
+                lang.text("Present rate")
+            },
+            pal,
+        ))
+        .child(label(
+            format!("{} FPS", crate::desktop::settings::rate_text(target)),
+            14.,
+            pal.accent,
+        ));
+    if !run.is_synthetic() {
+        header = header.child(button(
+            "pace-check-run",
+            lang.text("Check this run"),
+            false,
+            true,
+            cx,
+            check_current,
+        ));
+    }
+    let mut body = col().gap_1().child(header).child(caption(
+        lang.message(
+            "Full run  ·  {}",
+            [records::comparison_label(record, index)],
+        ),
+        pal,
+    ));
+    if run.is_synthetic() {
+        body = body.child(caption(
+            lang.text(
+                "Open a game recording in Analysis first. A simulation cannot verify a game limit.",
+            ),
+            pal,
+        ));
+    } else if let Some(checked) = app
+        .pacer
+        .check
+        .as_ref()
+        .filter(|c| c.current(session, index, target))
+    {
+        let r = &checked.rate;
+        if r.blocks > 0 {
+            body = body
+                .child(row().flex_wrap()
+                    .child(label(lang.message("{} of {} above target +1%", [r.above.to_string(), r.blocks.to_string()]), 13., if r.above == 0 { pal.green } else { pal.gold }))
+                    .child(caption(lang.message("{} within ±1%  ·  {} below  ·  Fastest block {} FPS", [(r.blocks - r.above - r.below).to_string(), r.below.to_string(), format!("{:.2}",r.peak)]), pal)))
+                .child(caption(lang.message("{} of {} intervals covered by complete blocks  ·  {} intervals over 1% shorter than budget", [r.included.to_string(), r.valid.to_string(), r.early.to_string()]), pal));
+        } else {
+            body = body.child(label(
+                lang.text("Need a continuous second of usable intervals."),
+                13.,
+                pal.gold,
+            ));
+        }
+        for reason in &checked.losses {
+            body = body.child(label(
+                lang.message("Unreliable recording · {}", [reason.to_owned()]),
+                13.,
+                pal.gold,
+            ));
+        }
+        if r.missing != 0 || !session.warnings.is_empty() {
+            body = body.child(label(lang.message("{} missing or invalid intervals  ·  {} recording warnings. Check the source before comparing.",[r.missing.to_string(),session.warnings.len().to_string()]), 13., pal.gold));
+        }
+        if (1..5).contains(&r.blocks) {
+            body = body.child(caption(
+                lang.text("Short sample. Record a longer repeatable scene."),
+                pal,
+            ));
+        }
+    }
+    body.child(caption(lang.text("Each block ends at the first complete interval reaching one second. Gaps reset the block. Short bursts may average out. A slower game can stay under target even without a limiter."), pal))
+        .child(caption(lang.text("For other games on NVIDIA, choose the game under Manage 3D settings → Program Settings → Max Frame Rate in NVIDIA Control Panel. Use one limiter at a time. RustCapX leaves driver settings unchanged."), pal))
 }
 
 #[cfg(test)]
@@ -158,6 +219,37 @@ mod tests {
             60.,
         );
         assert_eq!((r.missing, r.valid, r.blocks), (4, 5, 0));
+    }
+
+    #[test]
+    fn check_action_uses_the_current_run_and_excludes_simulations() {
+        use crate::model::{Frame, Run};
+        let mut app = Desktop::default();
+        let simulated = crate::pace_lab::Trial::new(100., &[10.; 100]).unwrap();
+        app.open_session(simulated.comparison()).unwrap();
+        check_current(&mut app);
+        assert!(app.pacer.check.is_none());
+
+        let run = Run {
+            frames: vec![
+                Frame {
+                    present_ms: Some(10.),
+                    ..Frame::default()
+                };
+                200
+            ],
+            ..Run::default()
+        };
+        app.open_session(Session {
+            runs: vec![run],
+            ..Session::default()
+        })
+        .unwrap();
+        app.set_reference_fps(100.).unwrap();
+        check_current(&mut app);
+        let checked = app.pacer.check.as_ref().unwrap();
+        assert!(checked.current(&app.selected().data, app.current.run, 100.));
+        assert_eq!((checked.rate.blocks, checked.rate.above), (2, 0));
     }
 
     #[test]

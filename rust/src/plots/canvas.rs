@@ -1,427 +1,322 @@
-//! What the charts share: their place on the page, the plot area with its labels, and tooltips.
-
-use std::sync::Arc;
-
-use egui::emath::GuiRounding as _;
-use egui::{
-    Align2, Color32, FontId, Galley, Id, LayerId, Order, Painter, Pos2, Rangef, Rect, Stroke,
-    StrokeKind, Ui, Vec2, pos2, vec2,
+use super::scale::{self, Axis, Sample};
+use crate::desktop::ui::Palette;
+use gpui::{
+    AnyElement, App, Bounds, Context, Div, Hsla, MouseButton, MouseUpEvent, PathBuilder, Pixels,
+    Point, TextAlign, Window, div, fill, point, prelude::*, px, size,
 };
+use std::{cell::Cell, rc::Rc};
 
-use super::is_light;
-use super::scale::{self, Axis};
-use crate::palette::{Palette, colors};
+/// The height of the window that the heights of the charts are made for, the one it opens with.
+const USUAL_WINDOW: f32 = 852.;
 
-/// The width of a chart whose layout offers an unlimited one.
-const UNBOUNDED_WIDTH: f32 = 640.0;
-
-/// The space between two labels, and between a label and what it stands beside.
-const LABEL_GAP: f32 = 8.0;
-
-/// The length of the marks below the plot.
-const TICK: f32 = 4.0;
-
-pub(super) fn label_font() -> FontId {
-    FontId::proportional(12.0)
+/// A chart of a page. A large window makes it higher and a small one lower, so that it does not
+/// become a strip across a wide screen or push everything else out of a low one.
+#[derive(IntoElement)]
+pub(crate) struct Fitted {
+    height: f32,
+    chart: AnyElement,
 }
 
-fn value_font() -> FontId {
-    FontId::proportional(13.0)
-}
-
-/// A line one physical pixel wide.
-pub(super) fn hairline(painter: &Painter, color: Color32) -> Stroke {
-    Stroke::new(1.0 / painter.pixels_per_point(), color)
-}
-
-/// The width the layout offers a chart.
-pub(super) fn offered_width(ui: &Ui) -> f32 {
-    let width = ui.available_width();
-    if width.is_finite() {
-        width.max(1.0)
-    } else {
-        UNBOUNDED_WIDTH
-    }
-}
-
-/// Takes the offered width at `height`, together with an id for the chart.
-///
-/// Both sizes go onto the grid egui lays widgets out on. Debug builds mark what is off it.
-pub(super) fn reserve(ui: &mut Ui, height: f32) -> (Id, Rect) {
-    let width = offered_width(ui).floor_ui();
-    ui.allocate_space(vec2(width, height.max(1.0).round_ui()))
-}
-
-/// What a chart shows in place of its data.
-pub(super) fn placeholder(ui: &Ui, chart: Rect, text: &str) {
-    ui.painter().with_clip_rect(chart).text(
-        chart.center(),
-        Align2::CENTER_CENTER,
-        text,
-        label_font(),
-        colors(ui).muted,
-    );
-}
-
-/// The width of the widest of these texts.
-pub(super) fn widest<'a>(texts: impl IntoIterator<Item = &'a Arc<Galley>>) -> f32 {
-    texts
-        .into_iter()
-        .map(|text| text.size().x)
-        .fold(0.0, f32::max)
-}
-
-/// The plot area of a chart with the value grid behind it and room for labels below it.
-pub(super) struct Canvas {
-    pub(super) plot: Rect,
-    /// Runs from the bottom of the plot to its top.
-    pub(super) values: Axis,
-    /// The colors of everything but the data. One chart never mixes those of two modes.
-    pub(super) palette: &'static Palette,
-    chart: Rect,
-    /// The height of every grid line, from the lowest value up.
-    grid: Vec<f32>,
-    /// The labels of the grid lines, none where the chart is too narrow for them.
-    labels: Vec<Arc<Galley>>,
-    /// Whether the chart is tall enough for labels below the plot.
-    has_footer: bool,
-}
-
-impl Canvas {
-    pub(super) fn new(
-        painter: &Painter,
-        palette: &'static Palette,
-        chart: Rect,
-        range: (f64, f64),
-        unit: &str,
-    ) -> Self {
-        let line = painter.fonts_mut(|fonts| fonts.row_height(&label_font()));
-        let has_footer = chart.height() >= 4.0 * line;
-        let footer = if has_footer { line + TICK + 2.0 } else { 1.0 };
-        // Half a line above the plot keeps the topmost label whole.
-        let top = chart.top() + (0.5 * line).min(0.1 * chart.height());
-        let bottom = (chart.bottom() - footer).max(top + 1.0);
-
-        let rows = ((bottom - top) / 32.0).clamp(2.0, 6.0) as usize;
-        let step = scale::nice_step(range.1 - range.0, rows);
-        let decimals = scale::decimals(step);
-        let ticks = scale::ticks(range, step);
-
-        // A narrow chart drops the unit from its labels first and then the labels.
-        let mut gutter = 0.0;
-        let mut labels = Vec::new();
-        for unit in [unit, ""] {
-            let texts: Vec<Arc<Galley>> = ticks
-                .iter()
-                .map(|tick| {
-                    let text = scale::quantity(*tick, decimals, unit);
-                    painter.layout_no_wrap(text, label_font(), palette.muted)
-                })
-                .collect();
-            let width = widest(&texts) + LABEL_GAP;
-            if width <= 0.22 * chart.width() {
-                gutter = width;
-                labels = texts;
-                break;
-            }
-        }
-
-        let left = chart.left() + gutter;
-        // The margin at the right leaves room for the last label below and for the marker.
-        let right = (chart.right() - (0.02 * chart.width()).min(6.0)).max(left + 1.0);
-        let plot = Rect::from_min_max(pos2(left, top), pos2(right, bottom))
-            .round_to_pixels(painter.pixels_per_point());
-        let values = Axis::new(range, plot.bottom(), plot.top());
-        let grid = ticks.iter().map(|tick| values.position(*tick)).collect();
+impl Fitted {
+    /// `chart` fills the room it gets, which has this height in a window of the usual size.
+    pub fn new(height: f32, chart: impl IntoElement) -> Self {
         Self {
-            plot,
-            values,
-            palette,
-            chart,
-            grid,
-            labels,
-            has_footer,
+            height,
+            chart: chart.into_any_element(),
         }
     }
+}
 
-    pub(super) fn paint_grid(&self, painter: &Painter) {
-        let palette = self.palette;
-        let across = self.plot.x_range();
-        for y in &self.grid {
-            painter.hline(across, *y, hairline(painter, palette.border));
-        }
-        painter.hline(across, self.plot.bottom(), hairline(painter, palette.axis));
-        if self.values.min < 0.0 && self.values.max > 0.0 {
-            let zero = self.values.position(0.0);
-            painter.hline(across, zero, hairline(painter, palette.axis));
-        }
-
-        // From the bottom up, leaving out what would touch the label below it.
-        let mut free = f32::INFINITY;
-        for (y, label) in self.grid.iter().zip(&self.labels) {
-            let size = label.size();
-            let top = *y - 0.5 * size.y;
-            if top + size.y <= free {
-                let left = self.plot.left() - LABEL_GAP - size.x;
-                painter.galley(pos2(left, top), label.clone(), palette.muted);
-                free = top;
-            }
-        }
+impl RenderOnce for Fitted {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let height = fitted(self.height, window.viewport_size().height.into());
+        div().w_full().h(px(height)).flex_none().child(self.chart)
     }
+}
 
-    /// How many labels there is room for below the plot.
-    pub(super) fn columns(&self) -> usize {
-        ((self.plot.width() / 72.0) as usize).clamp(1, 12)
-    }
+fn fitted(height: f32, window: f32) -> f32 {
+    (height * (window / USUAL_WINDOW).clamp(0.75, 2.5)).round()
+}
 
-    /// Where a text of this width goes below the plot: centred on `x`, but inside the chart.
-    fn footer_place(&self, x: f32, width: f32) -> Rangef {
-        let left = (x - 0.5 * width)
-            .min(self.chart.right() - width)
-            .max(self.chart.left());
-        Rangef::new(left, left + width)
-    }
+#[derive(Clone, Copy)]
+pub(crate) struct Chart {
+    pub rect: Bounds<Pixels>,
+    pub x: Axis,
+    pub y: Axis,
+}
 
-    fn footer_top(&self) -> f32 {
-        self.plot.bottom() + TICK + 2.0
-    }
-
-    /// Writes the first of `texts` that fits below the plot, centred on `x`. Returns the stretch
-    /// it takes, for [`Self::paint_footer`] to keep clear.
-    pub(super) fn paint_caption(
-        &self,
-        painter: &Painter,
-        x: f32,
-        texts: [String; 2],
-    ) -> Option<Rangef> {
-        if !self.has_footer {
+impl Chart {
+    pub fn new(bounds: Bounds<Pixels>, x: Sample, y: Sample) -> Option<Self> {
+        if bounds.size.width < px(135.) || bounds.size.height < px(56.) {
             return None;
         }
-        let ink = self.palette.text;
-        let galley = texts
-            .into_iter()
-            .map(|text| painter.layout_no_wrap(text, label_font(), ink))
-            .find(|galley| galley.size().x <= self.chart.width())?;
-        let place = self.footer_place(x, galley.size().x);
-        painter.galley(pos2(place.min, self.footer_top()), galley, ink);
-        Some(place)
+        let rect = Bounds::from_corners(
+            bounds.origin + point(px(68.), px(12.)),
+            bounds.bottom_right() - point(px(34.), px(26.)),
+        );
+        Some(Self {
+            x: Axis::new(x, rect.left().into(), rect.right().into()),
+            y: Axis::new(y, rect.bottom().into(), rect.top().into()),
+            rect,
+        })
+    }
+    pub fn at(self, x: f64, y: f64) -> Point<Pixels> {
+        point(px(self.x.position(x)), px(self.y.position(y)))
+    }
+    pub fn grid(self, unit: &str, p: Palette, w: &mut Window, cx: &mut App) {
+        let step = scale::nice_step(
+            self.y.max - self.y.min,
+            ((f32::from(self.rect.size.height) / 32.) as usize).max(2),
+        );
+        for value in scale::ticks((self.y.min, self.y.max), step) {
+            let pt = self.at(self.x.min, value);
+            w.paint_quad(fill(
+                Bounds::new(pt, size(self.rect.size.width, px(1.))),
+                p.border,
+            ));
+            let text = scale::quantity(value, scale::decimals(step), unit);
+            let line = shape(text, p.muted, w);
+            let _ = line.paint(
+                pt - point(line.width + px(7.), px(9.)),
+                px(18.),
+                TextAlign::Left,
+                None,
+                w,
+                cx,
+            );
+        }
+    }
+    pub fn ticks(self, times: bool, p: Palette, w: &mut Window, cx: &mut App) {
+        let step = if times {
+            scale::time_step
+        } else {
+            scale::nice_step
+        };
+        let step = step(
+            self.x.max - self.x.min,
+            ((f32::from(self.rect.size.width) / 100.) as usize).max(1),
+        );
+        let decimals = scale::decimals(step);
+        for x in scale::ticks((self.x.min, self.x.max), step) {
+            let text = if times {
+                scale::time_text(x, scale::uses_clock(self.x.max), decimals)
+            } else {
+                scale::quantity(x, decimals, "ms")
+            };
+            self.tick(x, text, p, w, cx);
+        }
+    }
+    pub fn tick(self, x: f64, text: String, p: Palette, w: &mut Window, cx: &mut App) {
+        let top = self.at(x, self.y.max);
+        w.paint_quad(fill(
+            Bounds::new(top, size(px(1.), self.rect.size.height)),
+            p.border.opacity(0.4),
+        ));
+        let line = shape(text, p.muted, w);
+        let pos = self.at(x, self.y.min) + point(-line.width * 0.5, px(5.));
+        let _ = line.paint(pos, px(18.), TextAlign::Left, None, w, cx);
+    }
+    pub fn highlight(self, (a, b): Sample, color: Hsla, w: &mut Window) {
+        let x0 = a.min(b).max(self.x.min);
+        let x1 = a.max(b).min(self.x.max);
+        if x1 > x0 {
+            let bounds = Bounds::from_corners(self.at(x0, self.y.max), self.at(x1, self.y.min));
+            w.paint_quad(
+                fill(bounds, color.opacity(0.14))
+                    .border_widths(px(1.))
+                    .border_color(color.opacity(0.72)),
+            );
+        }
+    }
+}
+
+fn shape(text: String, color: Hsla, w: &Window) -> gpui::ShapedLine {
+    // Track names and units can originate in CSV cells containing line breaks.
+    let text = if text.contains(['\r', '\n']) {
+        text.replace(['\r', '\n'], " ")
+    } else {
+        text
+    };
+    let mut run = w.text_style().to_run(text.len());
+    run.color = color;
+    w.text_system()
+        .shape_line(text.into(), px(11.5), &[run], None)
+}
+
+pub(crate) fn bubble(
+    rect: Bounds<Pixels>,
+    at: Point<Pixels>,
+    text: String,
+    p: Palette,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    let line = shape(text, p.text, w);
+    let width = line.width + px(18.);
+    let x = (at.x - width * 0.5)
+        .min(rect.right() - width)
+        .max(rect.left());
+    let y = if at.y > rect.top() + px(34.) {
+        at.y - px(33.)
+    } else {
+        at.y + px(6.)
+    };
+    let b = Bounds::new(point(x, y), size(width, px(26.)));
+    w.paint_quad(
+        fill(b, p.panel)
+            .corner_radii(px(5.))
+            .border_widths(px(1.))
+            .border_color(p.border),
+    );
+    let _ = line.paint(
+        b.origin + point(px(9.), px(4.)),
+        px(18.),
+        TextAlign::Left,
+        None,
+        w,
+        cx,
+    );
+}
+
+pub(crate) fn trace(points: &[Point<Pixels>], color: Hsla, w: &mut Window) {
+    let Some((&first, rest)) = points.split_first() else {
+        return;
+    };
+    if rest.is_empty() {
+        w.paint_quad(
+            fill(
+                Bounds::new(first - point(px(2.), px(2.)), size(px(4.), px(4.))),
+                color,
+            )
+            .corner_radii(px(2.)),
+        );
+        return;
+    }
+    let mut line = PathBuilder::stroke(px(1.65));
+    line.move_to(first);
+    for &at in rest {
+        line.line_to(at);
+    }
+    if let Ok(path) = line.build() {
+        w.paint_path(path, color);
+    }
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct Gesture {
+    axis: Rc<Cell<Option<Chart>>>,
+    start: Rc<Cell<Option<f32>>>,
+}
+impl Gesture {
+    pub fn clear(&self) {
+        self.axis.set(None);
+        self.start.set(None);
     }
 
-    /// Marks positions below the plot and labels them, except where a label would touch the one
-    /// before it or the `taken` stretch.
-    pub(super) fn paint_footer(
-        &self,
-        painter: &Painter,
-        labels: impl IntoIterator<Item = (f32, String)>,
-        taken: Option<Rangef>,
-    ) {
-        if !self.has_footer {
-            return;
+    pub fn selection(&self, end: Pixels) -> Option<Sample> {
+        selected(self.axis.get()?.x, self.start.get()?, end.into())
+    }
+
+    pub fn chart(&self) -> Option<Chart> {
+        self.axis.get()
+    }
+
+    pub fn paint(&self, chart: Chart, w: &mut Window, color: Hsla) {
+        self.axis.set(Some(chart));
+        if let Some(x) = self.start.get() {
+            chart.highlight(
+                (chart.x.value(x), chart.x.value(w.mouse_position().x.into())),
+                color,
+                w,
+            );
         }
-        let ink = self.palette.muted;
-        let mark = hairline(painter, self.palette.axis);
-        let bottom = self.plot.bottom();
-        let mut free = f32::NEG_INFINITY;
-        for (x, text) in labels {
-            painter.vline(x, bottom..=bottom + TICK, mark);
-            let galley = painter.layout_no_wrap(text, label_font(), ink);
-            let place = self.footer_place(x, galley.size().x);
-            let is_taken = taken.is_some_and(|taken| taken.expand(LABEL_GAP).intersects(place));
-            if place.min >= free && !is_taken {
-                painter.galley(pos2(place.min, self.footer_top()), galley, ink);
-                free = place.max + LABEL_GAP;
+    }
+}
+
+fn selected(axis: Axis, a: f32, b: f32) -> Option<Sample> {
+    let left = axis.value(a.min(b));
+    let right = axis.value(a.max(b));
+    (right > left && (axis.position(right) - axis.position(left)).abs() >= 3.)
+        .then_some((left, right))
+}
+
+/// Do not update metrics while dragging a range. Commit once, even if the
+/// mouse was released outside the plotting area.
+pub(crate) fn brush<T: 'static>(
+    id: &'static str,
+    g: &Gesture,
+    cx: &mut Context<T>,
+    apply: impl Fn(&mut T, Option<Sample>) + Copy + 'static,
+) -> gpui::Stateful<Div> {
+    let start = g.clone();
+    let finish = || {
+        let g = g.clone();
+        move |state: &mut T, event: &MouseUpEvent, w: &mut Window, cx: &mut Context<T>| {
+            if let (Some(from), Some(chart)) = (g.start.take(), g.axis.get()) {
+                if let Some(range) = selected(chart.x, from, event.position.x.into()) {
+                    apply(state, Some(range));
+                    cx.notify();
+                }
+                w.refresh();
             }
         }
-    }
-}
-
-/// One line of a tooltip.
-pub(super) struct Readout {
-    text: String,
-    is_value: bool,
-    key: Option<Color32>,
-}
-
-impl Readout {
-    /// The number the pointer asks for.
-    pub(super) fn value(text: String) -> Self {
-        Self {
-            text,
-            is_value: true,
-            key: None,
-        }
-    }
-
-    /// What the number belongs to.
-    pub(super) fn detail(text: String) -> Self {
-        Self {
-            text,
-            is_value: false,
-            key: None,
-        }
-    }
-
-    /// Puts a stroke in the color of its series in front of the line.
-    pub(super) fn keyed(mut self, color: Color32) -> Self {
-        self.key = Some(color);
-        self
-    }
-}
-
-/// Paints a tooltip beside `anchor`. It has a layer of its own above whatever the page draws after
-/// the chart, so it may leave the chart, but it stays inside the window. Long lines wrap.
-pub(super) fn paint_tooltip(ui: &Ui, id: Id, anchor: Pos2, readouts: Vec<Readout>) {
-    const PADDING: Vec2 = vec2(10.0, 7.0);
-    const SPACING: f32 = 2.0;
-    const KEY: f32 = 8.0;
-    const RADIUS: f32 = 6.0;
-
-    let palette = colors(ui);
-    let painter = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, id));
-    let window = painter.clip_rect().shrink(4.0);
-    let limit = (window.width() - 2.0 * PADDING.x).clamp(40.0, 320.0);
-
-    // Every line with its color key and the room that key takes.
-    let mut size = Vec2::ZERO;
-    let mut lines: Vec<(Option<Color32>, f32, Arc<Galley>)> = Vec::new();
-    for readout in readouts {
-        let (font, color) = if readout.is_value {
-            (value_font(), palette.text)
-        } else {
-            (label_font(), palette.muted)
-        };
-        let indent = readout.key.map_or(0.0, |_| KEY + 6.0);
-        let galley = painter.layout(readout.text, font, color, limit - indent);
-        size.x = size.x.max(indent + galley.size().x);
-        size.y += galley.size().y;
-        lines.push((readout.key, indent, galley));
-    }
-    size.y += SPACING * lines.len().saturating_sub(1) as f32;
-
-    let frame = beside(anchor, size + 2.0 * PADDING, window);
-    let (fill, edge) = if is_light(palette) {
-        // On white, a line that shines through reads as part of the text, and a thin edge alone as
-        // part of the grid.
-        painter.add(ui.visuals().popup_shadow.as_shape(frame, RADIUS));
-        (palette.panel, palette.edge)
-    } else {
-        (palette.base.gamma_multiply(0.96), palette.border)
     };
-    painter.rect(
-        frame,
-        RADIUS,
-        fill,
-        hairline(&painter, edge),
-        StrokeKind::Inside,
-    );
-    let left = frame.left() + PADDING.x;
-    let mut top = frame.top() + PADDING.y;
-    for (key, indent, galley) in lines {
-        let height = galley.size().y;
-        if let Some(color) = key {
-            let middle = top + 0.5 * height;
-            painter.hline(left..=left + KEY, middle, Stroke::new(2.0_f32, color));
-        }
-        painter.galley(pos2(left + indent, top), galley, palette.text);
-        top += height + SPACING;
-    }
-}
-
-/// Places a tooltip above and right of `anchor`, or left of it where the right side has no room.
-/// Either way it leaves a gap to the anchor, so it does not cover what it describes.
-fn beside(anchor: Pos2, size: Vec2, window: Rect) -> Rect {
-    const GAP: f32 = 12.0;
-    let right = anchor.x + GAP;
-    let left = anchor.x - GAP - size.x;
-    let x = if right + size.x <= window.right() || left < window.left() {
-        right
-    } else {
-        left
-    };
-    let min = pos2(
-        x.min(window.right() - size.x).max(window.left()),
-        (anchor.y - GAP - size.y)
-            .min(window.bottom() - size.y)
-            .max(window.top()),
-    );
-    Rect::from_min_size(min, size)
+    let escape = g.clone();
+    div()
+        .flex_none()
+        .id(id)
+        .debug_selector(move || id.into())
+        .focusable()
+        .w_full()
+        .cursor(gpui::CursorStyle::Crosshair)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |state, event: &gpui::MouseDownEvent, w, cx| {
+                if start
+                    .axis
+                    .get()
+                    .is_some_and(|c| c.rect.contains(&event.position))
+                {
+                    if event.click_count >= 2 {
+                        start.start.set(None);
+                        apply(state, None);
+                        cx.notify();
+                    } else {
+                        start.start.set(Some(event.position.x.into()));
+                    }
+                    w.refresh();
+                }
+            }),
+        )
+        .on_key_down(move |e, w, _| {
+            if e.keystroke.key == "escape" {
+                escape.start.set(None);
+                w.refresh();
+            }
+        })
+        .on_mouse_move(|_, w, _| w.refresh())
+        .on_hover(|_, w, _| w.refresh())
+        .on_mouse_up(MouseButton::Left, cx.listener(finish()))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(finish()))
 }
 
 #[cfg(test)]
 mod tests {
-    use egui::{Shape, Theme};
-
     use super::*;
-    use crate::plots::headless::{Stage, inks, texts};
-
     #[test]
-    fn a_chart_of_any_size_lies_on_the_grid_of_egui() {
-        let mut stage = Stage::new(333.3, 200.0);
-        let shapes = stage.show(vec![], |ui| {
-            // The enclosing egui allocation has already snapped the requested
-            // 333.3 points to its own grid. The chart must fit that actual space.
-            let available = ui.available_width();
-            let (_, chart) = reserve(ui, 123.456);
-            assert_eq!(chart.width(), available.floor_ui());
-            assert!((chart.width() - 333.3).abs() < 0.1);
-            assert!((chart.height() - 123.456).abs() < 0.1);
-        });
-        assert!(!texts(&shapes).contains(&"Unaligned".to_owned()));
+    fn drag_in_either_direction_selects_seconds_clamped_to_plot() {
+        let axis = Axis::new((0., 60.), 40., 160.);
+        assert_eq!(selected(axis, 50., 80.), Some((5., 20.)));
+        assert_eq!(selected(axis, 80., 50.), Some((5., 20.)));
+        assert_eq!(selected(axis, 180., 10.), Some((0., 60.)));
+        assert_eq!(selected(axis, 60., 60.), None);
+        assert_eq!(selected(axis, 60., 61.), None);
     }
 
     #[test]
-    fn a_tooltip_takes_the_side_with_room_and_stays_in_the_window() {
-        let window = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0));
-        let size = vec2(100.0, 40.0);
-
-        let usual = beside(pos2(100.0, 100.0), size, window);
-        assert!(usual.left() > 100.0 && usual.bottom() < 100.0);
-
-        let at_the_right_edge = beside(pos2(380.0, 100.0), size, window);
-        assert!(at_the_right_edge.right() < 380.0);
-
-        let at_the_top = beside(pos2(100.0, 5.0), size, window);
-        assert_eq!(at_the_top.top(), 0.0);
-        assert!(at_the_top.left() > 100.0);
-
-        let tiny = Rect::from_min_size(Pos2::ZERO, vec2(90.0, 30.0));
-        assert_eq!(beside(pos2(45.0, 15.0), size, tiny).min, Pos2::ZERO);
-    }
-
-    #[test]
-    fn a_tooltip_lies_flat_on_a_dark_page_and_is_lifted_off_a_white_one() {
-        let mut stage = Stage::new(400.0, 200.0);
-        for theme in [Theme::Dark, Theme::Light] {
-            stage.set_theme(theme);
-            let palette = stage.palette();
-            let shapes = stage.show(vec![], |ui| {
-                let readouts = vec![
-                    Readout::value("8.00 ms".to_owned()),
-                    Readout::detail("1.000 s".to_owned()),
-                ];
-                paint_tooltip(ui, Id::new("tooltip"), pos2(200.0, 100.0), readouts);
-            });
-            assert_eq!(inks(&shapes), [palette.text, palette.muted]);
-
-            // The page itself has a frame that cannot be seen.
-            let boxes: Vec<_> = shapes
-                .iter()
-                .filter_map(|shape| match shape {
-                    Shape::Rect(shape) if shape.fill != Color32::TRANSPARENT => Some(shape),
-                    _ => None,
-                })
-                .collect();
-            let (frame, fill, edge) = match (theme, boxes.as_slice()) {
-                (Theme::Dark, [frame]) => {
-                    (frame, palette.base.gamma_multiply(0.96), palette.border)
-                }
-                (Theme::Light, [shadow, frame]) => {
-                    assert!(shadow.blur_width > 0.0);
-                    (frame, palette.panel, palette.edge)
-                }
-                _ => panic!("{theme:?}: {boxes:?}"),
-            };
-            assert_eq!((frame.fill, frame.stroke.color), (fill, edge));
-        }
+    fn a_chart_keeps_its_share_of_the_window_within_limits() {
+        // The heights of an unscaled 4K, 1440p and 1080p screen, the usual window and the lowest.
+        let heights = [2160., 1340., 1080., 852., 640., 440.].map(|window| fitted(235., window));
+        assert_eq!(heights, [588., 370., 298., 235., 177., 176.]);
     }
 }

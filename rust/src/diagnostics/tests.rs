@@ -433,6 +433,71 @@ fn the_timeline_shows_missing_and_repeated_frames() {
     );
 }
 
+/// 15 s at 100 FPS with a frame of 3 s. Stamped at the presents, or at the starts of the frames as
+/// PresentMon 2 does it.
+fn with_a_freeze(at_the_start: bool, freeze: usize) -> Vec<Frame> {
+    let mut intervals = [10.0; 1500];
+    intervals[freeze] = 3000.0;
+    let mut frames = presents(&intervals);
+    if at_the_start {
+        for frame in &mut frames {
+            frame.time_s -= frame.present_ms.unwrap_or_default() / 1000.0;
+        }
+    }
+    frames
+}
+
+#[test]
+fn a_recorded_freeze_does_not_hide_that_frames_are_missing() {
+    for at_the_start in [false, true] {
+        for freeze in [0, 700, 1499] {
+            let frames = with_a_freeze(at_the_start, freeze);
+            let complete = inspect(&run(frames.clone()), None, 60.0);
+            let insights = complete.insights();
+            assert!(!insights[0].contains("timeline"), "{freeze}: {insights:?}");
+        }
+        let mut frames = with_a_freeze(at_the_start, 700);
+        for frame in &mut frames[1100..] {
+            frame.time_s += 5.0;
+        }
+        assert_eq!(
+            inspect(&run(frames), None, 60.0).insights()[0],
+            "No present interval covers 5.00 s of the timeline: frames or readings are missing there."
+        );
+    }
+}
+
+/// The timestamps of a complete recording do not have to agree with its intervals to the last
+/// digit.
+#[test]
+fn a_coarse_clock_and_shared_timestamps_are_no_timeline_gap() {
+    // Two minutes at 60 FPS. The Intel PresentMon app writes four digits, 0.1 s from 100 s on.
+    let mut coarse = presents(&[16.6667; 7197]);
+    for frame in &mut coarse {
+        let step_s = if frame.time_s < 100.0 { 0.01 } else { 0.1 };
+        frame.time_s = (frame.time_s / step_s).round() * step_s;
+    }
+    // Half an hour at 144 FPS with intervals of three decimals.
+    let mut rounded = presents(&vec![1000.0 / 144.0; 300_000]);
+    for frame in &mut rounded {
+        frame.present_ms = Some(6.944);
+    }
+    // The last frame generation pair took three seconds. Both of its frames have its start.
+    let mut pairs = frame_generation("AMD FSR-FG");
+    let last = pairs.len() - 2;
+    pairs[last].present_ms = Some(3000.0);
+    for frames in [coarse, rounded, pairs] {
+        let report = inspect(&run(frames), None, 60.0);
+        let gap_ms = report.timeline_gap_ms.expect("a timeline");
+        assert!(gap_ms.abs() > 40.0, "{gap_ms}");
+        let insights = report.insights();
+        assert!(
+            !insights.iter().any(|line| line.contains("timeline")),
+            "{insights:?}"
+        );
+    }
+}
+
 /// PresentMon 2 stamps a frame at its start, so the timeline ends one interval earlier.
 #[test]
 fn a_frame_stamped_at_its_start_is_no_timeline_gap() {

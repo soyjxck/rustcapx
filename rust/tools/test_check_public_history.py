@@ -92,8 +92,11 @@ class PublicHistoryTests(unittest.TestCase):
         self.old(b"100644 blob D\t" + name + b"\0")
         self.data[b"D"] = b"blob", old
         self.rejected("historical binary")
-        with mock.patch.dict(history.HISTORICAL_SCREENSHOTS, {path: history.source.sha(old)}):
+        with mock.patch.dict(history.HISTORICAL_BINARY_PINS, {path: {"earlier", history.source.sha(old)}}):
             self.assertEqual(history.audit(Path.cwd()), (2, 1))
+            self.trees["U"] += b"100644 blob D\trust/notes.md\0"
+            self.rejected("another path")
+            self.trees["U"] = b"100644 blob D\t" + name + b"\0"
             self.trees["U"] = self.trees["U"].replace(b"dark", b"light")
             self.rejected("historical binary")
             self.trees["U"] = self.trees["U"].replace(b"light", b"dark")
@@ -110,6 +113,55 @@ class PublicHistoryTests(unittest.TestCase):
         self.assertEqual(history.audit(Path.cwd()), (2, 1))
         self.data[b"C"] = b"commit", b'password="' + b"q" * 32 + b'"'
         self.rejected("credential")
+
+    def test_personal_addresses_are_rejected_in_every_role(self):
+        hidden = b"Jane Doe <1234+jane@users.noreply.github.com> 1 +0000"
+        github = b"GitHub <noreply@github.com> 1 +0000"
+        personal = b"Jane Doe <jane.doe@example.com> 1 +0000"
+        commit = b"tree T\nauthor %s\ncommitter %s\n%s\nPublic snapshot\n\n%s\n"
+        tag = b"object A\ntype commit\ntag v1\ntagger %s\n\nReviewed\n"
+        merged = b"mergetag object A\n type commit\n tag v1\n tagger %s\n \n Reviewed\n"
+        self.refs += b"refs/tags/v1\0D\0tag\0commit\n"
+
+        def history_of(author=hidden, committer=github, tagger=hidden, embedded=b"", trailer=b"Reviewed-by: Jane"):
+            self.data[b"A"] = b"commit", commit % (author, committer, embedded, trailer)
+            self.data[b"D"] = b"tag", tag % tagger
+
+        history_of(embedded=merged % hidden, trailer=b"Co-Authored-By: A tool <noreply@example.com>")
+        self.assertEqual(history.audit(Path.cwd()), (1, 1))
+        for role, changed in {
+            "author": dict(author=personal), "committer": dict(committer=personal),
+            "embedded tag": dict(embedded=merged % personal),
+            "co-author": dict(trailer=b"Co-authored-by: Jane Doe <jane.doe@example.com>"),
+            "lookalike": dict(author=b"Jane <jane@users.noreply.github.com.example.com> 1 +0000"),
+        }.items():
+            with self.subTest(role):
+                history_of(**changed)
+                self.rejected("commit A names a personal e-mail address")
+        history_of(tagger=personal)
+        self.rejected("tag D names a personal e-mail address")
+        # Only the named object is accepted, and its other checks stay.
+        with mock.patch.dict(history.ACCEPTED_ADDRESSES, {"D": "public already"}):
+            self.assertEqual(history.audit(Path.cwd()), (1, 1))
+            history_of(author=personal, tagger=personal)
+            self.rejected("commit A")
+        with mock.patch.dict(history.ACCEPTED_ADDRESSES, {"A": "public already"}):
+            history_of(author=personal, trailer=b"ghp_" + b"z" * 36)
+            self.rejected("credential")
+
+    def test_accepted_addresses_name_one_object_and_a_reason(self):
+        for oid, reason in history.ACCEPTED_ADDRESSES.items():
+            self.assertRegex(oid, r"\A[0-9a-f]{40}\Z")
+            self.assertTrue(reason.strip())
+
+    def test_a_user_folder_of_another_pc_is_found_without_knowing_it(self):
+        # Put together here, because the same rule covers this file.
+        for folder in (rb"C:\Users" + b"\\", b"/c/Users/", b"/home/"):
+            with self.subTest(folder):
+                self.data[b"A"] = b"commit", b"tree T\n\nReproduced with " + folder + b"mallory/run.json\n"
+                self.rejected("Private path")
+        self.data[b"A"] = b"commit", rb"tree T" + b"\n\n" + rb"Like C:\Users\Jane Doe\run.json or C:\Users\<name>"
+        self.assertEqual(history.audit(Path.cwd()), (1, 1))
 
     def test_incomplete_or_rewritten_history(self):
         self.info = b"true\ntrue\n\n"
@@ -146,6 +198,12 @@ class PublicHistoryTests(unittest.TestCase):
             self.assertEqual(history.main(["--repo", "."]), 1)
         self.assertIn("source bundle", output.getvalue())
         self.assertNotIn("sensitive", output.getvalue())
+        self.bundle.side_effect = None
+        self.data[b"A"] = b"commit", b"tree T\nauthor Jane Doe <jane.doe@example.com> 1 +0000\n\nText\n"
+        with contextlib.redirect_stderr(output):
+            self.assertEqual(history.main(["--repo", "."]), 1)
+        self.assertIn("commit A names a personal", output.getvalue())
+        self.assertNotIn("jane", output.getvalue().lower())
 
 
 if __name__ == "__main__":

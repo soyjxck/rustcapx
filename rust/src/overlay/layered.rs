@@ -5,12 +5,13 @@
 mod win32;
 
 use super::host::{HostHud, margin_pixels};
-use super::{HudMode, Layout, MARGIN, Monitors, Readout, Stage, clock, monitors, place};
-use crate::templates::{MAX_SCALE, MIN_SCALE, Template};
+use super::layout::Metric;
+use super::{HudMode, Layout, Monitors, Readout, Stage, fit, place};
+use crate::templates::Template;
 use anyhow::{Context as _, Result};
-use egui::{Context, vec2};
+use emath::vec2;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const RETRY: Duration = Duration::from_secs(1);
 
@@ -22,11 +23,18 @@ fn interval(elapsed: Duration) -> Duration {
         .clamp(Duration::from_millis(50), RETRY)
 }
 
-fn repaint_after(ctx: &Context, delay: Duration) {
-    // egui subtracts predicted_dt. Without this adjustment the last part of a wait
-    // turns into a series of immediate repaints of the entire main window.
-    let predicted = ctx.input(|i| Duration::try_from_secs_f32(i.predicted_dt).unwrap_or_default());
-    ctx.request_repaint_after(delay.saturating_add(predicted));
+/// Keep the orbit moving across sessions, but use monotonic time within a session.
+fn clock() -> Duration {
+    static START: std::sync::OnceLock<(Instant, Duration)> = std::sync::OnceLock::new();
+    let (start, initial) = START.get_or_init(|| {
+        (
+            Instant::now(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default(),
+        )
+    });
+    initial.saturating_add(start.elapsed())
 }
 
 #[derive(Default)]
@@ -72,12 +80,16 @@ impl Painted {
             (None, None) => true,
             _ => false,
         };
+        let shows_clock = design.map_or_else(
+            || layout.shows(Metric::Capture),
+            |(template, _)| template.shows_clock(),
+        );
         same_template
             && self.mode == mode
             && self.stage == stage
             && self.orbit_step == orbit_step
-            && &self.values == values
             && &self.layout == layout
+            && self.values.looks_like(values, shows_clock)
     }
 }
 
@@ -86,7 +98,9 @@ pub(crate) struct FloatingHud {
     renderer: HostHud,
     surface: Option<win32::Surface>,
     next: Option<Instant>,
-    last_focus: Option<f64>,
+    /// The window that had the focus at the last update.
+    foreground: Option<isize>,
+    last_focus: Option<Instant>,
     failures: Failures,
     painted: Option<Painted>,
 }
@@ -94,7 +108,7 @@ pub(crate) struct FloatingHud {
 impl FloatingHud {
     pub(crate) fn show(
         &mut self,
-        ctx: &Context,
+        focused: bool,
         layout: &Layout,
         values: &Readout,
         design: Option<(&Arc<Template>, f32)>,
@@ -102,13 +116,11 @@ impl FloatingHud {
         target_corner: Option<[i32; 2]>,
     ) -> Result<()> {
         let start = Instant::now();
-        if let Some(next) = self.next.filter(|&next| next > start) {
-            repaint_after(ctx, next - start);
+        if self.next.is_some_and(|next| next > start) {
             return Ok(());
         }
         let layout = layout.normalized();
-        repaint_after(ctx, monitors::INTERVAL);
-        let monitors = Monitors::watch(ctx);
+        let monitors = Monitors::watch();
         let Some(monitor) = monitors.for_target(layout.monitor.as_ref(), target_corner) else {
             // During a display change the desktop can have no monitors for a moment.
             self.surface = None;
@@ -118,12 +130,9 @@ impl FloatingHud {
         let stage = monitor.stage;
         let design = design.map(|(design, scale)| (design, fit(stage, design, scale, mode)));
         let unit = design.map_or(layout.scale, |(_, scale)| scale);
-        let lift = self.lift(ctx);
-        let orbit = layout.pixel_orbit.enabled.then(|| {
-            let instant = clock(ctx);
-            repaint_after(ctx, layout.pixel_orbit.wait(instant));
-            instant
-        });
+        let switched = self.switched(win32::foreground());
+        let lift = self.lift(focused || switched, start);
+        let orbit = layout.pixel_orbit.enabled.then(clock);
         let orbit_step = orbit.map(|t| t.as_secs() / u64::from(layout.pixel_orbit.interval_s));
         if self.surface.as_ref().is_some_and(win32::Surface::hidden) {
             // Restoring a window minimized by a display change can steal the focus.
@@ -170,9 +179,17 @@ impl FloatingHud {
             self.surface = None;
             self.painted = None;
             self.next = Instant::now().checked_add(RETRY);
-            repaint_after(ctx, RETRY);
             return Ok(());
         }
+        let delay = interval(start.elapsed());
+        // Check the orbit boundary on time even after an expensive dashboard pass.
+        // Keep the same upper bound of twenty submissions per second.
+        let delay = orbit.map_or(delay, |time| {
+            layout
+                .pixel_orbit
+                .wait(time)
+                .clamp(Duration::from_millis(50), delay)
+        });
         self.painted = Some(Painted {
             layout,
             values: values.clone(),
@@ -181,41 +198,131 @@ impl FloatingHud {
             orbit_step,
             mode,
         });
-        self.next = start.checked_add(interval(start.elapsed()));
+        self.next = start.checked_add(delay);
         Ok(())
+    }
+
+    /// Windows puts a topmost game in front of the HUD whenever the user returns to it, and the main
+    /// window can be minimized all the time. So every switch of the foreground window counts.
+    fn switched(&mut self, foreground: isize) -> bool {
+        let last = self.foreground.replace(foreground);
+        last.is_some_and(|last| last != foreground)
     }
 
     /// A newly focused borderless game can raise its own topmost window. Lift ours once,
     /// without activation, after the switch. Never fight other windows on every update.
-    fn lift(&mut self, ctx: &Context) -> bool {
-        let (focused, now) = ctx.input(|i| (i.focused, i.time));
+    fn lift(&mut self, focused: bool, now: Instant) -> bool {
         if focused {
             self.last_focus = Some(now);
-        } else if let Some(left) = self.last_focus {
-            let remaining = left + 1.0 - now;
-            if remaining <= 0.0 {
-                self.last_focus = None;
-                return true;
-            }
-            repaint_after(ctx, Duration::from_secs_f64(remaining));
+        } else if self
+            .last_focus
+            .is_some_and(|left| now.saturating_duration_since(left) >= Duration::from_secs(1))
+        {
+            self.last_focus = None;
+            return true;
         }
         false
     }
-}
-
-fn fit(stage: Stage, template: &Template, scale: f32, mode: HudMode) -> f32 {
-    // The renderer rounds each transparent margin up separately. Reserve those two extra
-    // physical pixels so a fitted dashboard cannot extend onto an adjacent monitor.
-    let logical = (stage.extent() - vec2(2.0, 2.0)) / stage.scale;
-    let room =
-        (logical - vec2(0., mode.label().y)) / (template.size() + vec2(2.0 * MARGIN, 2.0 * MARGIN));
-    scale.min(room.min_elem()).clamp(MIN_SCALE, MAX_SCALE)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::desktop::Dashboard;
+
+    #[test]
+    fn raise_once_after_focus_moves_to_another_window() {
+        let mut hud = FloatingHud::default();
+        let now = Instant::now();
+        assert!(!hud.lift(false, now));
+        assert!(!hud.lift(true, now));
+        assert!(!hud.lift(false, now + Duration::from_millis(999)));
+        assert!(hud.lift(false, now + Duration::from_secs(1)));
+        assert!(!hud.lift(false, now + Duration::from_secs(2)));
+        assert!(!hud.lift(true, now + Duration::from_secs(3)));
+        assert!(!hud.lift(true, now + Duration::from_millis(3900)));
+        assert!(!hud.lift(false, now + Duration::from_secs(4)));
+        assert!(hud.lift(false, now + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn raise_once_after_every_switch_to_another_window() {
+        let (game, other) = (7, 8);
+        let mut hud = FloatingHud::default();
+        let start = Instant::now();
+        // RustCapX itself stays minimized.
+        let mut raised = |ms, window| {
+            let switched = hud.switched(window);
+            hud.lift(switched, start + Duration::from_millis(ms))
+        };
+        assert!(!raised(0, game) && !raised(5000, game));
+        // Alt+Tab to another program for a moment and back.
+        assert!(!raised(5050, other) && !raised(5700, other));
+        assert!(!raised(5750, game) && !raised(6700, game));
+        assert!(raised(6750, game));
+        assert!(!raised(6800, game) && !raised(60_000, game));
+        // And for longer, with the HUD above the other program as well.
+        assert!(!raised(60_050, other) && raised(61_050, other) && !raised(90_000, other));
+        assert!(!raised(90_050, game) && raised(91_050, game) && !raised(92_050, game));
+    }
+
+    #[test]
+    fn a_clock_that_runs_on_is_no_change_unless_it_shows() {
+        let stage = Stage {
+            corner: [0, 0],
+            scale: 1.,
+            size: [1920, 1080],
+        };
+        let values = Readout {
+            fps: Some(60.),
+            elapsed_s: 10.,
+            ..Default::default()
+        };
+        let later = Readout {
+            elapsed_s: 10.2,
+            ..values.clone()
+        };
+        let design = |key: &str| {
+            let design = serde_json::json!({
+                "version": 1,
+                "root": {
+                    "type": "panel", "width": 200, "height": 60,
+                    "children": [{ "type": "metric", "key": key, "valueFormat": "duration" }],
+                },
+            });
+            Arc::new(crate::templates::read(design.to_string().as_bytes()).unwrap())
+        };
+        let mut timer = Layout::default();
+        for item in &mut timer.items {
+            item.show |= item.metric == Metric::Capture;
+        }
+        for (layout, design, shows_clock) in [
+            (Layout::default(), None, false),
+            (timer.clone(), None, true),
+            (timer, Some(design("fpsCurrent")), false),
+            (Layout::default(), Some(design("captureTimer")), true),
+        ] {
+            let painted = Painted {
+                layout: layout.clone(),
+                values: values.clone(),
+                stage,
+                design: design.clone().map(|design| (design, 1.)),
+                orbit_step: None,
+                mode: HudMode::Live,
+            };
+            let design = design.as_ref().map(|design| (design, 1.));
+            let same = |values: &Readout| {
+                painted.same(&layout, values, stage, design, None, HudMode::Live)
+            };
+            assert!(same(&values));
+            assert_eq!(same(&later), !shows_clock);
+            let faster = Readout {
+                fps: Some(61.),
+                ..later.clone()
+            };
+            assert!(!same(&faster));
+        }
+    }
 
     #[test]
     fn fitted_design_stays_on_a_monitor_with_fractional_scaling() {

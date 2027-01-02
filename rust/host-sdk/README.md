@@ -34,7 +34,8 @@ The kit is made for one platform:
   exception comes out of a call, and no object of a runtime library crosses the interface. So `/MD` and `/MT` are both
   fine.
 
-With `--no-default-features` the library only limits frames and contains neither egui nor its fonts. It still
+The default `hud` feature produces the offscreen texture with `epaint`. It does not open a GPUI window or initialize Direct3D.
+With `--no-default-features` the library only limits frames. It omits the HUD renderer and fonts. It still
 exports the same functions, but `rustcapx_host_hud_create` and the two RustBurner functions return
 `RUSTCAPX_HOST_ERROR_UNSUPPORTED`. A program can go on without a HUD then.
 
@@ -109,8 +110,13 @@ The sample of a wait tells what became of the frame:
 Everything in it is 0 for a first wait: the one after the limiter was created, was reset or went on or off. That is no
 frame time, so leave it out as above.
 
-The thread sleeps and never spins, so the system decides how exactly it wakes. `late_ms` shows it. Before
-Windows 10 1803 there is no high-resolution timer, and a thread can wake a whole tick of about 15 ms late.
+The thread sleeps until a millisecond before its slot and watches the clock for the rest. Windows wakes a sleeping
+thread up to that much late, which alone would take a tenth off 240 FPS with a whole slot after every frame. So a frame
+goes within microseconds of its slot, and a wait costs about 0.7 ms of CPU time, a millisecond at most. `late_ms` shows
+how exact it was.
+
+Two things can still wake the thread later: other threads that keep all processors busy, and a Windows before version
+10 1803. That one has no high-resolution timer, and a thread can wake a whole tick of about 15 ms late.
 
 ### Late frames
 
@@ -121,7 +127,7 @@ go, and `rustcapx_host_pacer_set_policy` changes it:
 |---|---|---|---|
 | `RUSTCAPX_HOST_POLICY_CADENCE`, the one of a new limiter | The slots stay where they are | The slots stay where they are, so the next frame may follow sooner | Keeps to the limit |
 | `RUSTCAPX_HOST_POLICY_BALANCED` | The slots stay where they are | A whole slot follows, and new slots count from there | Keeps to the limit while the frames are in time |
-| `RUSTCAPX_HOST_POLICY_STRICT` | A whole slot follows | A whole slot follows | A little below the limit |
+| `RUSTCAPX_HOST_POLICY_STRICT` | A whole slot follows | A whole slot follows | Just below the limit while the frames are in time |
 
 At 100 FPS, frames that work for 4, 25, 4 and 4 ms get intervals of 10, 25, 5 and 10 ms with the first policy and of
 10, 25, 10 and 10 ms with the other two.
@@ -382,6 +388,7 @@ screen and what the HUD costs.
 
 ## License
 
-MIT, as the rest of RustCapX, which is an independent Rust rewrite of CapFrameX. The DLL contains Rust crates and the
-fonts of egui. Their notices have to go along with it. The developer kit has them in `THIRD-PARTY-LICENSES.txt` and
-`RUST-STD-COPYRIGHT.html`.
+The RustCapX host interface uses the MIT license. The default HUD build includes Rust dependencies and
+fonts from `epaint_default_fonts`. Include their notices when distributing it. The developer kit carries
+`THIRD-PARTY-LICENSES.txt` and `RUST-STD-COPYRIGHT.html`. Review the kit's own `SDK-DEPENDENCIES.tsv`
+and notices against the libraries you distribute. The desktop inventory covers a different build.

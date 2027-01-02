@@ -3,7 +3,8 @@
 Read only. Audit HEAD, the index, all local refs (including remote-tracking refs),
 and their reachable commits, annotated tags and files. Reflogs, unreachable objects
 and refs that have never been fetched are outside this check. Credential patterns
-are a screen, not a substitute for reviewing the contents and author information.
+are a screen, not a substitute for reviewing the contents. Authors, committers, taggers
+and the people named in trailers may only have no-reply addresses.
 """
 
 import argparse
@@ -18,7 +19,7 @@ import source_bundle as source
 
 
 class Rejected(Exception):
-    """Only fixed, non-sensitive messages may reach the terminal."""
+    """Only fixed, non-sensitive messages and object hashes may reach the terminal."""
 
 
 def require(condition, message):
@@ -40,12 +41,36 @@ def git(root, *args, data=b""):
     return result.stdout
 
 
-# Previous synthetic screenshots remain in history. Only the current pins in
+# Previous synthetic screenshots and pre-STAT fonts remain in history. Only the current pins in
 # source_bundle are allowed at HEAD, including in the distributed source ZIP.
-HISTORICAL_SCREENSHOTS = {
-    "docs/media/analysis-dark.png": "b93b1f0d70c6467bafe0d98f2d53ee63b7d306de89a6649ca401974762051580",
-    "docs/media/analysis-light.png": "8c748ec880578965d45b8121994773a996246eeaa3883eb8c01935941a80d9b1"
+HISTORICAL_BINARY_PINS = {
+    "rust/fonts/HostGrotesk-Semibold.ttf": {
+        "4b935e982eb327aedf779451e823b4262fd150f8bbb7a150c073c666eb051cc1",
+    },
+    "rust/fonts/HostGrotesk-Text.ttf": {
+        "e2bb8cf7f7177fd64fc2149ffd7740840e552a7d0290e825d5103dd2ce1004d9",
+    },
+    "docs/media/analysis-dark.png": {
+        "b93b1f0d70c6467bafe0d98f2d53ee63b7d306de89a6649ca401974762051580",
+        "3aa3235b33d431b71db5005ba9a4663ab8ab27ab33fa9a52044d27ac75860985",
+    },
+    "docs/media/analysis-light.png": {
+        "8c748ec880578965d45b8121994773a996246eeaa3883eb8c01935941a80d9b1",
+        "31a66bb1348d5b9f0d808f1bd149372ac5b452a8232e5ec1bca8b2f146e0274a",
+    },
 }
+
+# Commits and tags that stay although they name a personal address, because they were public before
+# anyone noticed. Each entry is the full hash of the object and the reason for keeping it:
+#     "0123456789abcdef0123456789abcdef01234567": "Made on github.com without the private address",
+ACCEPTED_ADDRESSES = {
+}
+
+# Nobody reads these. Every other address in a commit or tag stays in all clones for good.
+NO_REPLY = re.compile(rb"(?:\d+\+)?[\w-]+(?:\[bot\])?@users\.noreply\.github\.com|no-?reply@[\w.-]+", re.I)
+# The headers, also those of a tag that a merge embeds, and trailers such as Co-authored-by.
+IDENTITY = re.compile(rb"^ ?(?:author|committer|tagger) .*<([^<>\n]*)> -?\d+ [+-]\d{4}$|"
+                      rb"^ ?(?:[\w-]+-by|cc):.*<([^<>\n]*@[^<>\n]*)>", re.I | re.M)
 
 PRIVATE = re.compile(r"(?:^|/)(?:(?:target|review|portable|rustcapx?-data|logs|__pycache__)/|"
                      r"(?:secrets?|credentials?|passwords?|id_rsa|id_ed25519)(?:[./]|$))", re.I)
@@ -123,34 +148,46 @@ def audit(repo):
             if name in source.FIXTURE_FILES:
                 require(name in current and current[name][1] == oid,
                         "A historical fixture differs from the reviewed input.")
-            blobs[oid] = name
+            # One blob can appear under several paths, even in the same tree.
+            # A reviewed binary at one path must not exempt any of the others.
+            blobs.setdefault(oid, set()).add(name)
     require(entries(git(root, "ls-files", "--stage", "-z"), index=True) == current,
             "The index differs from the committed tree.")
 
     try:
         sources = source.collect(root)
         source.check_bundle({**sources, source.MANIFEST: source.manifest(sources)})
-    except (ValueError, OSError, KeyError):
+    except (ValueError, OSError, KeyError, TypeError):
         raise Rejected("The checkout failed the source bundle checks.") from None
     require(current.keys() == sources.keys(), "HEAD and the source bundle have different file lists.")
     digests = {}
     for oid, kind, body in objects(root, blobs.keys() | commits.keys() | tags):
         expected = b"blob" if oid in blobs else b"commit" if oid in commits else b"tag"
         require(kind == expected, "A reachable object has an unexpected type.")
-        name = blobs.get(oid, "")
         digest = source.sha(body)
         if kind == b"blob":
             digests[oid] = digest
-            if name in source.FONTS or name in source.SCREENSHOTS:
+            binary = False
+            for name in blobs[oid]:
+                if name not in source.FONTS and name not in source.SCREENSHOTS:
+                    continue
+                binary = True
                 historical = current.get(name, (None, None))[1] != oid
                 require(digest in (source.FONTS.get(name), source.SCREENSHOTS.get(name))
-                        or (historical and digest == HISTORICAL_SCREENSHOTS.get(name)),
+                        or (historical and digest in HISTORICAL_BINARY_PINS.get(name, ())),
                         "A historical binary is not a reviewed asset.")
+            if binary:
+                require(len(blobs[oid]) == 1, "A reviewed binary also appears at another path.")
                 continue
             require(source.is_text(body), "Unexpected binary data in history.")
+        elif oid.decode() not in ACCEPTED_ADDRESSES:
+            addresses = [header or trailer for header, trailer in IDENTITY.findall(body)]
+            require(all(not address or NO_REPLY.fullmatch(address) for address in addresses),
+                    f"The {kind.decode()} {oid.decode()} names a personal e-mail address. Make it again "
+                    "with a no-reply address, or add its hash to ACCEPTED_ADDRESSES in check_public_history.py.")
         require(not CREDENTIAL.search(body), "Possible credential in reachable history.")
         try:
-            source.check_private({name: body}, (root, Path.home()))
+            source.check_private({"": body}, (root, Path.home()))
         except ValueError:
             raise Rejected("Private path or unreadable text in reachable history.") from None
     require(all(source.sha(data) == digests[current[name][1]] for name, data in sources.items()),

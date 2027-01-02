@@ -2,7 +2,7 @@
 //! Only the explicitly listed fields go into a recording. Firmware, adapter
 //! IDs, registry keys and free-form inspection notes never leave this module.
 
-use super::{Snapshot, USABLE_MEMORY};
+use super::{Reported, Snapshot, USABLE_MEMORY};
 use crate::model::Session;
 use std::collections::BTreeSet;
 
@@ -22,8 +22,14 @@ pub(crate) fn attach_to_capture(session: &mut Session) -> anyhow::Result<()> {
             }
         }
     });
+    // A GPU without display outputs has no such entry, but the graphics kernel knows its driver.
+    drivers.extend(hidden_drivers(&reported));
     merge(session, &super::summarize(&reported), &drivers);
     Ok(())
+}
+
+fn hidden_drivers(reported: &Reported) -> impl Iterator<Item = (String, String)> {
+    super::hidden_gpus(reported).filter_map(|(model, gpu)| Some((model, gpu.driver.clone()?)))
 }
 
 /// Accept only the display adapter form of DISPLAY_DEVICEW.DeviceKey.
@@ -60,11 +66,19 @@ fn valid_version(text: &str) -> bool {
         })
 }
 
+/// Paths have a backslash or a colon. A slash alone can be a part of a name, as in "w/ Radeon 890M".
 fn label(text: &str) -> bool {
-    !text.is_empty() && !text.contains(['\\', '/', ':']) && !text.chars().any(char::is_control)
+    !text.is_empty() && !text.contains(['\\', ':']) && !text.chars().any(char::is_control)
 }
 
 fn merge(session: &mut Session, snapshot: &Snapshot, drivers: &BTreeSet<(String, String)>) {
+    // Forward only the fixed inventory warning. Other notes can contain
+    // adapter names or details that the user did not choose to record.
+    if snapshot.notes.iter().any(|s| s == super::HIDDEN_GPUS)
+        && !session.warnings.iter().any(|s| s == super::HIDDEN_GPUS)
+    {
+        session.warnings.push(super::HIDDEN_GPUS.to_owned());
+    }
     if session.cpu.is_empty() && label(&snapshot.cpu) {
         session.cpu.clone_from(&snapshot.cpu);
     }
@@ -119,7 +133,7 @@ fn merge(session: &mut Session, snapshot: &Snapshot, drivers: &BTreeSet<(String,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system_info::{Reported, summarize};
+    use crate::system_info::{gpus::Gpu, summarize};
     use serde_json::json;
 
     #[test]
@@ -175,6 +189,69 @@ mod tests {
                 "SystemRam":"32.0 GiB",
                 "GPUDriverVersion":"32.0.15.8129",
             })
+        );
+        // With no kernel inventory, the warning survives, but the name of
+        // the excluded virtual adapter and board information stay private.
+        merge(&mut data, &sample, &drivers);
+        assert_eq!(data.warnings, [super::super::HIDDEN_GPUS]);
+    }
+
+    #[test]
+    fn a_processor_with_radeon_graphics_keeps_its_name() {
+        let mut data = Session::default();
+        let sample = Snapshot {
+            cpu: "AMD Ryzen AI 9 HX 370 w/ Radeon 890M".into(),
+            ..Snapshot::default()
+        };
+        merge(&mut data, &sample, &BTreeSet::new());
+        assert_eq!(data.cpu, "AMD Ryzen AI 9 HX 370 w/ Radeon 890M");
+    }
+
+    #[test]
+    fn a_card_without_display_outputs_is_recorded_with_its_driver() {
+        let reported = Reported {
+            adapters: vec![(
+                "Intel(R) Iris(R) Xe Graphics".into(),
+                r"PCI\VEN_8086&DEV_A7A0".into(),
+            )],
+            gpus: [
+                (
+                    "Intel(R) Iris(R) Xe Graphics",
+                    [0x8086, 0xa7a0],
+                    "31.0.101.5",
+                ),
+                (
+                    "NVIDIA GeForce RTX 4070 Laptop GPU",
+                    [0x10de, 0x2860],
+                    "32.0.16.2147",
+                ),
+            ]
+            .map(|(name, [vendor, device], driver)| Gpu {
+                name: name.into(),
+                vendor,
+                device,
+                driver: Some(driver.into()),
+                ..Gpu::default()
+            })
+            .into(),
+            ..Reported::default()
+        };
+        // The registry has the driver of the other one.
+        let mut drivers = BTreeSet::from([(
+            "Intel(R) Iris(R) Xe Graphics".to_owned(),
+            "31.0.101.5590".to_owned(),
+        )]);
+        drivers.extend(hidden_drivers(&reported));
+        let mut data = Session::default();
+        merge(&mut data, &summarize(&reported), &drivers);
+        assert_eq!(
+            data.gpu,
+            "Intel(R) Iris(R) Xe Graphics / NVIDIA GeForce RTX 4070 Laptop GPU"
+        );
+        assert_eq!(
+            data.metadata["GPUDriverVersion"],
+            "Intel(R) Iris(R) Xe Graphics (31.0.101.5590) / \
+             NVIDIA GeForce RTX 4070 Laptop GPU (32.0.16.2147)"
         );
         assert!(data.warnings.is_empty());
     }

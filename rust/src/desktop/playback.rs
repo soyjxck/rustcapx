@@ -1,12 +1,16 @@
 //! Replay an open run without arming a live backend or creating a second record.
-use super::{Desktop, records::display_name, theme::*};
+use super::{Desktop, input::slider, library::library_tip, records::display_name, ui::*};
 use crate::{
     model::{SensorTrack, Session, Window},
     overlay::{GpuFeed, Readout},
 };
 use anyhow::{Context, Result, ensure};
-use egui::Ui;
+use gpui::{Context as ViewContext, Div, prelude::*};
 use std::{sync::Arc, time::Instant};
+
+/// How far an arrow key moves the position, as a part of the replay. Page Up and Page Down
+/// move ten times as far.
+const KEY_STEP: f64 = 0.01;
 
 /// Absolute time stays on the original clock. The UI presents a zero-based slider.
 pub(super) struct Playback {
@@ -77,10 +81,10 @@ impl Playback {
         self.window.end_s - self.window.start_s
     }
 
-    pub fn status(&self) -> String {
+    pub fn status(&self, lang: super::language::Language) -> String {
         format!(
             "{}  ·  {:.1}s",
-            if self.paused { "Paused" } else { "Replay" },
+            lang.text(if self.paused { "Paused" } else { "Replay" }),
             self.elapsed
         )
     }
@@ -133,8 +137,8 @@ impl Playback {
             (self.window.start_s + self.elapsed).min(self.window.end_s)
         };
         let end = run.frames.partition_point(|f| f.time_s <= limit);
-        let start = end.saturating_sub(1500).max(self.begin);
-        let recent = &run.frames[start..end];
+        // The readout takes what each reading needs, which is up to 20 seconds.
+        let recent = &run.frames[self.begin..end];
         // The live HUD also blanks frame metrics after a three-second stall.
         let view = recent
             .last()
@@ -154,74 +158,12 @@ impl Playback {
         result
     }
 
-    /// This controls playback only. A seek never alters the original run or its selection.
-    fn controls(&mut self, ui: &mut Ui, lang: super::language::Language) {
-        let pal = colors(ui);
-        let duration = self.duration();
-        ui.horizontal_wrapped(|ui| {
-            badge(ui, lang.text("Offline replay"), pal.neutral);
-            small(
-                ui,
-                format!(
-                    "Run {}  ·  {:.2} s to {:.2} s",
-                    self.run + 1,
-                    self.window.start_s,
-                    self.window.end_s
-                ),
-            );
-            let name = display_name(&self.session);
-            ui.add(egui::Label::new(name).truncate())
-                .on_hover_text(name);
-        });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().slider_width = (ui.available_width() - 155.).max(80.);
-            if ui
-                .add(
-                    egui::Slider::new(&mut self.elapsed, 0.0..=duration)
-                        .show_value(false)
-                        .smart_aim(false),
-                )
-                .changed()
-            {
-                self.last_tick = Instant::now();
-            }
-            ui.monospace(format!("{:.2} / {:.2} s", self.elapsed, duration));
-        });
-        ui.horizontal_wrapped(|ui| {
-            let label = if self.elapsed >= duration {
-                lang.text("Restart")
-            } else if self.paused {
-                lang.text("Resume")
-            } else {
-                lang.text("Pause")
-            };
-            if ui.add(action(ui, label)).clicked() {
-                if self.elapsed >= duration {
-                    self.elapsed = 0.;
-                    self.paused = false;
-                } else {
-                    self.paused = !self.paused;
-                }
-                self.last_tick = Instant::now();
-            }
-            ui.checkbox(&mut self.repeat, lang.text("Loop"));
-            ui.separator();
-            for speed in [0.25, 0.5, 1.0, 2.0, 4.0] {
-                if option(ui, &format!("{speed}×"), self.speed == speed).clicked() {
-                    self.speed = speed;
-                    self.last_tick = Instant::now();
-                }
-            }
-            small(ui, lang.text("Recorded present times"));
-        });
-        if self.hold.contains(&None) {
-            ui.colored_label(
-                pal.gold,
-                lang.text("Sensor tracks with unordered times are omitted from playback."),
-            );
-        }
-        if self.rendered != Some(self.elapsed) {
-            ui.ctx().request_repaint();
+    fn pause_or_restart(&mut self) {
+        if self.elapsed >= self.duration() {
+            self.elapsed = 0.;
+            self.paused = false;
+        } else {
+            self.paused = !self.paused;
         }
     }
 }
@@ -305,41 +247,167 @@ impl Desktop {
         self.replay_open_run(Some(seconds))
     }
 
-    pub(super) fn playback_controls(&mut self, ui: &mut Ui) {
-        let lang = self.prefs.language;
-        let pal = colors(ui);
+    /// Seek and speed changes use a fresh time origin. Also refresh a paused
+    /// HUD immediately, since a paused player doesn't request periodic draws.
+    fn edit_playback(&mut self, change: impl FnOnce(&mut Playback)) {
         if let Some(playback) = &mut self.live.playback {
-            playback.controls(ui, lang);
-        } else if !self.live.busy() {
-            ui.horizontal_wrapped(|ui| {
-                let label = if self.range.is_some() {
-                    lang.text("Replay selection")
-                } else {
-                    lang.text("Replay open run")
-                };
-                if ui
-                    .add(secondary(label))
-                    .on_hover_text(lang.text(
-                        "Use recorded frame and sensor data. No trace, sensor access or new file.",
-                    ))
-                    .clicked()
-                {
-                    if let Err(error) = self.replay_open_run(None) {
-                        self.fail(error);
-                    }
-                    ui.ctx().request_repaint();
-                }
-                let record = self.selected();
-                let name = display_name(&record.data);
-                badge(ui, lang.text("Offline"), pal.neutral);
-                let title = format!("{name}  ·  Run {}", self.current.run + 1);
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&title).size(13.).color(pal.muted))
-                        .truncate(),
-                )
-                .on_hover_text(title);
-            });
+            change(playback);
+            playback.last_tick = Instant::now();
+            playback.tick(playback.last_tick, &mut self.live.readout);
         }
+    }
+
+    pub(super) fn playback_controls(&mut self, cx: &mut ViewContext<Self>) -> Div {
+        let lang = self.prefs.language;
+        let p = colors(cx);
+        let Some(playback) = &self.live.playback else {
+            if self.live.busy() {
+                return gpui::div();
+            }
+            let action = if self.range.is_some() {
+                "Replay selection"
+            } else {
+                "Replay open run"
+            };
+            let title = format!(
+                "{}  ·  Run {}",
+                self.record_name(self.current.record).unwrap_or_default(),
+                self.current.run + 1
+            );
+            return col()
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(button(
+                            "replay-open",
+                            lang.text(action),
+                            false,
+                            true,
+                            cx,
+                            |app| {
+                                if let Err(error) = app.replay_open_run(None) {
+                                    app.fail(error);
+                                }
+                            },
+                        ))
+                        .child(label(lang.text("Offline"), 12., p.blue))
+                        .child(
+                            label(&title, 13., p.muted)
+                                .id("replay-open-title")
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .tooltip(library_tip(title, p)),
+                        ),
+                )
+                .child(label(
+                    lang.text(
+                        "Use recorded frame and sensor data. No trace, sensor access or new file.",
+                    ),
+                    12.,
+                    p.muted,
+                ));
+        };
+        let duration = playback.duration();
+        let action = if playback.elapsed >= duration {
+            "Restart"
+        } else if playback.paused {
+            "Resume"
+        } else {
+            "Pause"
+        };
+        let mut controls = row()
+            .flex_wrap()
+            .child(button(
+                "replay-play",
+                lang.text(action),
+                true,
+                true,
+                cx,
+                |app| app.edit_playback(Playback::pause_or_restart),
+            ))
+            .child(button(
+                "replay-stop",
+                lang.text("Stop replay"),
+                false,
+                true,
+                cx,
+                |app| app.live.stop(),
+            ))
+            .child(toggle(
+                "replay-loop",
+                lang.text("Loop"),
+                playback.repeat,
+                true,
+                cx,
+                |app, value| app.edit_playback(|playback| playback.repeat = value),
+            ));
+        for (index, speed) in [0.25, 0.5, 1., 2., 4.].into_iter().enumerate() {
+            controls = controls.child(choice(
+                ("replay-speed", index),
+                format!("{speed}×"),
+                playback.speed == speed,
+                true,
+                cx,
+                move |app| app.edit_playback(|playback| playback.speed = speed),
+            ));
+        }
+        let mut panel = col()
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(heading(lang.text("Offline replay"), p))
+                    .child(label(
+                        format!(
+                            "Run {}  ·  {:.2} s to {:.2} s",
+                            playback.run + 1,
+                            playback.window.start_s,
+                            playback.window.end_s
+                        ),
+                        13.,
+                        p.muted,
+                    ))
+                    .child(
+                        label(display_name(&playback.session), 13., p.text)
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate(),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .child(
+                        slider(
+                            "replay-position",
+                            playback.elapsed,
+                            0.,
+                            duration,
+                            0.001,
+                            cx,
+                            |app, pos| {
+                                app.edit_playback(|playback| {
+                                    playback.elapsed = pos.clamp(0., playback.duration())
+                                })
+                            },
+                        )
+                        .key_step(duration * KEY_STEP),
+                    )
+                    .child(label(
+                        format!("{:.2} / {duration:.2} s", playback.elapsed),
+                        13.,
+                        p.text,
+                    )),
+            )
+            .child(controls.child(label(lang.text("Recorded present times"), 12., p.muted)));
+        if playback.hold.contains(&None) {
+            panel = panel.child(label(
+                lang.text("Sensor tracks with unordered times are omitted from playback."),
+                12.,
+                p.gold,
+            ));
+        }
+        panel
     }
 }
 
@@ -511,6 +579,84 @@ mod tests {
         assert_eq!(v.intervals_ms, [40.]);
         assert_eq!(v.cpu_pct, Some(20.));
         assert!(!p.running());
+    }
+
+    #[test]
+    fn paused_seeks_and_restart_refresh_the_preview_without_waiting_for_the_next_tick() {
+        let mut app = Desktop::default();
+        app.preview_playback_at(0.).unwrap();
+        app.edit_playback(|p| p.elapsed = 1.5);
+        assert_eq!(app.live.readout.elapsed_s, 1.5);
+        assert!(!app.live.needs_repaint());
+        app.edit_playback(|p| p.elapsed = p.duration());
+        assert!(app.live.playback.as_ref().unwrap().ended());
+        app.edit_playback(Playback::pause_or_restart);
+        assert_eq!(app.live.readout.elapsed_s, 0.);
+        assert!(app.live.needs_repaint());
+        assert!(!app.jobs.busy());
+    }
+
+    /// Uses the simulated platform. No window, no trace and no real keyboard.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn arrow_and_page_keys_seek_by_a_visible_part_of_the_replay() {
+        use gpui::{Modifiers, TestAppContext};
+        let mut test = TestAppContext::builder()
+            .with_seed(0)
+            .with_text_system(
+                gpui_platform_windows::text_system().expect("DirectWrite initialization"),
+            )
+            .build();
+        let (app, mut view) = test.add_window_view(|_, _| {
+            let mut app = Desktop::default();
+            app.select_page(crate::desktop::Page::Capture);
+            app.preview_playback_at(0.).unwrap();
+            app
+        });
+        view.simulate_resize(gpui::size(px(1300.), px(852.)));
+        view.simulate_accessibility_activation();
+        test.run_until_parked_with_frame();
+        let slider = view.debug_bounds("replay-position").unwrap();
+        view.simulate_click(slider.center(), Modifiers::none());
+        let position = |test: &TestAppContext| {
+            app.read_with(test, |app, _| {
+                let replay = app.live.playback.as_ref().unwrap();
+                (replay.elapsed, replay.duration())
+            })
+        };
+        for (keys, expected) in [
+            ("home", 0.),
+            ("right", 0.01),
+            ("right up", 0.03),
+            ("left", 0.02),
+            ("pageup pageup", 0.22),
+            ("pagedown down", 0.11),
+            ("end", 1.),
+            ("left", 0.99),
+        ] {
+            for key in keys.split(' ') {
+                view.simulate_keystrokes(key);
+                test.run_until_parked_with_frame();
+            }
+            let (elapsed, duration) = position(&test);
+            assert!(
+                (elapsed / duration - expected).abs() < 1e-3,
+                "{keys}: {elapsed}"
+            );
+        }
+        // A screen reader moves the value by the same step.
+        let (_, duration) = position(&test);
+        view.update(|window, cx| {
+            window.draw(cx);
+            let tree = window.last_a11y_tree_update().unwrap();
+            let (_, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.author_id() == Some("replay-position"))
+                .unwrap();
+            assert_eq!(node.numeric_value_step(), Some(duration * KEY_STEP));
+        });
+        test.quit();
     }
 
     #[test]

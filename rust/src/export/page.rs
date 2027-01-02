@@ -4,21 +4,26 @@
 //! makes the browser hold it to that. All charts are drawn here and every one has its numbers in a
 //! table, so the page also works in print, in a mail and with a screen reader.
 
+use super::GENERATOR;
 use super::chart::{self, Group, Timeline};
+use super::labels::shorten;
 use super::markup::Markup;
 use super::numbers::{NONE, amount, count, decimals_for, fixed, share};
 use super::plot::{self, Histogram, Slice};
 use super::style::STYLE;
 use super::summary::{Kind, RunSummary, Sensor, Source, Stats, Summary};
-use super::{GENERATOR, LEFT_OUT};
 use crate::analysis::StutterRule;
-use crate::model::Metrics;
+use crate::model::{Metrics, Timing};
+use chrono::NaiveDate;
 
 /// Runs with charts and tables of their own. More would make a file that no browser likes to open.
 const MAX_DETAILED: usize = 40;
 
 /// Rows of the table below a chart over time, and stretches of it with numbers under the pointer.
 const MAX_SLICES: usize = 60;
+
+/// Characters of a list of run numbers in a sentence.
+const MAX_LISTED: usize = 80;
 
 const HEAD: &str = r#"<!doctype html>
 <html lang="en">
@@ -35,7 +40,7 @@ const BRAND: &str = concat!(
     r##"<a class="skip" href="#results">Skip to the results</a>
 <header class="wrap">
 <p class="brand">"##,
-    include_str!("../../../docs/site/mark.svg"),
+    include_str!("../mark.svg"),
     "RustCapX <span>Frame time report</span></p>\n<h1>",
 );
 
@@ -61,7 +66,8 @@ pub(super) fn render(summary: &Summary) -> String {
     }
     let top_ms = axis_end(&summary.runs);
     for run in summary.runs.iter().take(MAX_DETAILED) {
-        detail(&mut page, run, &Source::of(run.timing), top_ms, several);
+        let source = Source::of(run.timing);
+        detail(&mut page, run, &source, top_ms, &summary.runs);
     }
     if summary.runs.len() > MAX_DETAILED {
         page.raw("<section><p>Charts and tables are shown for the first ")
@@ -88,14 +94,12 @@ fn introduce(page: &mut Markup, summary: &Summary, source: &Source) {
             page.raw("<p class=\"notice\"><strong>Includes synthetic data.</strong> Runs marked synthetic are examples or simulations. Compare measured runs separately.</p>\n");
         }
     }
-    let captured = summary.captured;
-    let captured = captured.map(|day| day.format("%-d %B %Y").to_string());
     let system = summary.system.iter();
     let system = system.map(|(name, value)| (*name, Some(value.clone())));
     facts(
         page,
         [
-            ("Captured", captured),
+            ("Captured", captured(summary)),
             ("Processor", summary.cpu.clone()),
             ("Graphics card", summary.gpu.clone()),
         ]
@@ -118,6 +122,36 @@ fn introduce(page: &mut Markup, summary: &Summary, source: &Source) {
         }
         page.raw("</ul></nav>\n");
     }
+}
+
+/// When the record was captured, from the first to the last day of its runs.
+fn captured(summary: &Summary) -> Option<String> {
+    let days = || summary.runs.iter().filter_map(|run| run.captured);
+    let (first, last) = days().min().zip(days().max()).or_else(|| {
+        let day = summary.captured?;
+        Some((day, day))
+    })?;
+    Some(if first == last {
+        date(first)
+    } else {
+        format!("{} to {}", date(first), date(last))
+    })
+}
+
+fn date(day: NaiveDate) -> String {
+    day.format("%-d %B %Y").to_string()
+}
+
+/// Something that every run has to say for itself, since the runs of a combined record differ in
+/// it. `None` if they agree, and then the head of the page says it.
+fn own<T: PartialEq>(
+    run: &RunSummary,
+    runs: &[RunSummary],
+    of: fn(&RunSummary) -> Option<T>,
+    shown: fn(T) -> String,
+) -> Option<String> {
+    let differ = runs.windows(2).any(|pair| of(&pair[0]) != of(&pair[1]));
+    differ.then(|| of(run).map_or_else(|| NONE.to_owned(), shown))
 }
 
 /// Pairs of a name and a value. A pair without a value is left out.
@@ -165,6 +199,21 @@ fn compare(page: &mut Markup, summary: &Summary) {
             verdict(&measured)
         })
         .raw("</p>\n");
+    let generated: Vec<String> = measured
+        .iter()
+        .filter(|(run, _)| run.timing != Timing::Application && run.pattern.caution())
+        .map(|(run, _)| run.number.to_string())
+        .collect();
+    if !generated.is_empty() {
+        page.raw("<p class=\"notice\">Signs of frame generation in ")
+            .raw(if generated.len() == 1 {
+                "run "
+            } else {
+                "runs "
+            })
+            .text(shorten(&generated.join(", "), MAX_LISTED))
+            .raw(". Generated frames count in these rates.</p>\n");
+    }
 
     if !mixed && measured.len() > 1 {
         if let Some(note) = measured
@@ -311,8 +360,9 @@ fn change(first: Option<&Metrics>, metrics: Option<&Metrics>) -> String {
     }
 }
 
-/// Everything about one run.
-fn detail(page: &mut Markup, run: &RunSummary, source: &Source, top_ms: f64, several: bool) {
+/// Everything about one of the runs.
+fn detail(page: &mut Markup, run: &RunSummary, source: &Source, top_ms: f64, runs: &[RunSummary]) {
+    let several = runs.len() > 1;
     let id = format!("run-{}", run.number);
     page.raw("<section")
         .attr("id", &id)
@@ -342,6 +392,15 @@ fn detail(page: &mut Markup, run: &RunSummary, source: &Source, top_ms: f64, sev
         page,
         [
             ("Timing", Some(source.name.to_owned())),
+            ("Captured", own(run, runs, |run| run.captured, date)),
+            (
+                "Processor",
+                own(run, runs, |run| run.cpu.clone(), |cpu| cpu),
+            ),
+            (
+                "Graphics card",
+                own(run, runs, |run| run.gpu.clone(), |gpu| gpu),
+            ),
             ("Program", run.application.clone()),
             ("Recorded", Some(recorded)),
             ("Graphics API", run.runtime.clone()),
@@ -546,9 +605,7 @@ fn over_time(
 }
 
 fn spread(page: &mut Markup, id: &str, run: &RunSummary, metrics: &Metrics) {
-    // The bulk of the frames makes the shape. Those far slower are counted in one bar.
-    let limit_ms = metrics.p99_ms + 0.5 * (metrics.p99_ms - metrics.min_ms);
-    let Some(histogram) = Histogram::new(&run.intervals, limit_ms) else {
+    let Some(histogram) = Histogram::of(&run.intervals, metrics) else {
         return;
     };
     let id = format!("{id}-spread");
@@ -631,6 +688,10 @@ fn plotted(page: &mut Markup, name: &'static str, chart: Markup) {
 fn statistics(page: &mut Markup, run: &RunSummary, metrics: &Metrics) {
     let ms = |value: f64| format!("{} ms", fixed(value, 2));
     let fps = |value: f64| format!("{} FPS", fixed(value, 1));
+    let per_10w = format!(
+        "For 10 W of GPU power ({})",
+        run.power_sensor().unwrap_or_default()
+    );
     let mut rates = vec![
         ("Average", fps(metrics.avg_fps)),
         ("P1", fps(metrics.p1_fps)),
@@ -639,10 +700,7 @@ fn statistics(page: &mut Markup, run: &RunSummary, metrics: &Metrics) {
         ("0.1% low average", fps(metrics.low01_fps)),
     ];
     if let Some(efficiency) = run.fps_per_10w {
-        rates.push((
-            "For 10 W of GPU power",
-            format!("{} FPS", fixed(efficiency, 2)),
-        ));
+        rates.push((&per_10w, format!("{} FPS", fixed(efficiency, 2))));
     }
     let times = vec![
         ("Mean", ms(metrics.mean_ms)),
@@ -765,7 +823,12 @@ fn quality(run: &RunSummary, source: &Source) -> Vec<String> {
                 .to_owned(),
         );
     }
-    let missing = run.metrics.as_ref().map_or(0, |metrics| metrics.missing);
+    if run.frames == 0 {
+        notes.push("The run has no frames.".to_owned());
+    }
+    // Without a single valid interval there are no metrics that count the others.
+    let missing = run.metrics.as_ref();
+    let missing = missing.map_or(run.frames, |metrics| metrics.missing);
     if missing > 0 {
         notes.push(format!(
             "{} without a valid {}, left out and not filled in.",
@@ -801,6 +864,7 @@ fn quality(run: &RunSummary, source: &Source) -> Vec<String> {
                 .to_owned(),
         );
     }
+    notes.extend(generation(run));
     if let Some(presents) = run.burst {
         notes.push(format!(
             "Presents come in bursts of about {}, as with frame generation. Present timing then \
@@ -817,6 +881,35 @@ fn quality(run: &RunSummary, source: &Source) -> Vec<String> {
         });
     }
     notes
+}
+
+/// What the record says about generated frames, and what that means for the results.
+fn generation(run: &RunSummary) -> Option<String> {
+    let found = match (run.generated, run.pattern.peak_reported_multiplier) {
+        (Some(frames @ 1..), _) => format!(
+            "Labelled as generated: {} of {} ({}).",
+            count(frames),
+            amount(run.frames, "frame"),
+            share(frames, run.frames)
+        ),
+        (_, Some(multiplier)) => format!(
+            "The log reports up to {}× frame generation, but not which frames were generated.",
+            fixed(multiplier, 1)
+        ),
+        // With present timing, the next note says more about them.
+        _ if run.burst.is_none() => format!(
+            "Presents come in bursts of about {}, as with frame generation.",
+            fixed(run.pattern.estimated_presents_per_burst?, 1)
+        ),
+        _ => return None,
+    };
+    let meaning = match run.timing {
+        Timing::Application => "These results leave generated frames out.",
+        Timing::Present | Timing::Display => {
+            "Generated frames count like all others here, so the program itself rendered fewer."
+        }
+    };
+    Some(format!("{found} {meaning}"))
 }
 
 /// What the numbers mean.
@@ -861,14 +954,18 @@ fn disclose(page: &mut Markup, summary: &Summary) {
         .raw("<h2 id=\"privacy-title\">What this file leaves out</h2>\n")
         .raw("<p>This is a summary for sharing. A record can also have the following, none of which ")
         .raw("is in this file:</p>\n<ul class=\"notes\">");
-    for item in LEFT_OUT {
+    for item in summary.left_out() {
         page.raw("<li>").raw(item).raw("</li>");
     }
-    page.raw(
-        "</ul>\n<p>The title and the names of programs, devices and sensors are shown without ",
-    )
-    .raw("folders, addresses and serial numbers. A title can say anything, though, so read it ")
-    .raw("before you share the file.</p>\n");
+    page.raw("</ul>\n<p>").raw(if summary.has_labels {
+        "The title and the names of programs, devices and sensors are shown without folders, \
+         addresses and serial numbers. A title can say anything, though, so read it before you \
+         share the file."
+    } else {
+        "Names, hardware and the date can be included when a report is made. This one was made \
+         without them, so its sensors only have numbers."
+    });
+    page.raw("</p>\n");
     if summary.import_notes > 0 {
         page.raw("<p>RustCapX left ")
             .text(amount(summary.import_notes, "note"))

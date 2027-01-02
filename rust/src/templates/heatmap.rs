@@ -4,7 +4,8 @@
 //! core. Core types show as blocks where the sensors tell the type of every core. They are never
 //! guessed from the number of cores or the name of the processor.
 
-use egui::{Align, Color32, Rect, Stroke, StrokeKind, Vec2, pos2};
+use emath::Align;
+use epaint::{Color32, Rect, Stroke, StrokeKind, Vec2, pos2};
 
 use super::design::MAX_GROUP;
 use super::layout::{CAPTION_LINE, Cells, Heatmap};

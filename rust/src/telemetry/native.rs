@@ -1,5 +1,6 @@
 //! The calls into Windows and NVIDIA's NVML. Together with `pdh` this is the only unsafe code of
-//! the telemetry, and none of the functions it calls changes a setting.
+//! the telemetry, and none of the functions it calls changes a setting. The list of GPUs in
+//! [`system_info`](crate::system_info) loads its library in the same way.
 //!
 //! Feature of windows-sys 0.61.2: `Win32_System_SystemInformation`. NVML is loaded with libloading
 //! 0.8.9 when a recording starts, so a program that never records does not load it.
@@ -34,7 +35,7 @@ fn system_path(name: &str) -> Option<PathBuf> {
 /// Loads a library of the system directory. It is not looked for anywhere else, in particular not
 /// in the folder of the program, the current one or those of PATH, and neither are the libraries it
 /// needs itself.
-pub(super) fn system_library(name: &str) -> Option<Library> {
+pub(crate) fn system_library(name: &str) -> Option<Library> {
     let path = system_path(name)?;
     // SAFETY: only administrators can change the system directory, so this is the library of
     // Windows or of the installed driver, which any program may load and unload.
@@ -45,7 +46,7 @@ pub(super) fn system_library(name: &str) -> Option<Library> {
 ///
 /// # Safety
 /// `F` has to be the type of the function, and the result must not be called without the library.
-pub(super) unsafe fn function<F: Copy>(library: &Library, name: &str) -> Option<F> {
+pub(crate) unsafe fn function<F: Copy>(library: &Library, name: &str) -> Option<F> {
     // SAFETY: the caller answers for the type.
     let function = unsafe { library.get::<F>(name.as_bytes()) }.ok()?;
     Some(*function)

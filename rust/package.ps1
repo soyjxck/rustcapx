@@ -2,11 +2,15 @@
 
 <#
 .SYNOPSIS
-    Builds RustCapX and packs a portable ZIP, unsigned unless you name your certificate.
+    Builds RustCapX for Windows x64 MSVC. Portable ZIPs require reviewed dependencies.
 
 .DESCRIPTION
-    Compiles rustcapx.exe, rustcapx-cli.exe and rustcapx-mcp.exe with one compiler job, checks the three
-    files and packs them with the licenses, Cargo.lock and a dependency inventory. Every run writes to a
+    Use -BuildOnly to check a local GPUI build without creating a ZIP. Packaging and signing
+    also require every dependency and notice to match the reviewed Windows inventory.
+
+    For an approved inventory, compiles rustcapx.exe, rustcapx-cli.exe and rustcapx-mcp.exe with one
+    compiler job, checks the files and packs them with licenses, Cargo.lock and a dependency inventory.
+    Each packaging run writes to a
     new folder below target\portable. The script overwrites and deletes nothing, never starts the
     programs it builds, and does not install or publish anything.
 
@@ -22,14 +26,11 @@
     Folder in which the run creates its own folder. Default: target\portable in the repository.
 
 .PARAMETER Offline
-    Keeps cargo off the network. Every locked crate has to be in the local cargo cache already.
+    Keeps Cargo off the network. All locked crates and Git sources must be cached locally.
     Signing goes online all the same, for the timestamp and to ask whether a certificate was revoked.
 
-.PARAMETER LlvmMingw
-    Build x64 Windows programs with the reviewed LLVM-MinGW toolchain and the Windows UCRT.
-
-.PARAMETER TargetSysroot
-    Optional sysroot for the x86_64-pc-windows-gnullvm target standard library.
+.PARAMETER BuildOnly
+    Build all three executables locally and return the release directory. No ZIP or signing.
 
 .PARAMETER PublisherThumbprint
     SHA-1 thumbprint of the code signing certificate, 40 hexadecimal digits. The certificate has to be
@@ -41,13 +42,10 @@
     always needs one.
 
 .OUTPUTS
-    The full path of the finished ZIP.
+    The full path of the finished ZIP or, with -BuildOnly, the local binary directory.
 
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File rust\package.ps1 -Offline
-
-.EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File rust\package.ps1 -PublisherThumbprint $thumbprint -TimestampUrl $server
+    powershell -NoProfile -ExecutionPolicy Bypass -File rust\package.ps1 -BuildOnly -Offline
 #>
 [CmdletBinding()]
 param(
@@ -55,16 +53,13 @@ param(
     [switch]$Offline,
     [string]$PublisherThumbprint,
     [string]$TimestampUrl,
-    [switch]$LlvmMingw,
-    [string]$TargetSysroot
+    [switch]$BuildOnly
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if ($TargetSysroot -and -not $LlvmMingw) { throw 'TargetSysroot needs -LlvmMingw.' }
-$rustTarget = if ($LlvmMingw) { 'x86_64-pc-windows-gnullvm' } else { 'x86_64-pc-windows-msvc' }
-$cratesIo = 'registry+https://github.com/rust-lang/crates.io-index'
+$rustTarget = 'x86_64-pc-windows-msvc'
 
 # The programs of the package with their PE subsystem: 2 opens windows, 3 uses a console.
 $programs = [ordered]@{ 'rustcapx.exe' = 2; 'rustcapx-cli.exe' = 3; 'rustcapx-mcp.exe' = 3 }
@@ -72,9 +67,10 @@ $programs = [ordered]@{ 'rustcapx.exe' = 2; 'rustcapx-cli.exe' = 3; 'rustcapx-mc
 # The parts of Windows the programs may import, beside the API sets (api-ms-win-*). Any other DLL is
 # something the package does not contain: the VC++ runtime, an overlay, RTSS, NVML, .NET.
 $windowsLibraries = @(
-    'advapi32', 'bcrypt', 'bcryptprimitives', 'combase', 'comctl32', 'comdlg32', 'dwmapi', 'gdi32',
-    'imm32', 'kernel32', 'ntdll', 'ole32', 'oleaut32', 'opengl32', 'pdh', 'rpcrt4', 'shcore', 'shell32',
-    'shlwapi', 'tdh', 'user32', 'userenv', 'uxtheme', 'version', 'winmm', 'ws2_32')
+    'advapi32', 'bcrypt', 'bcryptprimitives', 'combase', 'comctl32', 'comdlg32', 'd3d11', 'dcomp',
+    'dwmapi', 'dwrite', 'dxgi', 'gdi32', 'imm32', 'kernel32', 'ntdll', 'ole32', 'oleaut32', 'opengl32',
+    'pdh', 'propsys', 'rpcrt4', 'shcore', 'shell32', 'shlwapi', 'tdh', 'uiautomationcore', 'user32',
+    'userenv', 'uxtheme', 'version', 'windowscodecs', 'winmm', 'ws2_32')
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $targetRoot = Join-Path $repositoryRoot 'target'
@@ -120,6 +116,21 @@ function ConvertTo-OrdinalOrder
 
     [Array]::Sort($Items, [StringComparer]::Ordinal)
     return $Items
+}
+
+function Get-NoticeLabel
+{
+    # Match verify_package.notice_label. Two async-task 4.8.0 artifacts have
+    # distinct sources. A repository URL from the package authors is not an ID.
+    param($Package)
+
+    $label = "$($Package.name) $($Package.version)"
+    if ($Package.source -ceq 'registry+https://github.com/rust-lang/crates.io-index') { return $label }
+    if ($Package.source -cnotmatch '^git\+https://[^\s#]+#[0-9a-f]{40}$')
+    {
+        throw "Unexpected dependency source for $label."
+    }
+    return "$label ($($Package.source))"
 }
 
 function Get-Sha256
@@ -228,19 +239,57 @@ function Read-ProgramHeader
 
 function Get-LicenseFiles
 {
-    # Relative paths of the license and notice files of a crate, with the texts beside bundled fonts.
+    # Relative paths of the license and notice files of a crate, with the texts beside bundled fonts. Other
+    # packages of a workspace in folders below this one have their own.
     param([string]$Directory)
 
+    $nested = @([System.IO.Directory]::GetFiles($Directory, 'Cargo.toml', 'AllDirectories') |
+        ForEach-Object { Split-Path -Parent $_ } | Where-Object { $_ -ne $Directory })
     foreach ($file in [System.IO.Directory]::GetFiles($Directory, '*', 'AllDirectories'))
     {
         $relative = $file.Substring($Directory.Length + 1)
-        if ($relative -match '^(tests|examples|benches)\\' -or $relative -match '\.rs$') { continue }
+        if ($relative -match '^(tests|examples|benches|\.git)\\' -or $relative -match '\.rs$') { continue }
+        if (@($nested | Where-Object { $file.StartsWith("$_\", $ignoreCase) }).Count -gt 0) { continue }
         if ($relative -match '(^|\\)(licen[cs]e|copying|copyright|notice|unlicense)[^\\]*$' -or
             $relative -match '^fonts\\.+\.txt$')
         {
             $relative
         }
     }
+}
+
+function Get-CheckoutRoot
+{
+    # The folder that Cargo unpacked or checked out, which it marks with .cargo-ok. For a package in the
+    # workspace of a Git repository that is the root of the repository.
+    param([string]$Directory)
+
+    while ($Directory -and -not (Test-Path -LiteralPath (Join-Path $Directory '.cargo-ok') -PathType Leaf))
+    {
+        $Directory = Split-Path -Parent $Directory
+    }
+    if (-not $Directory) { throw 'A package is not in a folder that Cargo made.' }
+    return $Directory
+}
+
+function Read-LicenseText
+{
+    # Git stores the licenses of a workspace as links to its root. Cargo writes such a link on Windows as a
+    # text file with nothing but the path. The text of the license is where it leads.
+    param([string]$Path, [string]$Root)
+
+    for ($links = 0; $links -lt 8; $links++)
+    {
+        $text = [System.IO.File]::ReadAllText($Path).Replace("`r`n", "`n").Trim()
+        if ($text -notmatch '\A[\w.-]+(/[\w.-]+)*\z') { return $text }
+        $target = [System.IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $Path) $text))
+        if (-not $target.StartsWith("$Root\", $ignoreCase) -or -not (Test-Path -LiteralPath $target -PathType Leaf))
+        {
+            break
+        }
+        $Path = $target
+    }
+    throw "This is no license text, only a name or a link that leads nowhere: $Path"
 }
 
 function Get-EguiFontCredits
@@ -480,6 +529,10 @@ function Add-Signature
 # Naming one of the two signing options asks for a signed package. An empty value, such as a variable
 # that the caller forgot to set, stops the run here and does not lead to an unsigned package.
 $isSigned = $PSBoundParameters.ContainsKey('PublisherThumbprint') -or $PSBoundParameters.ContainsKey('TimestampUrl')
+if ($BuildOnly -and ($isSigned -or $PSBoundParameters.ContainsKey('OutputRoot')))
+{
+    throw '-BuildOnly cannot sign or stage a package. Omit PublisherThumbprint, TimestampUrl and OutputRoot.'
+}
 $kind = if ($isSigned) { 'signed' } else { 'unsigned' }
 $publisher = 'none'
 if ($isSigned)
@@ -487,16 +540,14 @@ if ($isSigned)
     . (Join-Path $PSScriptRoot 'tools\verify_signing.ps1')
     $publisher = ConvertTo-Thumbprint $PublisherThumbprint
     $timestampServer = ConvertTo-TimestampServer $TimestampUrl
-    Assert-PublisherCertificate $publisher
-    $signTool = Get-SignTool
-    Write-Host "The programs will be signed with $publisher by $signTool"
 }
 
 $isMissing = { -not (Test-Path -LiteralPath (Join-Path $repositoryRoot $_) -PathType Leaf) }
 $missing = @('Cargo.toml', 'Cargo.lock', 'LICENSE', 'rust\Cargo.toml', 'rust\README.md',
     'rust\PACKAGING.md', 'rust\DEVELOPER_KIT.md', 'rust\WINDOWS_VALIDATION.md',
     'rust\notices\capframex-NOTICE.txt', 'rust\notices\presentmon-LICENSE.txt',
-    'rust\SOURCE_BUNDLE.md', 'rust\tools\stage_eframe.py', 'rust\notices\manifest.json', 'rust\notices\windows.json' | Where-Object $isMissing)
+    'rust\notices\RustBurner-MIT.txt', 'rust\SOURCE_BUNDLE.md', 'rust\tools\windows_build.py',
+    'rust\tools\source_bundle.py', 'rust\notices\manifest.json', 'rust\notices\windows.json' | Where-Object $isMissing)
 if ($missing.Count -gt 0) { throw "The package needs these files in the repository: $($missing -join ', ')" }
 
 $outputPath = Join-Path $targetRoot 'portable'
@@ -512,6 +563,19 @@ if ($OutputRoot)
 }
 
 $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+# Do this before contacting a certificate store, timestamp service or Cargo.
+# A build-only run can never resume the ZIP path, even if a later step fails.
+$fingerprint = Get-SourceFingerprint
+$inputArguments = @('-B', '-X', 'utf8', 'rust/tools/windows_build.py')
+if ($BuildOnly) { $inputArguments += '--build-only' }
+$lockedSources = ConvertFrom-Json -InputObject (Invoke-Tool $python $inputArguments)
+if ($isSigned)
+{
+    Assert-PublisherCertificate $publisher
+    $signTool = Get-SignTool
+    Write-Host "The programs will be signed with $publisher by $signTool"
+}
+
 $cargo = (Get-Command cargo -CommandType Application | Select-Object -First 1).Source
 $rustc = (Get-Command rustc -CommandType Application | Select-Object -First 1).Source
 $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -519,7 +583,7 @@ $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | 
 # Without Git the package names no commit and its files are dated 1980, the first year a ZIP can store.
 $commit = 'unknown'
 $timestamp = [DateTimeOffset]::new(1980, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
-if ($git -and (Test-Path -LiteralPath (Join-Path $repositoryRoot '.git')))
+if (-not $BuildOnly -and $git -and (Test-Path -LiteralPath (Join-Path $repositoryRoot '.git')))
 {
     $commit = (Invoke-Tool $git.Source @('rev-parse', 'HEAD')).Trim()
     $commitTime = (Invoke-Tool $git.Source @('show', '-s', '--format=%ct', 'HEAD')).Trim()
@@ -535,50 +599,8 @@ if ($git -and (Test-Path -LiteralPath (Join-Path $repositoryRoot '.git')))
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
 $localFolders = [ordered]@{ $env:USERPROFILE = 'home'; $cargoHome = 'cargo'; $repositoryRoot = 'rustcapx' }
 
-# Both build options use Windows system DLLs only. For LLVM-MinGW, pin the
-# startup and runtime objects together with their notices. The Windows UCRT
-# itself stays on the user's system.
-if ($LlvmMingw)
-{
-    $linker = (Get-Command x86_64-w64-mingw32-clang -CommandType Application | Select-Object -First 1).Source
-    $mingwRoot = Split-Path -Parent (Split-Path -Parent $linker)
-    $runtimePins = @{
-        'x86_64-w64-mingw32/lib/crt2.o' = 'FB292E880EC2830B952D03E13907DFACB6A2F0F7D1C2D30D94DF55CCA10F17D0'
-        'x86_64-w64-mingw32/lib/crtbegin.o' = 'F72385E206EFC6D777D271AB3EE45C51111C670B157FAA51BD4FF74FBBA6B54F'
-        'x86_64-w64-mingw32/lib/crtend.o' = 'A48AE94A2EE490BCE809DA4FA81476B6B6FE75F86923E4E393698545D8D0AC38'
-        # The UCRT edition uses identical import archives. Both contain
-        # libucrt_extra objects that the linker can absorb into the programs.
-        'x86_64-w64-mingw32/lib/libmsvcrt.a' = '8ACA81D9B7F6B04E7B2D005B64E3946B981EF84EE94A55A3946A1D6E88C653A5'
-        'x86_64-w64-mingw32/lib/libucrt.a' = '8ACA81D9B7F6B04E7B2D005B64E3946B981EF84EE94A55A3946A1D6E88C653A5'
-        'x86_64-w64-mingw32/lib/libmingw32.a' = '9FF04B40AB9481100BB5604A9AFADB596682C53D5B6DA2398FB3098F27FA9B07'
-        'x86_64-w64-mingw32/lib/libmingwex.a' = '3C08E41F4085C7C87855B8D667DE715AF70915E7AE54B92653D8359EC43A29D2'
-        'x86_64-w64-mingw32/lib/libunwind.a' = '83E5AE7B99DA09A2BC4B869EB1CB13AE908DF5097A76448E7F730C0CBBD8DDA5'
-        'lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a' = '7A59FBF79F7FC8CC30A6B9F21BDA24AB4840CC4ACAD0C7FC7D191A9BF53C95F5'
-    }
-    foreach ($file in $runtimePins.Keys)
-    {
-        $hash = (Get-FileHash -LiteralPath (Join-Path $mingwRoot $file) -Algorithm SHA256).Hash
-        if ($hash -ne $runtimePins[$file]) { throw "Review the LLVM-MinGW runtime for $file." }
-    }
-    $localFolders[$mingwRoot] = 'llvm-mingw'
-    $rustFlags = @('-Clink-arg=-static', '-Clink-arg=-Wl,--no-insert-timestamp', '-Cstrip=symbols')
-    if ($TargetSysroot)
-    {
-        $sysroot = (Resolve-Path -LiteralPath $TargetSysroot).ProviderPath
-        if (-not (Test-Path -LiteralPath (Join-Path $sysroot "lib\rustlib\$rustTarget\lib") -PathType Container))
-        {
-            throw "Missing $rustTarget standard library in the supplied sysroot."
-        }
-        $localFolders[$sysroot] = 'rust-std'
-        $rustFlags += "--sysroot=$sysroot"
-    }
-    $targetInfo = "Target: $rustTarget, release profile, Windows UCRT"
-}
-else
-{
-    $rustFlags = @('-Ctarget-feature=+crt-static', '-Clink-arg=/Brepro')
-    $targetInfo = "Target: $rustTarget, release profile, static C runtime"
-}
+$rustFlags = @('-Ctarget-feature=+crt-static', '-Clink-arg=/Brepro')
+$targetInfo = "Target: $rustTarget, release profile, static C runtime"
 $rustFlags += @($localFolders.Keys | ForEach-Object { "--remap-path-prefix=$_=$($localFolders[$_])" })
 
 $buildEnvironment = @{
@@ -586,7 +608,6 @@ $buildEnvironment = @{
     CARGO_INCREMENTAL = '0'
     CARGO_ENCODED_RUSTFLAGS = $rustFlags -join [string][char]0x1F
 }
-if ($LlvmMingw) { $buildEnvironment['CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER'] = $linker }
 $lock = @('--locked')
 if ($Offline) { $lock += '--offline' }
 
@@ -607,7 +628,6 @@ foreach ($name in @([Environment]::GetEnvironmentVariables().Keys))
     }
 }
 
-$fingerprint = Get-SourceFingerprint
 Write-Host "Building $($programs.Keys -join ', ') with one compiler job..."
 try
 {
@@ -617,32 +637,22 @@ try
     $rustcVersion = (Invoke-Tool $rustc @('--version')).Trim()
     $cargoVersion = (Invoke-Tool $cargo @('--version')).Trim()
     $toolchain = (Invoke-Tool $rustc @('--print=sysroot')).Trim()
-    # Use the locked registry archive for an isolated path override. The desktop always sets
-    # its own icon. Leave eframe's unused default artwork out of the portable executables.
-    $registry = ConvertFrom-Json -InputObject (Invoke-Tool $cargo $metadataArguments)
-    $original = @($registry.packages | Where-Object { $_.name -ceq 'eframe' })
-    if ($original.Count -ne 1 -or $original[0].source -cne $cratesIo -or $original[0].version -cne '0.33.3')
+    $hostInfo = (Invoke-Tool $rustc @('-vV')) -split '\r?\n'
+    if ($hostInfo -cnotcontains "host: $rustTarget") { throw "Use the $rustTarget Rust toolchain." }
+    $metadata = ConvertFrom-Json -InputObject (Invoke-Tool $cargo $metadataArguments)
+    $packages = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    foreach ($package in $metadata.packages)
     {
-        throw 'Review the eframe version and source before packaging.'
+        $packages.Add($package.id, $package)
+        if ($metadata.workspace_members -ccontains $package.id) { continue }
+        $label = Get-NoticeLabel $package
+        $pin = $lockedSources.PSObject.Properties[$label]
+        if (-not $pin -or $pin.Name -cne $label -or $pin.Value -cne $package.source)
+        {
+            throw "Unexpected dependency source for $label."
+        }
     }
-    # Cargo uses the staged path in crate identities. A per-run GUID changes all three binaries.
-    $stage = 'target/rustcapx-eframe-v1'
-    $stagedCrate = [IO.Path]::GetFullPath((Join-Path $repositoryRoot "$stage/eframe-0.33.3"))
-    $manifestArgument = '"' + $original[0].manifest_path + '"'
-    $stageArguments = @('-B', '-X', 'utf8', 'rust/tools/stage_eframe.py',
-        '--manifest', $manifestArgument, '--out', $stage)
-    $null = Invoke-Tool $python ($stageArguments + '--reuse-verified')
-    $override = @('--config', "$stage/override.toml")
-    $metadata = ConvertFrom-Json -InputObject (Invoke-Tool $cargo ($metadataArguments + $override))
-    $staged = @($metadata.packages | Where-Object { $_.name -ceq 'eframe' })
-    if ($staged.Count -ne 1 -or $staged[0].source -or $staged[0].version -cne '0.33.3' -or
-        $staged[0].manifest_path -ne (Join-Path $stagedCrate 'Cargo.toml') -or
-        $metadata.workspace_members -contains $staged[0].id)
-    {
-        throw 'Cargo did not resolve the staged eframe manifest.'
-    }
-    $messages = Invoke-Tool $cargo ($buildArguments + $override)
-    $null = Invoke-Tool $python ($stageArguments + '--check')
+    $messages = Invoke-Tool $cargo $buildArguments
 }
 finally
 {
@@ -659,9 +669,10 @@ if ((Get-SourceFingerprint) -ne $fingerprint)
 # those of build scripts and procedural macros do not.
 $built = @{}
 $compiled = @{}
-$app = @($metadata.packages | Where-Object { $_.name -ceq 'rustcapx' })[0]
-$mapDirectory = $null
-$checkedEframe = $false
+$apps = @($metadata.packages | Where-Object {
+    $_.name -ceq 'rustcapx' -and $metadata.workspace_members -ccontains $_.id })
+if ($apps.Count -ne 1) { throw 'Expected one local rustcapx workspace member.' }
+$app = $apps[0]
 $cLibraries = @()
 foreach ($line in ($messages -split "`n"))
 {
@@ -670,52 +681,40 @@ foreach ($line in ($messages -split "`n"))
     if ($message.reason -eq 'compiler-artifact')
     {
         $isInPrograms = $message.filenames[0].Contains("\$rustTarget\")
-        if ($message.package_id -ceq $staged[0].id)
+        if (-not $packages.ContainsKey($message.package_id)) { throw 'Unexpected Cargo artifact.' }
+        if ($message.features -contains 'test-support')
         {
-            if (-not $isInPrograms -or $message.target.src_path -ne (Join-Path $stagedCrate 'src\lib.rs'))
-            {
-                throw 'Cargo used an unexpected eframe build input.'
-            }
-            $checkedEframe = $true
+            throw "$($packages[$message.package_id].name) was compiled with test-support, which is for tests only."
         }
         $compiled[$message.package_id] = $isInPrograms -or $compiled[$message.package_id]
-        if ($message.executable -and $message.target.kind -contains 'bin')
+        if ($message.package_id -ceq $app.id -and $message.executable -and $message.target.kind -contains 'bin')
         {
             $built[[System.IO.Path]::GetFileName($message.executable)] = $message.executable
         }
     }
     elseif ($message.reason -eq 'build-script-executed')
     {
-        if ($message.package_id -ceq $app.id) { $mapDirectory = $message.out_dir }
         $cLibraries += @($message.linked_libs | Where-Object { $_ -match '^static' })
     }
 }
 
-if (-not $checkedEframe) { throw 'Missing staged eframe compiler artifact.' }
-$packages = @{}
-foreach ($package in $metadata.packages) { $packages[$package.id] = $package }
 $version = $app.version
-$crates = @(ConvertTo-OrdinalOrder @($compiled.Keys | Where-Object { $metadata.workspace_members -notcontains $_ }))
-foreach ($id in $crates)
+$crates = @(ConvertTo-OrdinalOrder @($compiled.Keys | Where-Object { $metadata.workspace_members -cnotcontains $_ }))
+foreach ($name in 'gpui', 'gpui_platform_windows', 'gpui_renderer_d3d11')
 {
-    if ($id -ceq $staged[0].id) { continue }
-    if ($packages[$id].source -ne $cratesIo) { throw "This dependency does not come from crates.io: $id" }
+    $matchesForName = @($crates | Where-Object { $packages[$_].name -ceq $name -and $compiled[$_] })
+    if ($matchesForName.Count -ne 1) { throw "Expected one Windows target artifact for $name." }
 }
-
-# --- Contents -----------------------------------------------------------------------------------
-
+$binaryFolder = Join-Path $targetRoot "$rustTarget\release"
 $files = @{}
 $programFacts = @()
 foreach ($program in $programs.Keys)
 {
-    if (-not $built.ContainsKey($program)) { throw "cargo did not build $program." }
-    $foreignInputs = @(Get-ForeignInputs $built[$program])
-    if ($foreignInputs.Count -gt 0)
+    if ($built[$program] -ne (Join-Path $binaryFolder $program) -or
+        -not (Test-Path -LiteralPath $built[$program] -PathType Leaf))
     {
-        throw "$program was compiled from files outside rust\, whose license this package does not cover: " +
-            ($foreignInputs -join ', ')
+        throw "Cargo did not build the expected $program."
     }
-
     $bytes = [System.IO.File]::ReadAllBytes($built[$program])
     $header = Read-ProgramHeader $bytes $program
     $text = $latin1.GetString($bytes)
@@ -725,18 +724,6 @@ foreach ($program in $programs.Keys)
         throw "$program has the PE subsystem $($header.Subsystem) instead of $($programs[$program])."
     }
     if ($header.IsManaged) { throw "$program is a .NET program." }
-    if ($header.DelayImports) { throw "Review delay-loaded dependencies in $program." }
-    if (-not $LlvmMingw -and ($header.Imports -like 'api-ms-win-crt-*'))
-    {
-        throw "$program uses the dynamic Windows CRT in a static MSVC package."
-    }
-    $foreignLibraries = @($header.Imports | Where-Object {
-        $_ -notlike 'api-ms-win-*' -and $windowsLibraries -notcontains ($_ -replace '\.dll$') })
-    if ($foreignLibraries.Count -gt 0)
-    {
-        throw "$program imports $($foreignLibraries -join ', '), which the package does not contain. If it is part of " +
-            'Windows, add it to $windowsLibraries in this script.'
-    }
     if ($text -match 'requestedExecutionLevel[^>]*(requireAdministrator|highestAvailable)')
     {
         throw "$program asks for administrator rights."
@@ -747,48 +734,68 @@ foreach ($program in $programs.Keys)
     }
     if ($header.IsSigned) { throw "$program carries a signature that this script did not make." }
 
-    if ($LlvmMingw)
+    $foreignInputs = @(Get-ForeignInputs $built[$program])
+    if ($foreignInputs.Count -gt 0)
     {
-        $mapFile = Join-Path $mapDirectory ([IO.Path]::ChangeExtension($program, '.map'))
-        $map = [IO.File]::ReadAllText($mapFile).Replace('\', '/')
-        $startup = $mingwRoot.Replace('\', '/') + '/x86_64-w64-mingw32/lib/crt2.o:'
-        if ($map.IndexOf($startup, $ignoreCase) -lt 0 -or
-            $map -match '(?i)\b(libcmt|libvcruntime|libucrt|msvcrt)\.lib\b|/VC/Tools/MSVC/|/Windows Kits/' -or
-            -not ($header.Imports -like 'api-ms-win-crt-*'))
-        {
-            throw "Unexpected startup or C runtime for $program. Inspect its private linker map."
-        }
+        throw "$program was compiled from files outside rust\, whose license this package does not cover: " +
+            ($foreignInputs -join ', ')
+    }
+    if ($header.DelayImports) { throw "Review delay-loaded dependencies in $program." }
+    if ($header.Imports -like 'api-ms-win-crt-*')
+    {
+        throw "$program uses the dynamic Windows CRT in a static MSVC package."
+    }
+    $foreignLibraries = @($header.Imports | Where-Object {
+        $_ -notlike 'api-ms-win-*' -and $windowsLibraries -notcontains ($_ -replace '\.dll$') })
+    if ($foreignLibraries.Count -gt 0)
+    {
+        throw "Review unapproved imports in $program and the matching verifier: $($foreignLibraries -join ', ')"
     }
     $files[$program] = $bytes
     $programFacts += "$program, x64, linker $($header.Linker), imports $($header.Imports -join ' ')"
 }
+if ($BuildOnly)
+{
+    Write-Host 'Local MSVC binaries only. No ZIP, signing or redistribution approval.'
+    Write-Output $binaryFolder
+    return
+}
 
-$inventory = @("name`tversion`tused in`tlicense`trepository`tlicense files")
+# --- Contents -----------------------------------------------------------------------------------
+
+$inventory = @("name`tversion`tused in`tlicense`trepository`tlicense files`tsource")
 $licenseTexts = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
 $noticeRoot = Join-Path $PSScriptRoot 'notices'
 $supplements = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText((Join-Path $noticeRoot 'manifest.json')))
 $review = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText((Join-Path $noticeRoot 'windows.json')))
-if ($LlvmMingw)
+$labels = @($crates | ForEach-Object { Get-NoticeLabel $packages[$_] })
+$reviewed = @($review.PSObject.Properties | ForEach-Object { $_.Name })
+$unreviewed = @($labels | Where-Object { $reviewed -cnotcontains $_ })
+$obsolete = @($reviewed | Where-Object { $labels -cnotcontains $_ })
+if ($unreviewed.Count -gt 0 -or $obsolete.Count -gt 0)
 {
-    $row = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Join-Path $noticeRoot 'gnullvm.json')))
-    $review.PSObject.Properties.Remove('windows_x86_64_msvc 0.52.6')
-    $review | Add-Member -MemberType NoteProperty -Name 'windows_x86_64_gnullvm 0.52.6' -Value $row.'windows_x86_64_gnullvm 0.52.6'
+    throw "rust\notices\windows.json does not fit this build. Not reviewed: $($unreviewed -join ', '). " +
+        "No longer compiled: $($obsolete -join ', '). review_licenses.py --pending shows what to look at."
 }
-if (@($review.PSObject.Properties).Count -ne $crates.Count) { throw 'Review the Windows dependency list.' }
 $checkedFonts = $false
+$gitRoots = @{}
 foreach ($id in $crates)
 {
     $package = $packages[$id]
-    $label = "$($package.name) $($package.version)"
+    $label = Get-NoticeLabel $package
     $use = if ($compiled[$id]) { 'programs' } else { 'build only' }
     $pin = $review.PSObject.Properties[$label]
     if (-not $pin -or $pin.Name -cne $label -or $pin.Value.role -cne $use -or
+        ($package.source.StartsWith('git+') -and $pin.Value.source -cne $package.source) -or
         $pin.Value.license -cne $package.license -or $pin.Value.repository -cne $package.repository)
     {
         throw "Review the Windows dependency and license for $label."
     }
     $expected = $pin.Value.files.PSObject.Properties
     $directory = Split-Path -Parent $package.manifest_path
+    $root = Get-CheckoutRoot $directory
+    if ($package.source.StartsWith('git+')) { $gitRoots[$root] = $label }
+    $hasCrateLicense = $false
     $licenseFiles = @(ConvertTo-OrdinalOrder @(Get-LicenseFiles $directory))
     # Preserve reviewed headers verbatim, including the source comment markers.
     # Files are indexed by their original paths and one-based inclusive line ranges.
@@ -830,7 +837,7 @@ foreach ($id in $crates)
         $path = $relative.Replace('\', '/')
         if ($path.Contains('#'))
         {
-            if ($path -cnotmatch '^((?:[\w-]+/)*[\w.-]+\.(?:rs|md|toml|toml\.orig))#L(\d+)-L(\d+)$')
+            if ($path -cnotmatch '^((?:(?!\.{1,2}/)[\w.-]+/)*[\w.-]+)#L(\d+)-L(\d+)$')
             {
                 throw "Invalid source notice for $label, $path."
             }
@@ -845,7 +852,10 @@ foreach ($id in $crates)
         }
         else
         {
-            $text = [System.IO.File]::ReadAllText((Join-Path $directory $relative)).Replace("`r`n", "`n").Trim()
+            $text = Read-LicenseText (Join-Path $directory $relative) $root
+            # Texts in subfolders cover bundled parts, such as fonts, and not the crate itself. A short one
+            # only names the license.
+            if ($path -match '^(licen[cs]e|copying|unlicense)[^/]*$' -and $text.Length -ge 500) { $hasCrateLicense = $true }
         }
         if ($assetHashes.ContainsKey($relative))
         {
@@ -868,18 +878,40 @@ foreach ($id in $crates)
 
     # A workspace license must match the crate's VCS revision. A separate
     # project's license is linked by a reviewed excerpt from the parent crate.
-    $entries = @($supplements | Where-Object { $_.crates -ccontains "$($package.name)-$($package.version)" })
+    $supplementId = $label -replace '^([^ ]+) ', '$1-'
+    $entries = @($supplements | Where-Object { $_.crates -ccontains $supplementId })
     if ($entries.Count -gt 0)
     {
-        $vcs = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText((Join-Path $directory '.cargo_vcs_info.json')))
+        if ($package.source.StartsWith('git+')) { $revision = $package.source.Split('#')[1] }
+        else
+        {
+            $vcs = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText((Join-Path $directory '.cargo_vcs_info.json')))
+            $revision = $vcs.git.sha1
+        }
         foreach ($entry in $entries)
         {
             $component = $null -ne $entry.PSObject.Properties['evidence']
+            # Upstream supplied the omitted 4.1.0 license in a later commit with the identical
+            # Cargo.toml. Keep both revisions pinned, as in verify_package.supplements_for.
+            $published = $entry.revision
+            if ($entry.PSObject.Properties['published_revision'])
+            {
+                if ($label -cne 'seahash 4.1.0' -or $entry.file -cne 'seahash-LICENSE.txt' -or $component -or
+                    $entry.published_revision -cne '94b632aeac099031c373599313d5b5f0acbbaec0' -or
+                    $entry.revision -cne '3088c5c912b70b586d27bf553fbe964e025a2c89' -or
+                    $entry.source -cne "https://gitlab.redox-os.org/redox-os/seahash/-/raw/$($entry.revision)/LICENSE" -or
+                    $entry.sha256 -cne '23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3')
+                {
+                    throw "Unexpected license correction for $label."
+                }
+                $published = $entry.published_revision
+            }
             $path = if ($component) { "component/$($entry.file)" } else { "repo/$($entry.file)" }
-            if ($entry.file -cnotmatch '^[a-z0-9-]+-(?:LICENSE(-MIT|-APACHE)?|NOTICE)\.txt$' -or
+            $rawFile = 'https://(?:raw\.githubusercontent\.com/[\w.-]+/[\w.-]+|gitlab\.[\w.-]+/[\w./-]+/-/raw)'
+            if ($entry.file -cnotmatch '^[a-z0-9-]+-(?:LICENSE(-[A-Z0-9]+)?|NOTICE)\.txt$' -or
                 $entry.revision -cnotmatch '^[a-f0-9]{40}$' -or
-                $entry.source -cnotmatch "^https://raw\.githubusercontent\.com/[\w.-]+/[\w.-]+/$($entry.revision)/\S+$" -or
-                (-not $component -and $entry.revision -cne $vcs.git.sha1) -or
+                $entry.source -cnotmatch "^$rawFile/$($entry.revision)/\S+$" -or
+                (-not $component -and $published -cne $revision) -or
                 ($component -and $licenseFiles -cnotcontains $entry.evidence) -or -not $expected[$path])
             {
                 throw "License provenance mismatch for $label."
@@ -896,37 +928,34 @@ foreach ($id in $crates)
             if (-not $licenseTexts.ContainsKey($text)) { $licenseTexts[$text] = @() }
             $licenseTexts[$text] += "$label, $($entry.source)"
             $licenseFiles += $path
+            if (-not $component) { $hasCrateLicense = $true }
         }
     }
     if ($licenseFiles.Count -ne @($expected).Count) { throw "Missing notice for $label." }
     $inventory += @($package.name, $package.version, $use, $package.license, $package.repository,
-        ($licenseFiles -join ' ')) -join "`t"
-    # Texts in subfolders cover bundled parts, such as fonts, and not the crate itself.
-    if (@($licenseFiles -match '^(licen[cs]e|copying|unlicense)[^/\\#]*$').Count -eq 0 -and
-        @($licenseFiles -match '^repo/').Count -eq 0)
-    {
-        throw "Missing crate-level license for $label."
-    }
+        ($licenseFiles -join ' '), $package.source) -join "`t"
+    if (-not $hasCrateLicense) { throw "Missing crate-level license for $label." }
 }
 
 if (-not $checkedFonts) { throw 'Review the missing epaint_default_fonts dependency.' }
-
-$eframeChange = 'eframe 0.33.3: omitted data/icon.png and disabled the fallback icon in native/epi_integration.rs.'
-$runtimeText = if ($LlvmMingw)
+# A repository can credit other works at its root, where none of its packages has a file of its own.
+foreach ($root in $gitRoots.Keys)
 {
-    $body = [IO.File]::ReadAllText((Join-Path $noticeRoot 'llvm-mingw-NOTICE.txt')).Replace("`r`n", "`n")
-    if ((Get-Sha256 ([IO.MemoryStream]::new($utf8.GetBytes($body)))) -cne '6eb7ad7f8c5e2cfc6ca6fb52c295b965f77ac3b7f8f449398124e66774a1700f')
+    foreach ($file in [System.IO.Directory]::GetFiles($root))
     {
-        throw 'Review the LLVM-MinGW notices.'
+        $name = Split-Path -Leaf $file
+        if ($name -match '^(licen[cs]e|copying|copyright|notice|unlicense)' -and
+            -not $licenseTexts.ContainsKey((Read-LicenseText $file $root)))
+        {
+            throw "Review $name at the root of the repository of $($gitRoots[$root])."
+        }
     }
-    'Built with LLVM-MinGW UCRT 20261117 x64. Windows supplies the Universal C Runtime.'
-    $body.Trim()
 }
-else { 'The programs include the static C runtime of Visual Studio, which has license terms of its own.' }
+
+$runtimeText = 'The programs include the static C runtime of Visual Studio, which has license terms of its own.'
 
 $notices = @(
     "Third-party licenses of RustCapX $version"
-    $eframeChange
     ''
     'Collected from the source packages and pinned upstream revisions in this build.'
     'DEPENDENCIES.tsv lists every crate with its declared license. Legal review remains open.'
@@ -938,7 +967,7 @@ $notices = @(
     ''
     # Upstream credits are separate from the per-crate inventory. Keep them
     # in this file so existing updaters still receive exactly fifteen files.
-    foreach ($file in 'capframex-NOTICE.txt', 'presentmon-LICENSE.txt')
+    foreach ($file in 'capframex-NOTICE.txt', 'presentmon-LICENSE.txt', 'RustBurner-MIT.txt')
     {
         $text = [IO.File]::ReadAllText((Join-Path $noticeRoot $file)).Replace("`r`n", "`n")
         if ([string]::IsNullOrWhiteSpace($text)) { throw "Missing upstream credit in $file." }
@@ -971,7 +1000,6 @@ $buildInfo = @(
     "Compiler: $rustcVersion"
     "Cargo: $cargoVersion"
     $targetInfo
-    $eframeChange
     "Other C libraries linked statically: $(if ($cLibraries.Count -gt 0) { $cLibraries -join ', ' } else { 'none' })"
     "Authenticode publisher: $publisher"
     ''

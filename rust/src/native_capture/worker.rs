@@ -10,18 +10,17 @@
 //! What the thread needs from Windows comes through the [`Host`], so that the tests can play whole
 //! captures without any.
 
-use super::calls::{Ledger, Runtime};
+use super::calls::Runtime;
 use super::events::{Layout, Providers, Recorder, Schema, Subscription};
-use super::lock;
-use super::timeline::{self, End, Lost, Outcome, PREVIEW_EVENTS, Signals, Span, Step};
+use super::timeline::{self, End, Lost, Outcome, Signals, Span, Step};
+use super::{FREE_A_SESSION, SessionsTaken, lock};
 #[cfg(windows)]
 use super::{
-    MAX_FRAMES,
+    MAX_FRAMES, MONITOR_EVENTS,
     etw::{self, Consumer, Controller, Target},
 };
 use crate::model::{Run, Session};
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use std::mem;
 #[cfg(all(windows, feature = "desktop"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -65,8 +64,10 @@ fn subscribe(
     };
     let dxgi = request(Runtime::Dxgi);
     let d3d9 = request(Runtime::D3d9);
+    let mut is_taken = false;
     let mut available = |runtime: Runtime, result: Result<Subscription>| {
         result.unwrap_or_else(|error| {
+            is_taken |= error.is::<SessionsTaken>();
             warnings.push(format!("{} capture unavailable. {error}.", runtime.name()));
             Subscription::Disabled
         })
@@ -75,8 +76,15 @@ fn subscribe(
         dxgi: available(Runtime::Dxgi, dxgi),
         d3d9: available(Runtime::D3d9, d3d9),
     };
+    if is_taken {
+        warnings.push(format!("{FREE_A_SESSION}."));
+    }
     if providers.dxgi == Subscription::Disabled && providers.d3d9 == Subscription::Disabled {
-        bail!("{}", warnings.join(" "));
+        let reasons = warnings.join(" ");
+        if is_taken {
+            return Err(SessionsTaken(reasons).into());
+        }
+        bail!("{reasons}");
     }
     Ok((providers, warnings))
 }
@@ -118,7 +126,7 @@ impl Worker {
 
         let mut recorder = Recorder::new(pid, MAX_FRAMES, Providers::default());
         if monitor_only {
-            recorder.ledger.keep_recent(PREVIEW_EVENTS);
+            recorder.ledger.keep_recent(MONITOR_EVENTS);
         }
         let recorder = Arc::new(Mutex::new(recorder));
         // The receiving end comes before the events, so that ETW never has to keep any for later.
@@ -159,7 +167,7 @@ impl Worker {
         job: Job,
     ) -> Result<Self> {
         let (application, pid, span) = (job.application.clone(), job.pid, job.span);
-        lock(&recorder).ledger.begin(span.start, span.end);
+        lock(&recorder).begin(span.start, span.end);
         let control = Arc::new(Control::default());
         let thread = thread::Builder::new()
             .name("native-capture".to_owned())
@@ -182,7 +190,7 @@ impl Worker {
     pub(super) fn stop(&self) {
         let now = (self.clock)();
         // The preview ends here, too. Of several stops the first one counts.
-        lock(&self.recorder).ledger.cut(now);
+        lock(&self.recorder).cut(now);
         self.control.change(|request| {
             request.stopped.get_or_insert(now);
         });
@@ -211,7 +219,7 @@ impl Worker {
             return None;
         }
         // Only a copy: the thread that receives the events waits meanwhile.
-        let latest = lock(&self.recorder).ledger.latest(PREVIEW_EVENTS);
+        let latest = lock(&self.recorder).preview.clone();
         timeline::preview(latest, &self.span, &self.application, self.pid)
     }
 
@@ -315,7 +323,7 @@ pub(super) fn supervise(
         }
     };
     if let Some((_, span)) = &ended {
-        lock(recorder).ledger.cut(span.end);
+        lock(recorder).cut(span.end);
     }
 
     // Whatever comes next, the session is not needed any longer.
@@ -354,10 +362,8 @@ pub(super) fn supervise(
     }
     let (ledger, notices, unreadable, providers) = {
         let mut recorder = lock(recorder);
-        // An event that comes even later finds a ledger that takes nothing.
-        let ledger = mem::replace(&mut recorder.ledger, Ledger::closed());
         (
-            ledger,
+            recorder.take_ledger(),
             recorder.losses,
             recorder.unreadable,
             recorder.providers,
@@ -563,6 +569,38 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("DXGI capture unavailable"));
         assert!(message.contains("D3D9 capture unavailable"));
+        assert!(!error.is::<SessionsTaken>());
+    }
+
+    #[test]
+    fn taken_sessions_are_named_with_a_way_to_end_them() {
+        let taken = || -> Result<bool> { Err(SessionsTaken("No place is left".into()).into()) };
+        let error = subscribe(|layout| Ok(described(layout)), |_, _| taken()).unwrap_err();
+        let message = error.to_string();
+        assert!(error.is::<SessionsTaken>(), "{message}");
+        assert_eq!(message.matches("No place is left.").count(), 2);
+        for help in ["logman query -ets", "logman stop <name> -ets", "RustCapX-"] {
+            assert_eq!(message.matches(help).count(), 1, "{message}");
+            assert!(crate::native_capture::start_advice(&error).contains(help));
+        }
+        // One runtime that works is enough for a recording, which says the same.
+        let (providers, warnings) = subscribe(
+            |layout| Ok(described(layout)),
+            |runtime, _| match runtime {
+                Runtime::Dxgi => taken(),
+                Runtime::D3d9 => Ok(true),
+            },
+        )
+        .unwrap();
+        assert_eq!(providers.dxgi, Subscription::Disabled);
+        assert!(
+            warnings[1].contains("logman stop <name> -ets"),
+            "{warnings:?}"
+        );
+
+        let other = crate::native_capture::start_advice(&anyhow!("game.exe is protected"));
+        assert!(other.contains("ETW access") && !other.contains("logman"));
+        assert!(!other.contains("game.exe"));
     }
 
     #[cfg(all(windows, feature = "desktop"))]

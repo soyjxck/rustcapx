@@ -20,6 +20,9 @@
 //! enough, only the calls that are frames are kept, and all others are counted. A process that
 //! tries one frame a thousand times fills neither the memory nor the recording.
 //!
+//! A preview cannot wait for that long. It has a [ledger of its own](Ledger::of_a_preview), which
+//! matches the same events much sooner and only keeps the latest frames.
+//!
 //! Sources:
 //! - PresentMon matches by thread, leaves failed calls out and knows three of the four results of
 //!   an invisible frame: `RuntimePresentStart` and `RuntimePresentStop` in
@@ -86,6 +89,12 @@ pub(super) type Chain = (Runtime, u64);
 /// process makes 250 000 calls in that time. The oldest are matched once there are twice as many,
 /// which take 40 MB.
 const LATE_EVENTS: usize = 500_000;
+/// The same for a preview, which ETW may now and then deliver an event too late for. That costs a
+/// frame on the screen and none in the recording.
+const LATE_PREVIEW_EVENTS: usize = 5_000;
+/// The latest frames a preview holds, those of all swap chains together. It shows up to 1500 of the
+/// one that presents most, so others may present as often beside it.
+const PREVIEW_CALLS: usize = 6_000;
 /// The most calls that are open at once. A thread has one, or a few that lie inside each other.
 const MAX_OPEN: usize = 64;
 /// The most swap chains that are told apart, as in a capture with PresentMon.
@@ -221,7 +230,7 @@ impl Tally {
 }
 
 /// What became of the calls of a recording.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Account {
     /// The calls that are frames, not always in the order of time.
     pub frames: Vec<Call>,
@@ -235,6 +244,8 @@ pub(super) struct Account {
     pub left_out: u64,
     /// Calls that a monitoring no longer holds.
     pub forgotten: u64,
+    /// This was a monitoring, which only has its latest calls.
+    pub monitored: bool,
 }
 
 impl Account {
@@ -278,10 +289,12 @@ impl Record {
 }
 
 /// Files the events of a recording and matches them once no earlier ones can follow.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Ledger {
-    /// The most frames to keep.
+    /// The most frames to keep. With them a recording is full.
     limit: usize,
+    /// A preview never gets full and keeps about so many of the latest frames instead.
+    latest: usize,
     /// How many of the latest events wait for earlier ones.
     late: usize,
     /// A monitoring forgets the calls that a recording keeps.
@@ -305,7 +318,7 @@ pub(super) struct Ledger {
     account: Account,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Pending {
     present: Present,
     /// A subsequent start on the same thread and swap chain is evidence of
@@ -318,6 +331,7 @@ impl Ledger {
     pub(super) fn new(limit: usize) -> Self {
         Self {
             limit,
+            latest: usize::MAX,
             late: LATE_EVENTS,
             forgetful: false,
             since: i64::MIN,
@@ -340,6 +354,16 @@ impl Ledger {
         }
     }
 
+    /// One that always has the latest frames at hand, also if a process tries each of them a
+    /// thousand times. Its counts are those of all calls.
+    pub(super) fn of_a_preview() -> Self {
+        Self {
+            latest: PREVIEW_CALLS,
+            late: LATE_PREVIEW_EVENTS,
+            ..Self::new(usize::MAX)
+        }
+    }
+
     /// Holds only the latest events, at least so many and less than twice as many. It never gets
     /// full.
     pub(super) fn keep_recent(&mut self, events: usize) {
@@ -354,6 +378,7 @@ impl Ledger {
     pub(super) fn begin(&mut self, since: i64, until: i64) {
         let filed = mem::take(&mut self.recent);
         *self = Self {
+            latest: self.latest,
             late: self.late,
             forgetful: self.forgetful,
             since,
@@ -410,21 +435,9 @@ impl Ledger {
         (!self.recent.is_empty()).then_some(self.newest)
     }
 
-    /// A copy with no more than the latest events, which is enough for a preview.
-    pub(super) fn latest(&self, events: usize) -> Self {
-        let from = self.recent.len().saturating_sub(events);
-        Self {
-            since: self.since,
-            until: self.until,
-            recent: self.recent[from..].to_vec(),
-            newest: self.newest,
-            ..Self::new(usize::MAX)
-        }
-    }
-
     /// Matches what is left and closes the books.
     pub(super) fn close(mut self) -> Account {
-        self.forgetful = false;
+        self.account.monitored = mem::take(&mut self.forgetful);
         self.settle(0);
         for open in mem::take(&mut self.open) {
             self.conclude(Call::without_return(open.present), !open.reentered);
@@ -533,7 +546,12 @@ impl Ledger {
         }
         let tally = chains.entry(swap_chain).or_default();
         if tally.count(&call, in_flight) {
-            self.account.frames.push(call);
+            let frames = &mut self.account.frames;
+            frames.push(call);
+            // Not with every frame, because those that stay move up.
+            if frames.len() >= self.latest.saturating_add(self.latest / 4) {
+                frames.drain(..frames.len() - self.latest);
+            }
         }
     }
 }
@@ -1200,19 +1218,36 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_of_the_latest_events_is_enough_for_a_preview() {
-        let mut ledger = ledger();
-        for n in 0..50 {
-            file(&mut ledger, &[start(1, A, 10 * n), stop(1, OK, 10 * n + 1)]);
+    fn a_preview_holds_the_latest_frames_however_often_each_was_tried() {
+        let mut ledger = Ledger {
+            latest: 8,
+            late: 6,
+            ..Ledger::of_a_preview()
+        };
+        ledger.begin(0, i64::MAX);
+        for n in 0..5_000 {
+            // One frame in 50 tries, which is far more than what waits here.
+            let result = if n % 50 == 49 { OK } else { STILL_DRAWING };
+            file(
+                &mut ledger,
+                &[start(1, A, 10 * n), stop(1, result, 10 * n + 1)],
+            );
+            assert!(ledger.recent.len() < 12 && ledger.account.frames.len() < 10);
+            assert_eq!(ledger.full_at(), None);
         }
-        // It begins with a return whose call was cut off.
-        let latest = ledger.latest(5);
-        assert_eq!(latest.newest(), Some(491));
-        let account = latest.close();
-        assert_eq!(frames(&account), [(A, 480, Some(481)), (A, 490, Some(491))]);
-        assert_eq!(account.strays, 0);
-        // The original is as it was.
-        assert_eq!(ledger.latest(usize::MAX).close(), ledger.close());
+        let copy = ledger.clone();
+        assert_eq!(copy.newest(), Some(49_991));
+        let account = copy.close();
+        assert_eq!((account.returns, account.strays), (5_000, 0));
+        assert_eq!(account.chains[&(Runtime::Dxgi, A)].still_drawing, 4_900);
+        let shown = frames(&account);
+        assert!((8..=10).contains(&shown.len()), "{shown:?}");
+        for (frame, n) in shown.iter().rev().zip((49..5_000).rev().step_by(50)) {
+            assert_eq!(*frame, (A, 10 * n, Some(10 * n + 1)));
+        }
+        // The original goes on.
+        file(&mut ledger, &[start(1, A, 50_000), stop(1, OK, 50_001)]);
+        assert_eq!(ledger.close().returns, 5_001);
     }
 
     #[test]

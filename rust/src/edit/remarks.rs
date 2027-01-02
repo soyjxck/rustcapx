@@ -7,7 +7,7 @@
 //! the whole record and goes with every run.
 
 use super::distinct;
-use super::provenance::{Record, Source, names};
+use super::provenance::{Record, Source, gather, names};
 use crate::model::{Run, Session};
 use std::ops::Range;
 
@@ -15,6 +15,9 @@ use std::ops::Range;
 const DIFFERENT: &str = "The runs come from different ";
 const SAME: &str = " is the same recording as run ";
 const TWICE: &str = " and counts twice in a figure over all runs";
+
+/// How a note begins that is older than a cut of its run. It stands behind the number of the run.
+pub(crate) const BEFORE_CUT: &str = "Before the cut: ";
 
 /// The runs as a reader counts them.
 fn run_label(runs: &Range<usize>) -> String {
@@ -394,37 +397,93 @@ fn take_general_part(text: &mut String, notes: &[Note]) -> Option<String> {
     Some(general)
 }
 
-/// The warnings of a session about the picked ones of its runs, with the numbers these get. Those
-/// of [`verdicts`] are left out.
-pub(super) fn warnings_about(session: &Session, picks: &[usize]) -> Vec<String> {
+/// A warning that still applies after a choice of runs.
+struct Applicable<'a> {
+    /// As the session has it.
+    line: &'a str,
+    /// The runs it names by their numbers, if it does, and what it says about them.
+    about: Option<Range<usize>>,
+    text: &'a str,
+}
+
+/// The warnings of a session that are also about the picked ones of its runs. Those of [`verdicts`]
+/// are left out.
+fn applicable<'a>(session: &'a Session, picks: &[usize]) -> Vec<Applicable<'a>> {
     // A list of streams names those that are not there any more.
     let others = names_of_others(&session.runs, picks);
     let names_others = |text: &str| others.iter().any(|name| has_word(text, name));
+    let warnings = session.warnings.iter().map(|line| {
+        let (about, text) = match labelled(line, session.runs.len()) {
+            Some((about, text)) => (Some(about), text),
+            None => (None, line.as_str()),
+        };
+        Applicable { line, about, text }
+    });
+    warnings
+        .filter(|Applicable { about, text, .. }| {
+            Verdict::read(text).is_none()
+                && match about {
+                    // Whoever wrote the number knew which run it is about.
+                    Some(run) if run.len() == 1 => picks.contains(&run.start),
+                    Some(runs) => {
+                        picks.iter().any(|pick| runs.contains(pick)) && !names_others(text)
+                    }
+                    None => !names_others(text),
+                }
+        })
+        .collect()
+}
+
+/// The warnings of a session about the picked ones of its runs, with the numbers these get. Those
+/// of [`verdicts`] are left out.
+pub(super) fn warnings_about(session: &Session, picks: &[usize]) -> Vec<String> {
     let count = picks.len();
     let mut kept = Vec::new();
-    for warning in &session.warnings {
-        let (about, text) = match labelled(warning, session.runs.len()) {
-            Some((about, text)) => (Some(about), text),
-            None => (None, warning.as_str()),
-        };
-        if Verdict::read(text).is_some() {
-            continue;
-        }
+    for Applicable { about, text, .. } in applicable(session, picks) {
         match about {
-            // Whoever wrote the number knew which run it is about.
             Some(run) if run.len() == 1 => {
                 let places = (0..count).filter(|place| run.contains(&picks[*place]));
                 kept.extend(places.map(|place| numbered(&(place..place + 1), count, text)));
             }
-            Some(runs) if !names_others(text) => {
+            Some(runs) => {
                 let places = places(picks, &runs).into_iter();
                 kept.extend(places.map(|runs| numbered(&runs, count, text)));
             }
-            None if !names_others(text) => kept.push(text.to_owned()),
-            _ => {}
+            None => kept.push(text.to_owned()),
         }
     }
     kept
+}
+
+/// What the warnings of a session say about the picked ones of its runs, each of which is picked
+/// once, with the numbers that the runs have in the session. [`project`](super::project) gives the
+/// same warnings the numbers of the selection.
+pub(crate) fn warnings_in_place(session: &Session, picks: &[usize]) -> Vec<String> {
+    if picks.iter().copied().eq(0..session.runs.len()) {
+        return session.warnings.clone();
+    }
+    let selected: Vec<_> = picks.iter().map(|&pick| (session, pick)).collect();
+    let applicable = applicable(session, picks).into_iter();
+    let mut kept: Vec<String> = applicable.map(|warning| warning.line.to_owned()).collect();
+    kept.extend(verdicts_by(session, picks, &gather(&selected), |place| {
+        picks[place] + 1
+    }));
+    kept
+}
+
+/// Says of a warning about the `count` runs of a session that it is older than a cut of them. It can
+/// name times, lines and counts that only the whole runs have.
+pub(super) fn before_cut(warning: &str, count: usize) -> String {
+    let (label, text) = match labelled(warning, count) {
+        Some((runs, text)) => (format!("{}: ", run_label(&runs)), text),
+        None => (String::new(), warning),
+    };
+    // A verdict is about the runs as they are now, and recognized by its words.
+    if text.starts_with(BEFORE_CUT) || Verdict::read(text).is_some() {
+        warning.to_owned()
+    } else {
+        format!("{label}{BEFORE_CUT}{text}")
+    }
 }
 
 /// What only those runs are called that are not picked.
@@ -484,6 +543,16 @@ pub(super) fn repeated(run: usize, first: usize) -> String {
 /// The verdicts of a merge that are still true for the picked ones of its runs, which come from
 /// these sources.
 pub(super) fn verdicts(session: &Session, picks: &[usize], sources: &[Source]) -> Vec<String> {
+    verdicts_by(session, picks, sources, |place| place + 1)
+}
+
+/// The same with the numbers that `number` has for the places of the picked runs.
+fn verdicts_by(
+    session: &Session,
+    picks: &[usize],
+    sources: &[Source],
+    number: impl Fn(usize) -> usize,
+) -> Vec<String> {
     let mut found = Vec::new();
     for warning in &session.warnings {
         match Verdict::read(warning) {
@@ -499,11 +568,11 @@ pub(super) fn verdicts(session: &Session, picks: &[usize], sources: &[Source]) -
             }
             Some(Verdict::Repeated(run, first)) => {
                 // Parts of the same number are the same parts, since every run is cut alike.
-                let places = |number: usize| {
+                let places = |run: usize| {
                     let picks = picks.iter().enumerate();
                     picks
-                        .filter(move |(_, pick)| number.checked_sub(1) == Some(**pick))
-                        .map(|(place, _)| place + 1)
+                        .filter(move |(_, pick)| run.checked_sub(1) == Some(**pick))
+                        .map(|(place, _)| number(place))
                 };
                 let pairs = places(run).zip(places(first));
                 found.extend(pairs.map(|(run, first)| repeated(run.max(first), run.min(first))));
@@ -517,7 +586,7 @@ pub(super) fn verdicts(session: &Session, picks: &[usize], sources: &[Source]) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edit::{combine, extract, warnings_for_run};
+    use crate::edit::{combine, extract, extract_parts, project, warnings_for_run};
     use crate::model::StreamId;
 
     fn stream(application: &str, swap_chain: &str) -> Run {
@@ -632,6 +701,82 @@ mod tests {
 
         assert!(has_word("in 0xA1.", "0xA1") && has_word("0xA1", "0xA1"));
         assert!(!has_word("in 0xA10, 10xA1", "0xA1"));
+    }
+
+    #[test]
+    fn warnings_of_a_choice_keep_the_numbers_of_the_session() {
+        let on = |card: &str, warnings: &[&str]| Session {
+            gpu: card.into(),
+            ..session(vec![stream("game.exe", "0xA1")], warnings)
+        };
+        let sources = [
+            on("RTX 4090", &["first"]),
+            on("RX 9070 XT", &["second"]),
+            on("RX 9070 XT", &["third"]),
+            on("Arc B390", &[]),
+        ];
+        let mut all = combine(&sources.each_ref(), "Cards").unwrap();
+        all.warnings.insert(3, "Runs 2-4: a stretch".into());
+        all.warnings.insert(4, "all".into());
+        all.warnings.push(repeated(3, 2));
+
+        // As if the others were not there, but under the same numbers.
+        assert_eq!(
+            warnings_in_place(&all, &[1, 2]),
+            [
+                "Run 2: second",
+                "Run 3: third",
+                "Runs 2-4: a stretch",
+                "all",
+                &repeated(3, 2),
+            ]
+        );
+        assert_eq!(
+            warnings_in_place(&all, &[0, 3]),
+            [
+                "Run 1: first",
+                "Runs 2-4: a stretch",
+                "all",
+                "The runs come from different GPUs: RTX 4090 / Arc B390",
+            ]
+        );
+        assert_eq!(warnings_in_place(&all, &[0, 1, 2, 3]), all.warnings);
+
+        // The selection itself counts them anew, and says as much.
+        for picks in [&[1, 2][..], &[0, 3], &[2], &[0, 2, 3]] {
+            let mut part = all.clone();
+            project(&mut part, picks);
+            let in_place = warnings_in_place(&all, picks);
+            assert_eq!(in_place.len(), part.warnings.len(), "{picks:?}");
+        }
+    }
+
+    #[test]
+    fn the_warnings_of_a_part_are_from_before_the_cut() {
+        let on = |card: &str, warnings: &[&str]| Session {
+            gpu: card.into(),
+            ..session(vec![stream("game.exe", "0xA1")], warnings)
+        };
+        let gap = "GPU Power [W] has no reading from 0.0 to 22.5 s of the run";
+        let pair = [on("RTX 4090", &[gap]), on("RX 9070 XT", &[])];
+        let pair = combine(&pair.each_ref(), "Pair").unwrap();
+        let parts = |session: &Session, picks: &[usize]| {
+            let parts = picks.iter().map(|&pick| (pick, Run::default()));
+            extract_parts(session, parts.collect())
+        };
+
+        let cut = parts(&pair, &[0, 1]);
+        // What a merge found out is still true, and a later choice has to recognize both.
+        let cards = "The runs come from different GPUs: RTX 4090 / RX 9070 XT";
+        let old = format!("{BEFORE_CUT}{gap}");
+        assert_eq!(cut.warnings, [format!("Run 1: {old}"), cards.to_owned()]);
+        assert_eq!(kept(&cut, &[0]), [old.as_str()]);
+        assert_eq!(kept(&cut, &[1]), Vec::<String>::new());
+        // A second cut says no more than the first one.
+        let again = [format!("Run 1: {old}"), format!("Run 2: {old}")];
+        assert_eq!(parts(&cut, &[0, 0]).warnings, again);
+        // Runs that are only taken out are as they were.
+        assert_eq!(kept(&pair, &[0]), [gap]);
     }
 
     #[test]

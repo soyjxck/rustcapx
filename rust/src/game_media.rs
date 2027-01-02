@@ -15,6 +15,8 @@ mod tests;
 mod worker;
 
 pub use target::{Choice, Target};
+#[cfg(test)]
+pub(crate) use tests::PATIENCE;
 
 use anyhow::{Context, Result, ensure};
 use capture::{Capture, Source};

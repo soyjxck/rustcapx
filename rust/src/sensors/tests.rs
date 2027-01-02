@@ -743,6 +743,147 @@ fn of_two_cards_the_one_that_drew_the_most_counts() {
     assert_eq!(chosen(&[idle, chip, board]), Some(2));
 }
 
+/// An idle GeForce as NVML reads it, and the same card as HWiNFO does.
+const IDLE_GEFORCE: [Constant; 2] = [
+    ("/gpu-nvidia/0000:01:00.0/load/0", "GPU Core", "%", 1.0),
+    ("/gpu-nvidia/0000:01:00.0/power/0", "GPU Power", "W", 11.5),
+];
+const IDLE_IN_HWINFO: [Constant; 2] = [
+    ("/gpu-hwinfo/1/load/core", "GPU Core (HWiNFO)", "%", 1.0),
+    ("/gpu-hwinfo/1/power/power", "GPU Power (HWiNFO)", "W", 11.5),
+];
+/// A Radeon that renders a game, in the counters of Windows and in HWiNFO.
+const BUSY_RADEON: Constant = (
+    "/gpu-windows/luid_0x00000000_0x0000d1a3_phys_0/load/0",
+    "GPU1 3D Engine",
+    "%",
+    97.0,
+);
+const BUSY_IN_HWINFO: [Constant; 2] = [
+    ("/gpu-hwinfo/0/load/core", "GPU1 Core (HWiNFO)", "%", 97.0),
+    ("/gpu-hwinfo/0/power/tbp", "GPU1 TBP (HWiNFO)", "W", 290.0),
+];
+
+#[test]
+fn an_idle_card_gives_way_to_the_one_that_rendered() {
+    let of_both = [&IDLE_GEFORCE[..], &BUSY_IN_HWINFO].concat();
+    assert_eq!(chosen(&of_both), Some(3));
+    let of_all = [
+        &IDLE_GEFORCE[..],
+        &[BUSY_RADEON],
+        &IDLE_IN_HWINFO,
+        &BUSY_IN_HWINFO,
+    ]
+    .concat();
+    assert_eq!(chosen(&of_all), Some(6));
+    // The graphics of a processor can be the ones that render.
+    let integrated: [Constant; 2] = [
+        ("/gpu-hwinfo/i0/load/core", "GPU2 Core (HWiNFO)", "%", 95.0),
+        (
+            "/gpu-hwinfo/i0/power/power",
+            "GPU2 Power (HWiNFO)",
+            "W",
+            28.0,
+        ),
+    ];
+    assert_eq!(chosen(&[&IDLE_GEFORCE[..], &integrated].concat()), Some(3));
+}
+
+#[test]
+fn a_run_has_no_efficiency_if_only_an_idle_card_tells_its_power() {
+    assert_eq!(chosen(&IDLE_GEFORCE), None);
+    assert_eq!(chosen(&[&IDLE_GEFORCE[..], &[BUSY_RADEON]].concat()), None);
+    // A monitor or a video keeps the GeForce a bit busy.
+    for (load, rendered) in [(8.0, false), (40.0, false), (60.0, true)] {
+        let mut geforce = IDLE_GEFORCE;
+        geforce[0].3 = load;
+        let found = chosen(&[&geforce[..], &[BUSY_RADEON]].concat());
+        assert_eq!(found.is_some(), rendered, "{load}");
+    }
+    // Logs of other programs only have the GPU in the names.
+    let log: [Constant; 2] = [
+        ("load", "GPU Core", "%", 1.0),
+        ("power", "GPU Power", "W", 11.5),
+    ];
+    assert_eq!(chosen(&log), None);
+    // Nobody knows what this card did.
+    assert_eq!(chosen(&log[1..]), Some(0));
+}
+
+/// The log of another program can have the keys of a recording. It does not tell what a percentage
+/// is of, so such a track has no kind.
+#[test]
+fn an_attached_log_is_as_clear_about_its_gpus_as_a_recording() {
+    let log = "time_s,key,name,unit,value\n\
+               0,/gpu-nvidia/0000:01:00.0/load/0,GPU Core,%,1\n\
+               0,/gpu-nvidia/0000:01:00.0/power/0,GPU Power,W,11.5\n";
+    let both = format!(
+        "{log}0,/gpu-hwinfo/0/load/core,GPU1 Core (HWiNFO),%,97\n\
+         0,/gpu-hwinfo/0/power/tbp,GPU1 TBP (HWiNFO),W,290\n"
+    );
+    let attached = |log: &str| run(crate::power_log::read(log.as_bytes()).unwrap());
+    assert_eq!(gpu_power(&attached(log)), None);
+    assert_eq!(
+        gpu_power(&attached(&both)).unwrap().name,
+        "GPU1 TBP (HWiNFO)"
+    );
+}
+
+#[test]
+fn a_card_that_renders_keeps_its_power_beside_the_graphics_of_the_processor() {
+    let integrated = |load| -> Constant<'static> {
+        (
+            "/gpu-windows/iluid_0x00000000_0x00003333_phys_0/load/0",
+            "GPU1 3D Engine",
+            "%",
+            load,
+        )
+    };
+    // These show the picture, which can take them longer than the card.
+    for (card, processor, expected) in [
+        (97.0, 20.0, Some(1)),
+        (25.0, 45.0, Some(1)),
+        (12.0, 100.0, Some(1)),
+        (4.0, 15.0, Some(1)),
+        (5.0, 95.0, None),
+    ] {
+        let mut geforce = IDLE_GEFORCE;
+        geforce[0].3 = card;
+        let tracks = [&geforce[..], &[integrated(processor)]].concat();
+        assert_eq!(chosen(&tracks), expected, "{card} {processor}");
+    }
+}
+
+#[test]
+fn a_meter_at_the_card_counts_whatever_the_loads_say() {
+    let meter: Constant = ("pmd/gpu", "PMD GPU power", "W", 296.0);
+    let tracks = [&IDLE_GEFORCE[..], &[BUSY_RADEON, meter]].concat();
+    assert_eq!(chosen(&tracks), Some(3));
+}
+
+#[test]
+fn a_recording_says_when_only_another_gpu_has_a_power_reading() {
+    let note = |tracks: &[&[Constant]]| {
+        let tracks = tracks.concat().into_iter();
+        let tracks = tracks.map(|(key, name, unit, reading)| {
+            let kind = if unit == "W" { "Power" } else { "Load" };
+            track([key, name, kind, unit], read(&[(0.0, reading)]))
+        });
+        power_note(&tracks.collect::<Vec<_>>())
+    };
+    let told = note(&[&IDLE_GEFORCE, &[BUSY_RADEON]]).unwrap();
+    assert!(told.starts_with("FPS per 10 W is missing.") && told.ends_with('.'));
+    // HWiNFO has the other one, nothing ran on any GPU, or there is no power at all.
+    for tracks in [
+        &[&IDLE_GEFORCE[..], &[BUSY_RADEON], &BUSY_IN_HWINFO][..],
+        &[&IDLE_GEFORCE[..]],
+        &[&[BUSY_RADEON][..]],
+        &[],
+    ] {
+        assert_eq!(note(tracks), None);
+    }
+}
+
 #[test]
 fn a_part_of_the_pc_is_not_the_power_of_the_card() {
     for (key, name) in [

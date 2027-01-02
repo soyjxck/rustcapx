@@ -5,6 +5,7 @@ use super::adapters::{Adapters, Counters};
 use super::gpu::{Gpus, Identity, Metric, Nvml, Query, Reading, Refusal, available, memory_gb};
 use super::system::{Cpu, IdleTime, Memory, PhysicalMemory};
 use super::*;
+use crate::system_info::gpus::Gpu;
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -36,7 +37,11 @@ fn warnings(log: &Log, has_readings: bool) -> Vec<String> {
     let (end_s, patience_s) = (log.now(), log.patience_s());
     let mut state = log.state();
     state.health.finish(end_s, patience_s, false);
-    state.health.warnings("GPU", has_readings)
+    let mut warnings = state.health.warnings("GPU", has_readings);
+    for device in &mut state.devices {
+        warnings.extend(device.warnings(end_s, patience_s));
+    }
+    warnings
 }
 
 /// Reads a source once and returns from when to when that took.
@@ -506,7 +511,7 @@ mod gpu {
     const SENSORS: usize = 8;
 
     #[derive(Clone)]
-    struct Card {
+    pub(super) struct Card {
         identity: Identity,
         values: [Option<f64>; SENSORS],
     }
@@ -521,7 +526,7 @@ mod gpu {
         asked: Vec<Query>,
     }
 
-    struct Session(Rc<RefCell<Pc>>);
+    pub(super) struct Session(Rc<RefCell<Pc>>);
 
     impl Nvml for Session {
         fn cards(&self) -> Vec<Identity> {
@@ -554,7 +559,7 @@ mod gpu {
         }
     }
 
-    fn card(address: &str, uuid: &str, load: f64) -> Card {
+    pub(super) fn card(address: &str, uuid: &str, load: f64) -> Card {
         Card {
             identity: Identity {
                 address: address.into(),
@@ -579,6 +584,11 @@ mod gpu {
             cards: cards.to_vec(),
             ..Default::default()
         }))
+    }
+
+    /// A session of a PC that nobody changes.
+    pub(super) fn session(cards: Vec<Card>) -> Session {
+        Session(pc(&cards))
     }
 
     /// Opens NVML on a PC.
@@ -809,6 +819,170 @@ mod gpu {
     }
 
     #[test]
+    fn a_card_that_is_lost_beside_another_one_is_looked_for_and_reported() {
+        let pc = pc(&[
+            card("0000:01:00.0", "GPU-a", 90.0),
+            card("0000:41:00.0", "GPU-b", 5.0),
+        ]);
+        let mut log = new_log();
+        let mut gpus = open(&log, &pc).unwrap();
+        gpus.poll(&log);
+        pc.borrow_mut().cards[1].values = [None; SENSORS];
+        for _ in 0..40 {
+            pass(&mut log, 1);
+            gpus.poll(&log);
+        }
+        // Once at the start, and then after 5, 10 and 20 seconds, as for a card that is alone.
+        assert_eq!((pc.borrow().opened, pc.borrow().closed), (4, 3));
+        let told = warnings(&log, true);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].starts_with("GPU1 readings are missing for 39 s. "));
+        assert!(told[0].contains(&Cause::Failed.to_string()));
+        // That costs the other one nothing.
+        let tracks = all(&log);
+        assert_eq!(values(&tracks[LOAD]), [Some(90.0); 41]);
+        assert_eq!(values(&tracks[SENSORS + LOAD])[..2], [Some(5.0), None]);
+    }
+
+    #[test]
+    fn a_full_restart_of_nvml_waits_until_no_card_answers() {
+        let working = card("0000:01:00.0", "GPU-a", 90.0);
+        let pc = pc(&[working.clone(), card("0000:41:00.0", "GPU-b", 5.0)]);
+        let is_back = Rc::new(Cell::new(false));
+        let open = {
+            let (pc, is_back) = (Rc::clone(&pc), Rc::clone(&is_back));
+            move || {
+                let mut state = pc.borrow_mut();
+                // NVML looks for its cards again when nobody else has a session.
+                if is_back.get() && state.opened == state.closed {
+                    state.cards[0] = working.clone();
+                }
+                state.opened += 1;
+                Ok(Session(Rc::clone(&pc)))
+            }
+        };
+        let mut log = new_log();
+        let mut gpus = Gpus::open(&log, open).unwrap();
+        gpus.poll(&log);
+        pc.borrow_mut().cards[0].values = [None; SENSORS];
+        gpus.poll(&log);
+        is_back.set(true);
+        for _ in 0..20 {
+            pass(&mut log, 1);
+            gpus.poll(&log);
+        }
+        assert_eq!((pc.borrow().opened, pc.borrow().closed), (3, 2));
+        // Only a complete outage warrants dropping the last open session.
+        pc.borrow_mut().cards[1].values = [None; SENSORS];
+        gpus.poll(&log);
+        assert_eq!(pc.borrow().closed, 3);
+        pass(&mut log, 6);
+        gpus.poll(&log);
+        assert_eq!(pc.borrow().opened, 4);
+        let tracks = all(&log);
+        let first = values(&tracks[LOAD]);
+        assert_eq!(first[1..23], [None; 22]);
+        assert_eq!(first[23], Some(90.0));
+        assert_eq!(values(&tracks[SENSORS + LOAD])[..22], [Some(5.0); 22]);
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_replaced_goes_on_for_the_other_card() {
+        let pc = pc(&[
+            card("0000:01:00.0", "GPU-a", 90.0),
+            card("0000:41:00.0", "GPU-b", 5.0),
+        ]);
+        let open = {
+            let pc = Rc::clone(&pc);
+            move || {
+                let mut state = pc.borrow_mut();
+                state.opened += 1;
+                if state.opened > 1 {
+                    return Err(Refusal::Failed(999));
+                }
+                Ok(Session(Rc::clone(&pc)))
+            }
+        };
+        let mut log = new_log();
+        let mut gpus = Gpus::open(&log, open).unwrap();
+        gpus.poll(&log);
+        pc.borrow_mut().cards[0].values = [None; SENSORS];
+        for _ in 0..40 {
+            pass(&mut log, 1);
+            gpus.poll(&log);
+        }
+        assert_eq!((pc.borrow().opened, pc.borrow().closed), (4, 0));
+        assert_eq!(values(&all(&log)[SENSORS + LOAD]), [Some(5.0); 41]);
+        let told = warnings(&log, true);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].starts_with("First GPU readings are missing for 39 s. "));
+    }
+
+    #[test]
+    fn an_incomplete_replacement_never_interrupts_the_working_card() {
+        let first = card("0000:01:00.0", "GPU-a", 90.0);
+        let second = card("0000:41:00.0", "GPU-b", 5.0);
+        let original = pc(&[first.clone(), second.clone()]);
+        let silent = Card {
+            values: only(&[MEMORY_TOTAL, FAN_TARGET]),
+            ..second.clone()
+        };
+        let mut sessions = [
+            Session(Rc::clone(&original)),
+            session(vec![first.clone()]),
+            session(vec![silent, first.clone()]),
+            session(vec![second, first]),
+        ]
+        .into_iter();
+        let mut log = new_log();
+        let mut gpus = Gpus::open(&log, || sessions.next().ok_or(Refusal::NoCard)).unwrap();
+        gpus.poll(&log);
+        original.borrow_mut().cards[0].values = [None; SENSORS];
+        gpus.poll(&log);
+        // The first replacement omits the working card and the second cannot read it.
+        // Only the third can read both cards, and it lists them in reverse order.
+        for seconds in [6, 11, 21] {
+            pass(&mut log, seconds);
+            gpus.poll(&log);
+        }
+        let tracks = all(&log);
+        assert_eq!(
+            values(&tracks[LOAD]),
+            [Some(90.0), None, None, None, Some(90.0)]
+        );
+        assert_eq!(values(&tracks[SENSORS + LOAD]), [Some(5.0); 5]);
+    }
+
+    #[test]
+    fn cards_that_are_silent_together_are_one_outage() {
+        let cards = [
+            card("0000:01:00.0", "GPU-a", 90.0),
+            card("0000:41:00.0", "GPU-b", 5.0),
+        ];
+        let pc = pc(&cards);
+        let mut log = new_log();
+        let mut gpus = open(&log, &pc).unwrap();
+        gpus.poll(&log);
+        for card in &mut pc.borrow_mut().cards {
+            card.values = [None; SENSORS];
+        }
+        for _ in 0..4 {
+            pass(&mut log, 1);
+            gpus.poll(&log);
+        }
+        // Only the second one comes back.
+        pc.borrow_mut().cards[1] = cards[1].clone();
+        for _ in 0..8 {
+            pass(&mut log, 1);
+            gpus.poll(&log);
+        }
+        let told = warnings(&log, true);
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert!(told[0].starts_with("GPU readings are missing for 5 s. "));
+        assert!(told[1].starts_with("First GPU readings are missing for 6 s. "));
+    }
+
+    #[test]
     fn a_new_session_finds_every_card_again_in_another_order() {
         let cards = [
             card("0000:01:00.0", "GPU-a", 10.0),
@@ -912,6 +1086,26 @@ mod gpu {
         assert!(tracks.iter().all(|track| track.key.contains("0000:01:")));
     }
 
+    #[test]
+    fn a_card_that_never_told_anything_is_reported_but_not_looked_for() {
+        let silent = Card {
+            values: only(&[MEMORY_TOTAL, FAN_TARGET]),
+            ..card("0000:41:00.0", "GPU-b", 0.0)
+        };
+        let pc = pc(&[card("0000:01:00.0", "GPU-a", 10.0), silent]);
+        let mut log = new_log();
+        let mut gpus = open(&log, &pc).unwrap();
+        for _ in 0..30 {
+            pass(&mut log, 1);
+            gpus.poll(&log);
+        }
+        assert_eq!(pc.borrow().opened, 1);
+        assert_eq!(
+            warnings(&log, true),
+            ["GPU1 readings are missing. Windows or a driver could not read them."]
+        );
+    }
+
     #[cfg(feature = "desktop")]
     #[test]
     fn a_monitor_says_that_a_driver_does_not_answer_until_it_does() {
@@ -945,6 +1139,32 @@ mod gpu {
         let tracks = all(&log);
         assert_eq!(tracks.len(), SENSORS);
         assert!(tracks.iter().all(|track| track.samples.len() == 1));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_monitor_says_which_one_of_two_cards_does_not_answer() {
+        let pc = pc(&[
+            card("0000:01:00.0", "GPU-a", 90.0),
+            card("0000:41:00.0", "GPU-b", 5.0),
+        ]);
+        let mut log = new_log();
+        let mut gpus = open(&log, &pc).unwrap();
+        gpus.poll(&log);
+        let lost = std::mem::replace(&mut pc.borrow_mut().cards[1].values, [None; SENSORS]);
+        gpus.poll(&log);
+        assert!(log.status("GPU").is_empty());
+        for _ in 0..4 {
+            pass(&mut log, 1);
+            gpus.poll(&log);
+        }
+        assert_eq!(
+            log.status("GPU"),
+            ["GPU1 readings are missing at the moment. Windows or a driver could not read them."]
+        );
+        pc.borrow_mut().cards[1].values = lost;
+        gpus.poll(&log);
+        assert!(log.status("GPU").is_empty());
     }
 
     #[test]
@@ -1030,6 +1250,19 @@ mod gpu {
         let nothing = || None::<super::adapters::Windows>;
         let cause = open_gpus(&new_log(), nvml(&pc(&[])), nothing).err();
         assert_eq!(cause, Some(Cause::NoCounters));
+    }
+
+    #[test]
+    fn a_card_that_nvml_only_lists_takes_no_number_from_the_others() {
+        let silent = Card {
+            values: [None; SENSORS],
+            ..card("0000:01:00.0", "GPU-a", 0.0)
+        };
+        let log = new_log();
+        let windows = || Some(super::adapters::one_gpu());
+        let mut gpus = open_gpus(&log, nvml(&pc(&[silent])), windows).unwrap();
+        gpus.poll(&log);
+        assert_eq!(all(&log)[0].name, "GPU Dedicated Memory Used");
     }
 
     #[test]
@@ -1138,6 +1371,30 @@ mod adapters {
         time_ms: f64,
         /// How long the next answers about the engines take in truth, 0 for all others.
         pauses_s: VecDeque<f64>,
+        /// What Windows knows about the GPUs.
+        gpus: Vec<Gpu>,
+    }
+
+    /// The graphics of a processor and two more cards beside [`CARD`]. Their LUIDs are in another
+    /// order.
+    const INTEGRATED: &str = "luid_0x00000000_0x00003333_phys_0";
+    const RADEON: &str = "luid_0x00000000_0x00004444_phys_0";
+    const GEFORCE: &str = "luid_0x00000000_0x00005555_phys_0";
+
+    /// What Windows knows about these three.
+    pub(super) fn known_gpus() -> Vec<Gpu> {
+        let gpu = |luid, vendor, integrated, gigabytes: u64| Gpu {
+            luid,
+            vendor,
+            integrated,
+            memory: gigabytes << 30,
+            ..Gpu::default()
+        };
+        vec![
+            gpu(0x3333, 0x1002, true, 2),
+            gpu(0x4444, 0x1002, false, 16),
+            gpu(0x5555, 0x10de, false, 24),
+        ]
     }
 
     impl Windows {
@@ -1149,6 +1406,7 @@ mod adapters {
                 memory,
                 time_ms: 0.0,
                 pauses_s: VecDeque::new(),
+                gpus: known_gpus(),
             }
         }
     }
@@ -1181,11 +1439,28 @@ mod adapters {
                 each(&name, gigabytes * GB);
             }
         }
+
+        fn gpus(&self) -> Vec<Gpu> {
+            self.gpus.clone()
+        }
     }
 
     /// A PC with one GPU, which can be read once.
     pub(super) fn one_gpu() -> Windows {
         Windows::new([read().graphics(7, CARD, 0.0).memory(CARD, 1.0)])
+    }
+
+    /// A PC on which the Radeon renders. The GeForce and the processor only have work in between.
+    pub(super) fn three_gpus() -> Windows {
+        Windows::new([0.0, 1000.0, 2000.0, 3000.0].map(|ms| {
+            read()
+                .graphics(4, INTEGRATED, 0.05 * ms)
+                .memory(INTEGRATED, 0.5)
+                .graphics(7, RADEON, 0.97 * ms)
+                .memory(RADEON, 12.0)
+                .graphics(4, GEFORCE, 0.01 * ms)
+                .memory(GEFORCE, 0.75)
+        }))
     }
 
     /// Reads a PC as often as it has answers and returns everything that was logged.
@@ -1361,6 +1636,164 @@ mod adapters {
             values(&tracks[4]),
             [Some(60.), Some(60.), Some(60.), Some(0.)]
         );
+    }
+
+    #[test]
+    fn the_engines_of_amd_have_spaces_and_numbers_in_their_names() {
+        // As in oshi pull request 2114. What the last four do is in no track.
+        let work = |ms| {
+            [
+                ("0_engtype_3D", ms),
+                ("1_engtype_High Priority Compute", 2.0 * ms),
+                ("2_engtype_Compute 0", ms),
+                ("3_engtype_Compute 3", 3.0 * ms),
+                ("4_engtype_Copy", 4.0 * ms),
+                ("5_engtype_Video Decode 1", 5.0 * ms),
+                ("6_engtype_Video Encode 0", 6.0 * ms),
+                ("7_engtype_Video Codec 0", 7.0 * ms),
+                ("8_engtype_High Priority 3D", 8.0 * ms),
+                ("9_engtype_True Audio 1", 8.0 * ms),
+                ("10_engtype_Timer 0", 8.0 * ms),
+                ("11_engtype_Security 1", 8.0 * ms),
+            ]
+            .into_iter()
+            .fold(read(), |read, (engine, ms)| {
+                read.engine(7, CARD, engine, ms)
+            })
+        };
+        let tracks = record([work(0.0), work(100.0)]);
+        let found: Vec<_> = tracks
+            .iter()
+            .map(|track| {
+                (
+                    &*track.name,
+                    &track.key[track.key.len() - 7..],
+                    values(track),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("GPU 3D Engine", "/load/0", vec![Some(10.0)]),
+                ("GPU Compute Engine", "/load/1", vec![Some(30.0)]),
+                ("GPU Copy Engine", "/load/2", vec![Some(40.0)]),
+                ("GPU Video Decode Engine", "/load/3", vec![Some(50.0)]),
+                ("GPU Video Encode Engine", "/load/4", vec![Some(60.0)]),
+                ("GPU Video Codec Engine", "/load/6", vec![Some(70.0)]),
+            ]
+        );
+        // None of them passes for the load of the GPU.
+        let loads = tracks
+            .iter()
+            .filter(|track| crate::sensors::is_gpu_load(track));
+        assert_eq!(loads.count(), 1);
+    }
+
+    #[test]
+    fn a_high_priority_queue_counts_as_a_compute_engine() {
+        let work = |ms| {
+            read()
+                .graphics(7, CARD, 0.0)
+                .engine(7, CARD, "1_engtype_High Priority Compute", 9.0 * ms)
+                .engine(7, CARD, "2_engtype_Compute 0", ms)
+                .memory(CARD, 1.0)
+        };
+        let tracks = record([work(0.0), work(100.0)]);
+        assert_eq!(tracks[1].name, "GPU Compute Engine");
+        assert_eq!(values(&tracks[1]), [Some(90.0)]);
+    }
+
+    #[test]
+    fn cards_come_before_the_graphics_of_a_processor() {
+        let log = new_log();
+        let mut gpus = Adapters::new(three_gpus());
+        for _ in 0..2 {
+            gpus.poll(&log);
+        }
+        let mut loads = all(&log);
+        loads.retain(|track| track.kind == "Load");
+        let found: Vec<_> = loads
+            .iter()
+            .map(|track| (&*track.name, &*track.key, values(track)))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "GPU 3D Engine",
+                    "/gpu-windows/luid_0x00000000_0x00005555_phys_0/load/0",
+                    vec![Some(1.0)]
+                ),
+                (
+                    "GPU1 3D Engine",
+                    "/gpu-windows/luid_0x00000000_0x00004444_phys_0/load/0",
+                    vec![Some(97.0)]
+                ),
+                (
+                    "GPU2 3D Engine",
+                    "/gpu-windows/iluid_0x00000000_0x00003333_phys_0/load/0",
+                    vec![Some(5.0)]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn beside_nvml_windows_only_reads_what_is_known_as_the_gpu_of_another_maker() {
+        let log = new_log();
+        // [`CARD`] has work too, but nobody knows whose it is.
+        let mut windows = three_gpus();
+        for (engines, busy_ms) in windows.engines.iter_mut().zip([0.0, 500.0]) {
+            let name = format!("pid_7_{CARD}_eng_0_engtype_3D");
+            engines.as_mut().unwrap().push((name, busy_ms));
+        }
+        let mut gpus = Adapters::beside_nvml(windows);
+        for _ in 0..2 {
+            gpus.poll(&log);
+        }
+        let tracks = all(&log);
+        assert_eq!(tracks.len(), 4);
+        assert!(tracks[..2].iter().all(|track| track.key.contains("4444")));
+        assert!(tracks[2..].iter().all(|track| track.key.contains("3333")));
+    }
+
+    #[test]
+    fn a_gpu_with_nothing_to_do_beside_nvml_is_no_trouble() {
+        let idle = || read().graphics(4, INTEGRATED, 0.0).memory(INTEGRATED, 0.0);
+        let mut log = new_log();
+        let mut gpus = Adapters::beside_nvml(Windows::new((0..8).map(|_| idle())));
+        for _ in 0..8 {
+            gpus.poll(&log);
+            pass(&mut log, 1);
+        }
+        assert!(all(&log).is_empty());
+        assert!(warnings(&log, false).is_empty());
+    }
+
+    #[test]
+    fn a_gpu_that_is_gone_is_reported_by_its_number() {
+        let radeon = |ms| read().graphics(7, RADEON, ms).memory(RADEON, 12.0);
+        // No program uses the other one for a while, and then its driver is gone.
+        let both = |ms: f64| {
+            radeon(ms)
+                .graphics(4, INTEGRATED, ms)
+                .memory(INTEGRATED, 0.5)
+        };
+        let unused = |ms: f64| radeon(ms).memory(INTEGRATED, 0.0);
+        let reads = [both(0.0), both(100.0)]
+            .into_iter()
+            .chain((2..8).map(|second| unused(100.0 * f64::from(second))))
+            .chain((8..14).map(|second| radeon(100.0 * f64::from(second))));
+        let mut log = new_log();
+        let mut gpus = Adapters::new(Windows::new(reads));
+        for _ in 0..14 {
+            gpus.poll(&log);
+            pass(&mut log, 1);
+        }
+        let told = warnings(&log, true);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].starts_with("GPU1 readings are missing for 6 s. "));
     }
 
     #[test]
@@ -1819,6 +2252,110 @@ mod recorder {
         }
     }
 
+    /// Records the GPUs of a PC on which NVML finds these cards, until `happened` finds what it
+    /// waits for in the latest readings.
+    fn record_gpus(
+        cards: Result<Vec<super::gpu::Card>, Refusal>,
+        list: Vec<Gpu>,
+        happened: impl Fn(&[SensorTrack]) -> bool,
+    ) -> (Vec<SensorTrack>, Vec<String>) {
+        let mut recorder = Recorder::new();
+        let nvml = move || cards.clone().map(super::gpu::session);
+        let windows = || Some(super::adapters::three_gpus());
+        recorder
+            .add_gpus(MIN_INTERVAL, nvml, windows, move || list.clone())
+            .unwrap();
+        wait_for(|| happened(&recorder.latest()));
+        recorder.finish_with_warnings()
+    }
+
+    /// How many readings have a key that begins so.
+    fn count_keys(tracks: &[SensorTrack], start: &str) -> usize {
+        tracks
+            .iter()
+            .filter(|track| track.key.starts_with(start))
+            .count()
+    }
+
+    #[test]
+    fn a_geforce_and_the_gpus_beside_it_are_all_read_and_numbered() {
+        let geforce = super::gpu::card("0000:01:00.0", "GPU-a", 1.0);
+        let gpus = super::adapters::known_gpus();
+        let (tracks, warnings) = record_gpus(Ok(vec![geforce]), gpus, |latest| {
+            count_keys(latest, "/gpu-nvidia/") > 0 && count_keys(latest, "/gpu-windows/") > 1
+        });
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let name = |key: &str| {
+            let track = tracks.iter().find(|track| track.key == key);
+            track.map(|track| &*track.name)
+        };
+        assert_eq!(name("/gpu-nvidia/0000:01:00.0/load/0"), Some("GPU Core"));
+        for (key, expected) in [
+            (
+                "luid_0x00000000_0x00004444",
+                Some("GPU1 Dedicated Memory Used"),
+            ),
+            (
+                "iluid_0x00000000_0x00003333",
+                Some("GPU2 Dedicated Memory Used"),
+            ),
+            // NVML has read this one already.
+            ("luid_0x00000000_0x00005555", None),
+        ] {
+            assert_eq!(name(&format!("/gpu-windows/{key}_phys_0/data/0")), expected);
+        }
+    }
+
+    #[test]
+    fn without_another_gpu_or_without_nvml_there_is_nothing_more_to_read() {
+        let geforce = super::gpu::card("0000:01:00.0", "GPU-a", 97.0);
+        let only_nvidia = super::adapters::known_gpus().split_off(2);
+        for (cards, list, source) in [
+            (Ok(vec![geforce]), only_nvidia, "/gpu-nvidia/"),
+            // All GPUs are read by the one that stands in.
+            (
+                Err(Refusal::NotInstalled),
+                super::adapters::known_gpus(),
+                "/gpu-windows/",
+            ),
+        ] {
+            let mut recorder = Recorder::new();
+            let nvml = move || cards.clone().map(super::gpu::session);
+            let windows = || Some(super::adapters::three_gpus());
+            recorder
+                .add_gpus(MIN_INTERVAL, nvml, windows, move || list.clone())
+                .unwrap();
+            wait_for(|| recorder.workers[1].thread.is_finished());
+            wait_for(|| !recorder.latest().is_empty());
+            // Nobody hears about the other source, however long the recording takes.
+            let other = &recorder.workers[1];
+            other.log.state().health.finish(1000.0, 1.0, false);
+            let (tracks, warnings) = recorder.finish_with_warnings();
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(count_keys(&tracks, source), tracks.len());
+            assert!(tracks.iter().any(|track| track.name.starts_with("GPU ")));
+        }
+    }
+
+    #[test]
+    fn the_other_gpus_have_a_word_of_their_own_if_windows_cannot_count_them() {
+        let mut recorder = Recorder::new();
+        let cards = vec![super::gpu::card("0000:01:00.0", "GPU-a", 97.0)];
+        let nvml = move || Ok(super::gpu::session(cards.clone()));
+        let windows = || None::<super::adapters::Windows>;
+        recorder
+            .add_gpus(MIN_INTERVAL, nvml, windows, super::adapters::known_gpus)
+            .unwrap();
+        wait_for(|| recorder.workers[1].thread.is_finished());
+        let (_, warnings) = recorder.finish_with_warnings();
+        assert_eq!(
+            warnings,
+            [
+                "Other GPU readings are missing. Windows has no working performance counter for them."
+            ]
+        );
+    }
+
     #[test]
     fn a_recording_has_every_reading_in_its_order_and_no_warning() {
         let mut recorder = Recorder::new();
@@ -2036,5 +2573,82 @@ mod recorder {
             closed.recv_timeout(PATIENCE),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
+    }
+
+    #[test]
+    fn a_recorder_has_settled_once_every_source_was_read_twice_or_is_gone() {
+        let (release, released) = mpsc::channel::<()>();
+        let mut recorder = Recorder::new();
+        count(&mut recorder, "a", QUICK);
+        let open = |_: &Log| Err::<Poll<fn(&Log)>, _>(Cause::NoCounters);
+        recorder.add("CPU", QUICK, open).unwrap();
+        wait_for(|| recorder.is_settled());
+        assert!(last(&recorder, "a") >= Some(2.0));
+
+        // Windows can take long to open a counter.
+        let open = move |log: &Log| {
+            let _ = released.recv();
+            let place = log.add(load("GPU"));
+            Ok(Poll(move |log: &Log| {
+                log.record(place, || [Some(1.0)]);
+            }))
+        };
+        recorder.add("GPU", QUICK, open).unwrap();
+        wait_for(|| last(&recorder, "a") >= Some(5.0));
+        assert!(!recorder.is_settled());
+        drop(release);
+        wait_for(|| recorder.is_settled());
+        assert!(last(&recorder, "GPU").is_some());
+    }
+}
+
+#[cfg(feature = "hud")]
+mod hud_adapter {
+    use super::*;
+
+    /// Two GPUs in use. The idle one has the lower LUID. Every read is a second after the last.
+    struct TwoGpus(f64);
+
+    impl Counters for TwoGpus {
+        /// The work and the time of the read, both in ms.
+        type Busy = (f64, f64);
+
+        fn engines(&mut self, mut each: impl FnMut(&str, Self::Busy)) -> bool {
+            self.0 += 1000.0;
+            let time_ms = self.0;
+            each(
+                "pid_4_luid_0x00000000_0x0000C001_phys_0_eng_0_engtype_3D",
+                (0.25 * time_ms, time_ms),
+            );
+            each(
+                "pid_7_luid_0x00000000_0x0000D1A3_phys_0_eng_0_engtype_3D",
+                (0.75 * time_ms, time_ms),
+            );
+            true
+        }
+
+        fn percent(&self, before: Self::Busy, now: Self::Busy) -> Option<f64> {
+            Some(100.0 * (now.0 - before.0) / (now.1 - before.1))
+        }
+
+        fn memory(&mut self, mut each: impl FnMut(&str, f64)) {
+            each("luid_0x00000000_0x0000C001_phys_0", 0.5 * GB);
+            each("luid_0x00000000_0x0000D1A3_phys_0", 9.0 * GB);
+        }
+    }
+
+    #[test]
+    fn the_hud_shows_the_gpu_that_works_although_the_first_read_has_no_loads() {
+        let log = new_log();
+        let mut gpus = Adapters::new(TwoGpus(0.0));
+        let mut preferred = None;
+        let mut shown = Vec::new();
+        for _ in 0..4 {
+            gpus.poll(&log);
+            // The desktop looks every 150 ms, so also between the first and the second read.
+            let out = crate::overlay::Readout::live(None, &log.latest(), 1.0, true, &mut preferred);
+            shown.push((out.gpu_pct, out.vram_gb));
+        }
+        assert_eq!(shown[1..], [(Some(75.0), Some(9.0)); 3]);
     }
 }

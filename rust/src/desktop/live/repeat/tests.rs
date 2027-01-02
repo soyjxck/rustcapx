@@ -1,13 +1,12 @@
 //! Advance only synthetic replay clocks. No OS targets, folder probes or saves.
 use super::*;
 use crate::desktop::{records::Completed, series::Series};
+use crate::game_media::PATIENCE;
 use std::sync::mpsc;
 
 fn series() -> Desktop {
-    let mut app = Desktop {
-        series: Series::automatic_example(false),
-        ..Default::default()
-    };
+    let mut app = Desktop::default();
+    app.series = Series::automatic_example(false);
     app.prefs.source = Source::Replay;
     app.prefs.duration_s = 3;
     app.prefs.delay_s = 20;
@@ -28,7 +27,7 @@ fn finish(app: &mut Desktop) {
 }
 
 fn settle(app: &mut Desktop) {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + PATIENCE;
     while app.jobs.busy() {
         if let Some(completed) = app.jobs.poll() {
             app.dispatch(completed);
@@ -42,10 +41,8 @@ fn settle(app: &mut Desktop) {
 // Start at review of the last recording. Supply the archive completion by
 // hand and use the real measurement queue without opening a live backend.
 fn final_review() -> (Desktop, mpsc::Sender<Result<Completed>>) {
-    let mut app = Desktop {
-        series: Series::automatic_example(true),
-        ..Default::default()
-    };
+    let mut app = Desktop::default();
+    app.series = Series::automatic_example(true);
     app.prefs.source = Source::Native;
     app.prefs.recordings = "expected".into();
     app.prefs.duration_s = 3;
@@ -78,10 +75,12 @@ fn final_review() -> (Desktop, mpsc::Sender<Result<Completed>>) {
         hud: app.live.hud,
         auto_target: app.prefs.auto_target,
         delay_s: app.prefs.delay_s,
+        pinned: false,
         foreground: false,
         review: None,
         #[cfg(windows)]
         process: None,
+        options: plan.clone(),
         plan,
     });
     let id = app.insert(data, None, true, false);
@@ -91,7 +90,7 @@ fn final_review() -> (Desktop, mpsc::Sender<Result<Completed>>) {
 }
 
 fn dispatch_one(app: &mut Desktop) {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + PATIENCE;
     loop {
         if let Some(completed) = app.jobs.poll() {
             app.dispatch(completed);
@@ -373,4 +372,85 @@ fn rejected_measurements_and_closed_records_end_the_sequence() {
         assert!(!app.live.busy() && app.notice.as_ref().unwrap().error);
         assert!(app.series.history(None).is_empty());
     }
+}
+
+#[test]
+fn an_older_error_does_not_hide_why_the_series_stopped() {
+    let mut app = series();
+    app.fail(anyhow::anyhow!("Game shortcut unavailable")); // stays until it is dismissed
+    app.live.hud = true; // the overlay key during the countdown stops the series
+    app.advance_capture();
+    assert!(!app.live.busy());
+    let text = &app.notice.as_ref().unwrap().text;
+    assert!(text.contains("Automatic repetitions stopped"), "{text}");
+    assert!(text.contains("options changed"), "{text}");
+    let alert = app.live.alert.as_ref().unwrap();
+    assert!(alert.title == "Series stopped" && alert.reason.contains("options changed"));
+}
+
+#[test]
+fn a_failed_save_stays_in_the_notice_and_the_panel_keeps_the_reason() {
+    let (mut app, write) = final_review();
+    dispatch_one(&mut app);
+    write.send(Err(anyhow::anyhow!("Save failed"))).unwrap();
+    dispatch_one(&mut app);
+    assert!(!app.live.busy());
+    assert_eq!(app.notice.as_ref().unwrap().text, "Save failed");
+    assert_eq!(
+        app.series.note(),
+        "Automatic repetitions stopped. The recording was not saved."
+    );
+    // The next start has nothing to do with it any more.
+    app.prefs.source = Source::Replay;
+    app.toggle_capture();
+    assert!(app.live.repeat.is_some() && app.series.note().is_empty());
+    app.live.stop();
+}
+
+/// A monitor of the game shortcut over a replay. The process has to exist for a series.
+fn monitored(path: &Path) -> Desktop {
+    let mut app = Desktop::default();
+    app.series = Series::automatic_example(false);
+    app.prefs.recordings = path.to_owned();
+    app.prefs.delay_s = 20;
+    let mut plan = app.live.options(&app.prefs, std::process::id());
+    plan.monitor_only = true;
+    plan.source = Source::Replay;
+    app.live.begin(plan).unwrap();
+    app.live.active.as_mut().unwrap().plan.source = Source::Native;
+    app
+}
+
+#[test]
+fn a_recording_behind_a_monitor_starts_the_automatic_series() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = monitored(temp.path());
+    app.record_monitor();
+    app.advance_capture();
+    assert!(app.live.countdown.is_some() && app.live.repeat.is_some());
+    // The form names no process, and what it shows has not changed since.
+    for _ in 0..3 {
+        app.advance_capture();
+    }
+    assert!(app.live.status().starts_with("Run 1/3 in "));
+    assert!(!app.live.repeat.as_ref().unwrap().foreground);
+    let (_, plan) = app.live.countdown.as_ref().unwrap();
+    let repeat = app.live.repeat.as_ref().unwrap();
+    repeat.check_start(plan).unwrap();
+    assert!(plan.saves() && plan.pid == std::process::id());
+    app.prefs.duration_s += 1;
+    app.advance_capture();
+    assert!(!app.live.busy() && app.series.note().contains("options changed"));
+}
+
+#[test]
+fn a_series_behind_a_monitor_needs_its_process() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = monitored(temp.path());
+    // No process has an odd ID.
+    app.live.active.as_mut().unwrap().plan.pid = u32::MAX;
+    app.record_monitor();
+    assert!(app.live.can_record_monitor() && !app.live.switching());
+    assert!(app.notice.as_ref().unwrap().error);
+    assert_eq!(app.live.alert.as_ref().unwrap().title, "Not recording");
 }

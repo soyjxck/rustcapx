@@ -1,63 +1,70 @@
 # Packaging RustCapX
 
-RustCapX is a standalone Rust rewrite of CapFrameX. `rust/package.ps1` builds its three
-programs and packs them into a portable ZIP. By default the ZIP is an unsigned preview for your own PCs. If
-you have a code signing certificate, the script can [sign the programs](#sign-the-programs).
-[Signing an update](#preparing-an-in-app-update) uses a separate free project key. A
-[project-signed beta](#check-a-project-signed-beta) can use that key alone. Both routes
-require a [redistribution review](#before-you-share-it) and explicit permission before publication.
+For the [0.6.0 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0), follow the
+[manual installation instructions](README.md#updates-and-recovery). Its detached project
+signature covers the ZIP. The three Windows executables are unsigned, so Windows may
+warn about an unknown publisher. The updater skips this GitHub prerelease.
+
+The GPUI desktop targets Windows x64 MSVC. You can build the programs alone or
+create an unsigned local ZIP. The [dependency and notice checks](REDISTRIBUTION.md)
+cover the release features in this checkout. A successful build does not give
+permission to publish or sign a release.
+
+## Build the Windows programs
+
+Use stable Rust 1.100 or newer for `x86_64-pc-windows-msvc`,
+Visual Studio C++ build tools with a Windows SDK that includes `fxc.exe`, Windows PowerShell 5.1 and Python 3.11
+or newer on `PATH`. From a trusted checkout, fetch the locked inputs once, then build offline.
+
+```powershell
+cargo fetch --locked --target x86_64-pc-windows-msvc
+powershell -NoProfile -ExecutionPolicy Bypass -File rust\package.ps1 -BuildOnly -Offline
+```
+
+The last line names `target\x86_64-pc-windows-msvc\release`, containing `rustcapx.exe`,
+`rustcapx-cli.exe` and `rustcapx-mcp.exe`. For a normal development build, use
+`cargo build --locked --bins`. Neither command produces an update package.
+
+The script checks the [source pins](SOURCE_BUNDLE.md#build-the-extracted-copy), the
+actual sources in Cargo metadata and the compiled GPUI, Windows platform and D3D11
+artifacts. It runs one compiler job, remaps local paths and checks for changes during
+the build. `-BuildOnly` rejects signing options and `-OutputRoot`. It never invokes the
+programs it builds. To exercise just the CLI and read-only MCP server on synthetic inputs,
+run `python -B -X utf8 rust/tools/windows_build.py --smoke-local` after that trusted build.
 
 ## Build the ZIP
 
-From the root of the repository:
+Before building a local ZIP, check the pinned crate archives and Git commit objects.
+Use the same Cargo home as the build. The first command also reports changes in the
+Windows dependency graph and compiler roles.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File rust\package.ps1
+python -B -X utf8 rust/tools/review_licenses.py --pending
+python -B -X utf8 rust/tools/review_licenses.py --cache
+```
+
+Without `-BuildOnly` the script checks the pinned Git dependency inventory before
+running Cargo or looking up a signing certificate. Compiler artifacts, supplementary
+texts and source excerpts must match the reviewed rows. Both modes reject unapproved
+inputs, imported libraries and GPUI test features.
+
+The remaining ZIP, signing and candidate instructions describe the distribution process
+for a reviewed build. For a 0.5.1 archive use the trusted source checkout that produced
+it, including its original verifier, lockfile and notice inventory. The GPUI packager
+supports MSVC only. Legacy LLVM-MinGW verification remains tied to its original inputs.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File rust\package.ps1 -Offline
 ```
 
 | Option | Effect |
 |---|---|
-| `-Offline` | cargo stays off the network. Every locked crate has to be in its cache already. |
-| `-LlvmMingw` | Use LLVM-MinGW for the three Windows programs and check their linker maps. |
-| `-TargetSysroot <folder>` | With `-LlvmMingw`, use a local Rust sysroot containing the matching GNU/LLVM target standard library. |
+| `-Offline` | Cargo uses cached registry crates and Git sources. Signing still requires network access. |
 | `-OutputRoot <folder>` | Puts the package into another folder. Inside the repository only `target\` is allowed. |
 | `-PublisherThumbprint <SHA-1>` | Signs the programs with this certificate. Needs the next option too. |
 | `-TimestampUrl <address>` | The time stamping server for the signatures. |
 
-You need x64 Windows, Rust with the target `x86_64-pc-windows-msvc` (at least the `rust-version` in
-`rust/Cargo.toml`) and the Visual Studio C++ build tools with a Windows SDK. Packaging also needs Python 3.11
-or newer on `PATH` as `python`. Windows PowerShell 5.1 works without administrator rights.
-
-**Windows runtime choices.** The default build uses MSVC. For a portable candidate that uses the
-Windows Universal CRT, keep the same host toolchain for build scripts. Provide the matching
-`x86_64-pc-windows-gnullvm` Rust standard library and put the x64 UCRT edition of
-[LLVM-MinGW 20261117](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261117) on the current
-shell's PATH. Both `x86_64-w64-mingw32-clang` and `llvm-cvtres` must be available. See the
-[Rust target notes](https://doc.rust-lang.org/rustc/platform-support/windows-gnullvm.html).
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File rust\package.ps1 -LlvmMingw -Offline
-```
-
-For a separate sysroot, append `-TargetSysroot <folder>`. It must have a
-`lib\rustlib\x86_64-pc-windows-gnullvm\lib` directory from the same Rust release. Verify the archive
-against the installed Rust distribution manifest before unpacking. The packager pins selected runtime
-library hashes, checks each local link map for the expected MinGW startup object and checks imports.
-Link maps can contain local paths. Keep them private. The optional developer kit has a separate build
-and review process. Record which target generated the candidate, since both use the same ZIP name
-in separate output directories.
-
-Cargo runs one job at a time. The [staging helper](tools/stage_eframe.py) reads the cached crates.io
-archive of eframe 0.33.3, checks it against the lockfile and the reviewed inventory, and creates
-a private build copy in `target/rustcapx-eframe-v1/`. The stable location keeps random folder
-names out of the compiled programs. Before and after compilation the helper compares the
-entire copy and Cargo override with the expected bytes. If they differ, inspect the staged
-files and use a fresh checkout. The helper never repairs an existing copy in place.
-It omits the fallback artwork and replaces its loader with an empty icon. RustCapX supplies its own icon. An isolated Cargo path override is used only for this
-build. The original registry, the lockfile and ordinary Cargo builds remain unchanged. A custom
-registry or vendored cache needs separate review before using this script.
-
-Every run creates its own folder, `target\portable\<UTC time>-<random>\`, with:
+Each successful packaging run creates a folder at `target\portable\<UTC time>-<random>\` with
 
 - `rustcapx-<version>-x64-unsigned-preview\`, the files to look at or start
 - `rustcapx-<version>-x64-unsigned-preview.zip`, the same files packed
@@ -75,8 +82,8 @@ python -B -X utf8 rust/tools/verify_package.py $zip --smoke
 
 The first command checks the archive against its sidecar, internal manifest and current checkout.
 It reads the PE resource directory of each executable to verify the product name, the version, the
-standard-user application manifest and all seven desktop icon sizes. The console programs have no desktop
-icons. The second also runs the matching staged CLI and stdio server on an existing CSV, and calls an MCP
+standard-user application manifest and the same seven RustCapX icon sizes in all three programs.
+The second also runs the matching staged CLI and stdio server on an existing CSV, and calls an MCP
 tool by its former `cfx_` name too. Use it only for your own trusted build under `target\portable`.
 Neither check starts a trace or opens the desktop. The checksums detect changed files. They do not
 authenticate the publisher. Both commands refuse a signed package, because
@@ -326,14 +333,21 @@ The trust checks use the network for revocation checks and sign nothing.
 | `WINDOWS_VALIDATION.md` | Collecting and comparing recording evidence on Windows |
 | `SOURCE_BUNDLE.md` | Rebuilding and verifying the separate source bundle |
 | `LICENSE` | MIT license with the original CapFrameX copyright |
-| `THIRD-PARTY-LICENSES.txt` | Historical CapFrameX notices, PresentMon credits, dependency and runtime licenses, and an inventory of missing texts |
+| `THIRD-PARTY-LICENSES.txt` | Historical CapFrameX notices, PresentMon credits, RustBurner MIT text, dependency and runtime licenses, and an inventory of missing texts |
 | `RUST-STD-COPYRIGHT.html` | Notices of the Rust standard library, from the installed toolchain |
-| `DEPENDENCIES.tsv` | Every compiled crate: version, license, repository, and whether it is in the programs or was only needed to build them |
-| `Cargo.lock` | Exact versions and checksums of the dependencies |
+| `DEPENDENCIES.tsv` | Each compiled crate's version, build role, license, repository, notice paths and full Cargo source ID |
+| `Cargo.lock` | Exact versions, registry checksums and Git revisions |
 | `BUILD-INFO.txt` | Commit, source fingerprint, compiler, thumbprint of the publisher or `none`, the Windows DLLs each program imports, and the hash of each program without its signature |
 | `SHA256SUMS.txt` | Hashes of all files above |
 
-The default MSVC build links the C runtime statically. The LLVM-MinGW build uses the UCRT provided by Windows. Neither package includes a runtime installer.
+The MSVC build links the C runtime statically. The portable layout has no runtime installer.
+The Microsoft runtime code built into the executables remains subject to the
+[Visual Studio terms](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/)
+and [Windows SDK terms](https://learn.microsoft.com/en-us/legal/windows-sdk/redist).
+The project MIT license applies to RustCapX code. If you redistribute these binaries, keep
+the applicable notices and terms with them. Do not extract or redistribute Microsoft
+components separately under the project license. Install a new build to receive fixes
+to the statically linked runtime.
 
 `rustcapx.exe --portable` stores new profiles beside it in `RustCapX-Data`. Earlier previews used
 `RustCap-Data` or `CapFrameX-Data`. The ZIP excludes all three. Distribute the verified ZIP to avoid
@@ -344,7 +358,7 @@ sharing anyone’s personal files. See the [one-time upgrade steps](README.md#up
 - a `Cargo.lock` that does not fit the manifests
 - source files that change during the build
 - a program compiled from a repository file outside `rust/`, such as an embedded DLL, image or template
-- a dependency that does not come from crates.io
+- any source outside the pinned registry and Git inputs, or any dependency without reviewed notices
 - a supplemental license that fails its SHA-256 check or names a different upstream revision
 - a program that is not x64, opens a console where it should not (or the reverse), is a .NET program,
   contains a second program, asks for administrator rights, or imports a DLL that is not part of Windows
@@ -368,8 +382,7 @@ they work.
 
 ## Compare two builds
 
-MSVC uses `/Brepro`. LLVM-MinGW omits the linker timestamp and uses a zero timestamp on
-converted resources. Both builds remap local paths and give ZIP entries the base commit time.
+MSVC uses `/Brepro`. The build remaps local paths and gives ZIP entries the base commit time.
 For an independent check, use two clean local copies with the same line endings, compiler, SDK
 and linker. Compare `SHA256SUMS.txt` before comparing the ZIP hashes. A second run in the same
 checkout can reuse Cargo artifacts and alone cannot establish reproducibility.
@@ -407,7 +420,7 @@ the embedded public key. It creates `$zip.sig` beside the ZIP without changing e
 archive or an existing signature. Verification requires only the two files and an independently
 trusted checkout containing the correct public key. The tools never upload anything.
 
-For a release approved for distribution, publish both files together in a regular GitHub
+To make an approved build available to the in-app updater, publish both files together in a regular GitHub
 release at `soyjxck/rustcapx` tagged `vX.Y.Z`. Use the original names
 `rustcapx-X.Y.Z-x64-unsigned-preview.zip` and `rustcapx-X.Y.Z-x64-unsigned-preview.zip.sig`
 (or the corresponding `signed-preview` pair). Keep the ZIP at or below 64 MiB. The
@@ -437,7 +450,7 @@ sign a transition release containing the next public key with the old key. Plan 
 verified reinstall for anyone who skips the transition. If the key is lost or compromised,
 stop publishing updates and distribute a fresh trusted installation independently.
 
-The first build with this updater requires a manual installation. Verify the ZIP from
+First installations and GitHub prereleases require a manual download. Verify the ZIP from
 an independent trusted checkout before extraction. Test upgrades on a separate Windows
 installation, including normal exit, restart, locked files, backup recovery and portable data.
 
@@ -465,11 +478,12 @@ The build provides a technical inventory. Distribution still requires review.
 | Part | State |
 |---|---|
 | `rust/` | Rewrites public C# code of CapFrameX, which is under the MIT license. `LICENSE` has to go along. |
-| Crates | See `DEPENDENCIES.tsv` for each compiled crate, its exact version, stated license and build role. |
-| Fonts | The desktop uses Host Grotesk under SIL OFL 1.1. See `rust/fonts/README.md` in the [source bundle](SOURCE_BUNDLE.md) for the font versions and build details. The bundled egui fonts include Hack (MIT and Bitstream Vera), Noto Emoji (OFL 1.1), Ubuntu Light (Ubuntu Font Licence 1.0) and emoji-icon-font (MIT). The ZIP includes their notices. |
+| Crates | Match each compiled crate by name, version and source in `DEPENDENCIES.tsv`. The registry and Git builds of `async-task` share a version number. |
+| RustBurner | The adapted GPUI editor and UI helpers retain the [MIT grant and Afterglow contributors credit](notices/RustBurner-MIT.txt). |
+| Fonts | Review the two [Host Grotesk instances](fonts/README.md) and the four `epaint_default_fonts` assets against the actual desktop and software HUD build. |
 | Rust standard library | MIT or Apache 2.0, with the notices in `RUST-STD-COPYRIGHT.html`. |
-| C runtime | See the target in `BUILD-INFO.txt`. The MSVC build includes static Microsoft runtime code. The optional LLVM-MinGW build links MinGW startup code and uses the Windows UCRT. |
-| Windows imports | The target selects `windows_x86_64_msvc` or `windows_x86_64_gnullvm`. The static library field lists additional libraries reported by Cargo build scripts. It is separate from the toolchain runtime. |
+| C runtime | The MSVC build includes static Microsoft runtime code. Review it against the exact toolset and Windows SDK. |
+| Windows imports | Check the PE imports and all static libraries reported by Cargo build scripts separately from the toolchain runtime. |
 | CapFrameX credits | The [historical notices](notices/capframex-NOTICE.txt) travel in `THIRD-PARTY-LICENSES.txt`. They describe the upstream project. The table below identifies excluded components. |
 | PresentMon | The user selects a separately installed console. RustCapX references event layouts, call handling and CSV data. The [reference credits](notices/presentmon-LICENSE.txt) accompany the desktop ZIP. |
 | Vulkan layer | The [loader header license](notices/vulkan-headers-LICENSE.txt) travels with the source and the separate developer kit. The desktop ZIP excludes the layer. |
@@ -491,10 +505,11 @@ Keep any original compatibility fixtures outside the public repository, includin
 `.github/workflows/rust.yml` checks the formatting, clippy, the build without the desktop feature, and all
 tests, with one compiler job and one test at a time. It runs on pushes to `main`, on pull requests
 and by manual dispatch. It can only read the repository, uses no secrets
-and uploads nothing. Pushes to `main` and manual runs build an unsigned portable ZIP with `-Offline` and run
-`verify_package.py --smoke` on the runner. That job also checks the dependency notices and verifies the portable archive against a newly prepared source bundle. No job signs a package. All runs check the PowerShell syntax
-and run the offline tool tests, including those for signing. A manual dispatch can also request a full
-local history check after fetching all branches and tags.
+and uploads nothing. All runs link the GPUI desktop, CLI and MCP server, parse the PowerShell scripts
+and run offline checks. They also verify the Windows notice inventory, create a temporary
+unsigned ZIP, smoke-test the CLI and MCP server and check a local candidate against its
+source archive. No CI step signs, uploads or publishes an archive. Pushes audit the full
+history. A manual dispatch can request the same audit after fetching branches and tags.
 
 - The checkout includes only the generated examples under `fixtures/synthetic/`. The optional .NET interoperability
   check against a separate CapFrameX checkout runs locally.
@@ -505,5 +520,7 @@ local history check after fetching all branches and tags.
 - The checkout action is pinned to a commit. `git ls-remote --tags https://github.com/actions/checkout`
   lists newer ones.
 
-The workflow checks the overlay layouts and runs an independent Python calculation over the CSV fixtures.
+The workflow tests the software HUD separately. The host SDK checks require `rustcapx/hud`
+and reject a build that pulled in the GPUI desktop. CI also checks overlay layouts and
+runs an independent Python calculation over the CSV fixtures.
 It has no release or deployment job.

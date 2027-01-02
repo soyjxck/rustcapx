@@ -1,8 +1,8 @@
 //! A summary of this computer: CPU, GPUs, memory, mainboard and Windows version. Nothing is read
 //! until the user requests an inspection or opts into a capture snapshot. No system settings change.
 //!
-//! Only the values named in this file are read. They describe models and sizes, never a single
-//! part, the computer or its user. That needs no administrator rights and no other process, service
+//! Only the values named in this file and in `gpus` are read. They describe models and sizes, never a
+//! single part, the computer or its user. That needs no administrator rights and no other process, service
 //! or driver.
 //!
 //! Features of windows-sys 0.61.2: `Win32_Foundation`, `Win32_Graphics_Gdi`,
@@ -13,9 +13,11 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use anyhow::Result;
+use gpus::Gpu;
 
 #[cfg(all(feature = "desktop", any(windows, test)))]
 mod capture;
+pub(crate) mod gpus;
 
 #[cfg(all(feature = "desktop", windows))]
 pub(crate) use capture::attach_to_capture;
@@ -25,7 +27,8 @@ pub(crate) fn attach_to_capture(_: &mut crate::model::Session) -> Result<()> {
     anyhow::bail!("the hardware summary is only available on Windows")
 }
 
-/// EnumDisplayDevicesW only lists adapters that can drive a display.
+/// EnumDisplayDevicesW only lists adapters that can drive a display. This is for the case that the
+/// graphics kernel, which knows the others, does not answer.
 const HIDDEN_GPUS: &str = "GPUs without display outputs, as in some laptops, are not listed.";
 
 const USABLE_MEMORY: &str =
@@ -63,7 +66,7 @@ const PLACEHOLDERS: &[&str] = &[
 pub struct Snapshot {
     /// The name the CPU reports.
     pub cpu: String,
-    /// The GPU models that can drive a display, each of them once.
+    /// The GPU models, each of them once. Those that can drive a display come first.
     pub gpus: Vec<String>,
     /// The installed memory, or the part Windows can use if a note says so.
     pub memory_bytes: Option<u64>,
@@ -96,6 +99,8 @@ struct Reported {
     cpu: String,
     /// Name and hardware ID of the display adapters, repeated for every display they can drive.
     adapters: Vec<(String, String)>,
+    /// The GPUs that the graphics kernel knows, with or without display outputs.
+    gpus: Vec<Gpu>,
     installed_kib: Option<u64>,
     usable_bytes: Option<u64>,
     logical_cpus: Option<u32>,
@@ -108,7 +113,12 @@ struct Reported {
 }
 
 fn summarize(reported: &Reported) -> Snapshot {
-    let (gpus, displays) = split_adapters(&reported.adapters);
+    let (mut gpus, displays) = split_adapters(&reported.adapters);
+    for (name, _) in hidden_gpus(reported) {
+        if !gpus.contains(&name) {
+            gpus.push(name);
+        }
+    }
     let installed = reported
         .installed_kib
         .and_then(|kib| kib.checked_mul(1024))
@@ -146,7 +156,9 @@ fn summarize(reported: &Reported) -> Snapshot {
             "Virtual, remote and USB display adapters are left out: {displays}."
         ));
     }
-    snapshot.notes.push(HIDDEN_GPUS.to_owned());
+    if reported.gpus.is_empty() {
+        snapshot.notes.push(HIDDEN_GPUS.to_owned());
+    }
     if installed.is_none() && snapshot.memory_bytes.is_some() {
         snapshot.notes.push(USABLE_MEMORY.to_owned());
     }
@@ -171,6 +183,19 @@ fn split_adapters(adapters: &[(String, String)]) -> (Vec<String>, Vec<String>) {
         }
     }
     (gpus, displays)
+}
+
+/// The GPUs that only the graphics kernel lists, such as the card of a laptop whose displays all
+/// belong to the processor. The two can name a GPU differently, so its PCI IDs count as well.
+fn hidden_gpus(reported: &Reported) -> impl Iterator<Item = (String, &Gpu)> {
+    reported.gpus.iter().filter_map(|gpu| {
+        let name = known(&gpu.name)?;
+        let id = format!("PCI\\VEN_{:04X}&DEV_{:04X}", gpu.vendor, gpu.device);
+        let is_listed = reported.adapters.iter().any(|(listed, hardware_id)| {
+            starts_with(hardware_id, &id) || known(listed).as_ref() == Some(&name)
+        });
+        (!is_listed).then_some((name, gpu))
+    })
 }
 
 /// GPUs are PCI devices or, as part of an ARM chip, known from ACPI. The adapters of virtual,
@@ -238,7 +263,7 @@ fn decode(buffer: &[u16]) -> String {
 
 #[cfg(windows)]
 mod native {
-    use super::{Reported, decode};
+    use super::{Reported, decode, gpus};
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{
         Foundation::ERROR_SUCCESS,
@@ -264,6 +289,7 @@ mod native {
         Reported {
             cpu: text(CPU, "ProcessorNameString"),
             adapters: adapters(on_adapter),
+            gpus: gpus::list(),
             installed_kib: installed_kib(),
             usable_bytes: usable_bytes(),
             logical_cpus: logical_cpus(),
@@ -368,6 +394,17 @@ mod tests {
     const GEFORCE: (&str, &str) = ("NVIDIA GeForce RTX 5090", r"PCI\VEN_10DE&DEV_2B85&REV_A1");
     const RADEON: (&str, &str) = ("AMD Radeon(TM) Graphics", r"PCI\VEN_1002&DEV_13C0&REV_C1");
 
+    /// The same GPUs as the graphics kernel lists them.
+    fn gpus() -> Vec<Gpu> {
+        let gpu = |(name, _): (&str, &str), vendor, device| Gpu {
+            name: name.to_owned(),
+            vendor,
+            device,
+            ..Gpu::default()
+        };
+        vec![gpu(GEFORCE, 0x10de, 0x2b85), gpu(RADEON, 0x1002, 0x13c0)]
+    }
+
     fn adapters(adapters: &[(&str, &str)]) -> Vec<(String, String)> {
         adapters
             .iter()
@@ -380,6 +417,7 @@ mod tests {
         let snapshot = summarize(&Reported {
             cpu: "AMD Ryzen 7 9800X3D 8-Core Processor            ".to_owned(),
             adapters: adapters(&[RADEON, RADEON, GEFORCE, GEFORCE]),
+            gpus: gpus(),
             installed_kib: Some(64 << 20),
             usable_bytes: Some(67_000_000_000),
             logical_cpus: Some(16),
@@ -406,7 +444,7 @@ mod tests {
             snapshot.os.as_deref(),
             Some("Windows 11 Pro 25H2 (build 26200.7462)")
         );
-        assert_eq!(snapshot.notes, [HIDDEN_GPUS]);
+        assert!(snapshot.notes.is_empty());
     }
 
     #[test]
@@ -461,6 +499,50 @@ mod tests {
                     Microsoft Remote Display Adapter, Parsec Virtual Display Adapter, \
                     DisplayLink USB Device.";
         assert!(snapshot.notes.iter().any(|line| line == note));
+    }
+
+    #[test]
+    fn a_gpu_without_display_outputs_is_listed_behind_the_others() {
+        // All displays of this laptop belong to the processor.
+        let snapshot = summarize(&Reported {
+            adapters: adapters(&[RADEON, RADEON]),
+            gpus: gpus(),
+            ..Reported::default()
+        });
+        assert_eq!(
+            snapshot.gpus,
+            ["AMD Radeon(TM) Graphics", "NVIDIA GeForce RTX 5090"]
+        );
+        assert!(!snapshot.notes.iter().any(|note| note == HIDDEN_GPUS));
+    }
+
+    #[test]
+    fn a_gpu_is_listed_once_also_if_windows_has_two_names_for_it() {
+        for (adapter, name, [vendor, device]) in [
+            (
+                ("Intel(R) HD Graphics 620", r"PCI\VEN_8086&DEV_5916&REV_02"),
+                "Intel(R) HD Graphics Family",
+                [0x8086, 0x5916],
+            ),
+            // The GPU of an ARM chip has no PCI IDs.
+            (
+                ("Adreno GPU", r"ACPI\VEN_QCOM&DEV_0001"),
+                "Adreno  GPU",
+                [0x4d4f_4351, 1],
+            ),
+        ] {
+            let snapshot = summarize(&Reported {
+                adapters: adapters(&[adapter]),
+                gpus: vec![Gpu {
+                    name: name.to_owned(),
+                    vendor,
+                    device,
+                    ..Gpu::default()
+                }],
+                ..Reported::default()
+            });
+            assert_eq!(snapshot.gpus, [adapter.0]);
+        }
     }
 
     #[test]

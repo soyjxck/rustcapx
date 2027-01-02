@@ -5,10 +5,12 @@ use super::feed::triplet;
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::{
+    cmp::Reverse,
     collections::BTreeMap,
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 use tempfile::TempDir;
 
@@ -16,6 +18,11 @@ const INFO: &str = "BUILD-INFO.txt";
 const SUMS: &str = "SHA256SUMS.txt";
 const DESKTOP: &str = "rustcapx.exe";
 const MAX_SIZE: u64 = 256 * 1024 * 1024;
+// Folders beside the desktop, each followed by six random characters.
+const STAGE: &str = ".rustcapx-update-";
+const BACKUP: &str = "RustCapX-backup-";
+const LOCK: &str = "lock";
+const STAGE_MARKER: &[u8] = b"RustCapX temporary update v1";
 
 // Same ordinal order as verify_package.py, with the manifest inserted just
 // before the running executable. No name ever comes from the downloaded text.
@@ -39,8 +46,36 @@ const FILES: [&str; 15] = [
 
 type Hashes = BTreeMap<&'static str, String>;
 
+/// The folder for one update. Its lock ends with the process, even a killed one.
+pub(super) struct Stage {
+    // Dropped first. An open file would keep the folder from being deleted.
+    _lock: File,
+    folder: TempDir,
+}
+
+impl Stage {
+    pub(super) fn new(root: &Path) -> Result<Self> {
+        Self::create(root).context("RustCapX needs a writable program folder.")
+    }
+
+    fn create(root: &Path) -> io::Result<Self> {
+        let folder = tempfile::Builder::new().prefix(STAGE).tempdir_in(root)?;
+        let mut lock = File::create_new(folder.path().join(LOCK))?;
+        lock.lock()?;
+        io::Write::write_all(&mut lock, STAGE_MARKER)?;
+        Ok(Self {
+            _lock: lock,
+            folder,
+        })
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        self.folder.path()
+    }
+}
+
 pub(super) struct Prepared {
-    work: TempDir,
+    work: Stage,
     root: PathBuf,
     old: Hashes,
     new: Hashes,
@@ -61,7 +96,9 @@ fn directory(path: &Path) -> Result<()> {
 fn location(current: &Path) -> Result<&Path> {
     ensure!(
         current.is_absolute()
-            && current.file_name().is_some_and(|s| s == DESKTOP)
+            && current
+                .file_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case(DESKTOP))
             && !current
                 .components()
                 .any(|c| c == std::path::Component::ParentDir),
@@ -211,7 +248,7 @@ pub(super) fn eligible(current: &Path) -> Result<()> {
 }
 
 impl Prepared {
-    pub(super) fn new(work: TempDir, current: &Path, version: &str) -> Result<Self> {
+    pub(super) fn new(work: Stage, current: &Path, version: &str) -> Result<Self> {
         let root = location(current)?.to_owned();
         ensure!(
             work.path().parent() == Some(&root),
@@ -255,7 +292,7 @@ impl Prepared {
         let _staged = confirm(&next, &self.new)?;
         only_package_files(&next)?;
         let backup = tempfile::Builder::new()
-            .prefix("RustCapX-backup-")
+            .prefix(BACKUP)
             .tempdir_in(&self.root)
             .context("Cannot create a backup in the portable folder.")?
             .keep();
@@ -277,6 +314,7 @@ impl Prepared {
                 }
             }
             if failures.is_empty() {
+                let _ = fs::remove_dir(&backup); // empty again
                 bail!(
                     "{error:#}. Original files restored. Close other RustCapX programs and try again."
                 );
@@ -314,6 +352,92 @@ impl Prepared {
         confirm(backup, &self.old)?;
         Ok(())
     }
+}
+
+/// Folders named with the prefix and the six random characters of tempfile.
+fn update_folders(root: &Path, prefix: &str) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let id = name.to_str().and_then(|name| name.strip_prefix(prefix));
+            id.is_some_and(|id| id.len() == 6 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+                && entry
+                    .metadata()
+                    .is_ok_and(|meta| meta.is_dir() && local::plain(&meta))
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// Delete what a killed RustCapX had staged. One that still runs holds the lock.
+pub(super) fn remove_abandoned(root: &Path) {
+    for folder in update_folders(root, STAGE) {
+        // A matching folder name alone proves nothing. Leave old unmarked
+        // folders, unreadable files and locks owned by another process alone.
+        let Ok(mut lock) = local::read(&folder.join(LOCK)) else {
+            continue;
+        };
+        let mut marker = [0; STAGE_MARKER.len()];
+        if lock.try_lock().is_err()
+            || !lock.metadata().is_ok_and(|m| {
+                m.is_file() && local::plain(&m) && m.len() == STAGE_MARKER.len() as u64
+            })
+            || !local::unique(&lock).unwrap_or(false)
+            || lock.read_exact(&mut marker).is_err()
+            || marker != STAGE_MARKER
+        {
+            continue;
+        }
+        // Keep exclusive ownership during removal. On Windows local::read
+        // allows deletion but prevents another writer from replacing the marker.
+        let _ = fs::remove_dir_all(folder);
+    }
+}
+
+/// A complete package that an update replaced.
+pub(super) struct Backup {
+    folder: PathBuf,
+    built: SystemTime,
+    pub(super) bytes: u64,
+}
+
+impl Backup {
+    /// A folder that lacks a file may belong to a failed rollback or to an update
+    /// in progress. One with other files is used by someone.
+    fn complete(folder: PathBuf) -> Option<Self> {
+        only_package_files(&folder).ok()?;
+        let meta = |name: &str| fs::metadata(folder.join(name)).ok();
+        let files = FILES.into_iter().map(meta).collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            // Unlike the time of the folder, this one survives copying the app.
+            built: meta(DESKTOP)?.modified().ok()?,
+            bytes: files.iter().map(fs::Metadata::len).sum(),
+            folder,
+        })
+    }
+}
+
+/// Every backup except the newest.
+pub(super) fn older_backups(root: &Path) -> Vec<Backup> {
+    let folders = update_folders(root, BACKUP).into_iter();
+    let mut backups: Vec<_> = folders.filter_map(Backup::complete).collect();
+    backups.sort_by_key(|backup| Reverse(backup.built));
+    backups.into_iter().skip(1).collect()
+}
+
+/// Delete backups through a staging folder. What is still in use there, such as a
+/// program that was running during the update, goes at a later start.
+pub(super) fn delete_backups(root: &Path, backups: &[Backup]) -> Result<()> {
+    let stage = Stage::new(root)?;
+    for (index, Backup { folder, .. }) in backups.iter().enumerate() {
+        local::rename(folder, &stage.path().join(index.to_string()))
+            .with_context(|| format!("Could not delete {}", folder.display()))?;
+    }
+    Ok(())
 }
 
 fn only_package_files(next: &Path) -> Result<()> {
@@ -466,6 +590,12 @@ mod local {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::{
+        Desktop, Page,
+        settings::Profile,
+        updates::{Action, Mode, State, Updates, feed::Release},
+    };
+    use std::time::{Duration, Instant, UNIX_EPOCH};
 
     const OLD: &str = env!("CARGO_PKG_VERSION");
     const NEW: &str = "8.9.10";
@@ -498,15 +628,15 @@ mod tests {
         fs::write(folder.join(SUMS), lines.concat()).unwrap();
     }
 
-    fn example() -> (TempDir, TempDir, PathBuf) {
+    fn example() -> (TempDir, Stage, PathBuf) {
         example_with(None, None)
     }
 
-    fn example_with(installed: Option<&str>, update: Option<&str>) -> (TempDir, TempDir, PathBuf) {
+    fn example_with(installed: Option<&str>, update: Option<&str>) -> (TempDir, Stage, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let current = root.path().join(DESKTOP);
         package(root.path(), OLD, MSVC, installed);
-        let work = tempfile::tempdir_in(root.path()).unwrap();
+        let work = Stage::new(root.path()).unwrap();
         let next = work.path().join("next");
         fs::create_dir(&next).unwrap();
         package(&next, NEW, UCRT, update);
@@ -524,6 +654,26 @@ mod tests {
             })
             .unwrap()
             .path()
+    }
+
+    /// A desktop that installs a verified update when it closes.
+    fn waiting() -> (TempDir, Desktop) {
+        let (root, work, current) = example();
+        let ready = Prepared::new(work, &current, NEW).unwrap();
+        let mut app = Desktop::default();
+        app.updates.executable = Some(current);
+        app.updates.state = State::Ready(NEW.into(), Box::new(ready));
+        app.prefs.updates = Mode::OnExit;
+        app.prefs.recordings = root.path().join("Recordings");
+        (root, app)
+    }
+
+    fn finish(app: &mut Desktop) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.tick(false) {
+            assert!(Instant::now() < deadline, "RustCapX stays open");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -548,6 +698,231 @@ mod tests {
         for file in [prefs, extra] {
             assert_eq!(fs::read(file).unwrap(), b"unchanged");
         }
+    }
+
+    #[test]
+    fn install_on_exit_holds_close_until_the_package_swap_succeeds() {
+        for changed in [false, true] {
+            let (root, work, current) = example();
+            let staged = work.path().join("next").join("README.md");
+            let ready = Prepared::new(work, &current, NEW).unwrap();
+            if changed {
+                fs::write(staged, "changed after verification").unwrap();
+            }
+            let mut app = Desktop::default();
+            app.updates.executable = Some(current);
+            app.updates.state = State::Ready(NEW.into(), Box::new(ready));
+            app.prefs.updates = Mode::Notify;
+            assert!(!app.drive_updates(true));
+            app.prefs.updates = Mode::OnExit;
+            assert!(!app.drive_updates(false));
+            app.records[0].unsaved = true;
+            assert!(!app.drive_updates(true));
+            assert!(matches!(app.updates.state, State::Ready(..)));
+
+            app.records[0].unsaved = false;
+            assert!(app.drive_updates(true));
+            assert!(app.updates.installing() && !app.allow_close);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while app.updates.installing() {
+                assert!(Instant::now() < deadline, "Install worker did not finish");
+                std::thread::sleep(Duration::from_millis(5));
+                // A second close, even on the failure tick, must not hide an error.
+                assert!(app.drive_updates(true));
+            }
+            if changed {
+                assert!(!app.allow_close);
+                assert_eq!(app.page, Page::Settings);
+                assert!(app.notice.as_ref().is_some_and(|n| n.error));
+                inspect(root.path(), OLD, true).unwrap();
+            } else {
+                assert!(app.allow_close);
+                inspect(root.path(), NEW, true).unwrap();
+                inspect(&backup(root.path()), OLD, true).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_waiting_update_goes_first_whatever_else_was_open() {
+        type Enter = fn(&mut Desktop);
+        let states: [(&str, Enter); 4] = [
+            ("finished prompt", |app| app.confirm_close = true),
+            ("replay", |app| app.replay_open_run(None).unwrap()),
+            ("library scan", |app| app.refresh_library()),
+            ("export dialog", |app| app.start_export()),
+        ];
+        for (name, enter) in states {
+            let (root, mut app) = waiting();
+            enter(&mut app);
+            assert!(!app.tick(true) && app.updates.installing(), "{name}");
+            finish(&mut app);
+            inspect(root.path(), NEW, true).unwrap();
+
+            let mut app = Desktop::default();
+            app.prefs.recordings = root.path().join("Recordings");
+            enter(&mut app);
+            assert!(app.tick(true), "{name} without an update");
+        }
+        // An open question comes first.
+        let (root, mut app) = waiting();
+        app.records[0].unsaved = true;
+        for _ in 0..2 {
+            assert!(!app.tick(true) && app.confirm_close && !app.updates.installing());
+        }
+        inspect(root.path(), OLD, true).unwrap();
+    }
+
+    #[test]
+    fn an_update_waits_for_the_last_settings_change_before_closing_or_restarting() {
+        for restart in [false, true] {
+            let (root, mut app) = waiting();
+            app.profile = Profile::portable(&root.path().join(DESKTOP));
+            app.prefs = app.profile.load().unwrap();
+            app.prefs.updates = Mode::OnExit;
+            app.prefs.duration_s = 60;
+            let file = app.profile.file.clone();
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "broken").unwrap();
+            let install = |app: &mut Desktop| {
+                if restart {
+                    app.request_update(Action::Install { restart: true });
+                } else {
+                    assert!(!app.tick(true));
+                }
+            };
+            install(&mut app);
+            assert!(matches!(app.updates.state, State::Ready(..)));
+            assert!(!app.updates.installing() && !app.allow_close);
+            assert_eq!(app.confirm_close, !restart);
+            assert!(app.profile.behind());
+            assert!(app.notice.as_ref().is_some_and(|n| n.error));
+            assert_eq!(fs::read_to_string(&file).unwrap(), "broken");
+
+            fs::remove_file(&file).unwrap();
+            app.prefs.duration_s = 61;
+            install(&mut app);
+            assert!(app.updates.installing());
+            assert_eq!(app.profile.load().unwrap().duration_s, 61);
+            // Drop joins the installer without polling the request to relaunch.
+            drop(app);
+            inspect(root.path(), NEW, true).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_desktop_with_administrator_rights_never_downloads_an_update() {
+        let (root, _work, current) = example();
+        let mut updates = Updates::default();
+        for (elevated, action) in [(true, None), (false, Some(Action::Download))] {
+            updates.locate(Some(current.clone()), elevated);
+            updates.state = State::Idle;
+            assert!(updates.can_start(Action::Check));
+            updates.state = State::Available(Release {
+                version: NEW.into(),
+                tag: format!("v{NEW}"),
+                size: 10,
+                sha256: "aa".repeat(32),
+                authenticode: false,
+            });
+            assert!(updates.automatic(Mode::OnExit, Instant::now(), false) == action);
+            assert_eq!(updates.can_start(Action::Download), action.is_some());
+            assert_eq!(updates.elevated, elevated);
+        }
+        // Without the complete package a normal start would not help.
+        fs::remove_file(root.path().join("LICENSE")).unwrap();
+        updates.locate(Some(current), true);
+        assert!(!updates.elevated && updates.executable.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_form_of_the_started_path_does_not_matter() {
+        for form in ["RustCapX.exe", "RUSTCAPX.EXE"] {
+            let (root, work, _) = example();
+            let current = root.path().join(form);
+            eligible(&current).unwrap();
+            let ready = Prepared::new(work, &current, NEW).unwrap();
+            ready.install().unwrap();
+            inspect(root.path(), NEW, true).unwrap();
+        }
+        // A launcher may pass the long form, which the scripts refuse.
+        let (_root, _work, current) = example();
+        let mut updates = Updates::default();
+        updates.locate(Some(format!(r"\\?\{}", current.display()).into()), false);
+        assert_eq!(updates.executable, Some(current));
+    }
+
+    #[test]
+    fn only_the_staged_package_of_a_killed_app_is_deleted() {
+        let (root, work, current) = example();
+        let running = Prepared::new(work, &current, NEW).unwrap();
+        let Stage { _lock, folder } = Stage::new(root.path()).unwrap();
+        fs::write(folder.path().join("payload.zip"), b"partial").unwrap();
+        drop(_lock); // all that Windows does for a killed process
+        let killed = folder.keep();
+        let earlier = root.path().join(".rustcapx-update-Ab12Cd"); // without a lock
+        let other = root.path().join(".rustcapx-update-notes");
+        let unrelated = root.path().join(".rustcapx-update-A23456");
+        let unreadable = root.path().join(".rustcapx-update-Y23456");
+        for folder in [&earlier, &other, &unrelated, &unreadable] {
+            fs::create_dir(folder).unwrap();
+        }
+        fs::write(earlier.join("notes"), b"keep").unwrap();
+        fs::write(unrelated.join(LOCK), b"not an update").unwrap();
+        fs::create_dir(unreadable.join(LOCK)).unwrap();
+        let mut updates = Updates::default();
+        updates.locate(Some(current), false);
+        assert!(!killed.exists() && other.is_dir());
+        assert_eq!(fs::read(earlier.join("notes")).unwrap(), b"keep");
+        assert!(unrelated.join(LOCK).is_file() && unreadable.join(LOCK).is_dir());
+        running.install().unwrap();
+        inspect(root.path(), NEW, true).unwrap();
+    }
+
+    fn old_backup(root: &Path, version: &str, day: u64) -> PathBuf {
+        let folder = tempfile::Builder::new().prefix(BACKUP).tempdir_in(root);
+        let folder = folder.unwrap().keep();
+        package(&folder, version, MSVC, None);
+        let desktop = File::options().write(true).open(folder.join(DESKTOP));
+        let time = UNIX_EPOCH + Duration::from_secs(day * 86_400);
+        desktop.unwrap().set_modified(time).unwrap();
+        folder
+    }
+
+    #[test]
+    fn the_newest_complete_backup_and_personal_files_survive() {
+        let (root, ..) = example();
+        let root = root.path();
+        assert!(older_backups(root).is_empty());
+        let [first, newest, second] =
+            [1, 3, 2].map(|day| old_backup(root, &format!("0.{day}.0"), day));
+        // What a failed rollback or a running update leaves, and a folder that someone uses.
+        let partial = old_backup(root, "0.4.0", 4);
+        fs::remove_file(partial.join("LICENSE")).unwrap();
+        let personal = old_backup(root, "0.1.0", 0);
+        fs::write(personal.join("notes.txt"), b"mine").unwrap();
+
+        let older = older_backups(root);
+        let sizes = [&first, &second].map(|folder| {
+            let files = fs::read_dir(folder).unwrap();
+            files
+                .map(|f| f.unwrap().metadata().unwrap().len())
+                .sum::<u64>()
+        });
+        assert_eq!(older.len(), 2);
+        assert_eq!(
+            older.iter().map(|b| b.bytes).sum::<u64>(),
+            sizes.iter().sum::<u64>()
+        );
+        delete_backups(root, &older).unwrap();
+        assert!(!first.exists() && !second.exists());
+        inspect(&newest, "0.3.0", true).unwrap();
+        assert_eq!(fs::read_dir(partial).unwrap().count(), FILES.len() - 1);
+        assert_eq!(fs::read_dir(personal).unwrap().count(), FILES.len() + 1);
+        assert!(older_backups(root).is_empty());
+        inspect(root, OLD, true).unwrap();
+        assert!(update_folders(root, STAGE).is_empty());
     }
 
     #[test]
@@ -685,6 +1060,8 @@ mod tests {
         );
         assert_eq!(moves, 4 * FILES.len() - 1);
         inspect(root.path(), OLD, true).unwrap();
+        // Neither the staged package nor an empty backup stays behind.
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), FILES.len());
     }
 
     #[test]
@@ -755,5 +1132,122 @@ mod tests {
         drop(lock);
         assert!(result.to_string().contains(DESKTOP));
         inspect(root.path(), OLD, true).unwrap();
+    }
+
+    /// Click the real controls. GPUI knows their texts only with debug assertions.
+    #[cfg(debug_assertions)]
+    mod controls {
+        use super::*;
+        use crate::desktop::language::Language;
+        use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+
+        struct Window {
+            test: TestAppContext,
+            app: Entity<Desktop>,
+            view: VisualTestContext,
+        }
+
+        impl Window {
+            /// The narrowest window that the host allows.
+            fn new(app: Desktop) -> Self {
+                let mut test = TestAppContext::builder()
+                    .with_seed(0)
+                    .with_text_system(gpui_platform_windows::text_system().unwrap())
+                    .build();
+                let (app, view) = test.add_window_view(|_, _| app);
+                view.simulate_resize(size(px(940.), px(852.)));
+                test.run_until_parked_with_frame();
+                Self { test, app, view }
+            }
+
+            fn shows(&mut self, text: &'static str) -> bool {
+                let Some(bounds) = self.view.debug_bounds(text) else {
+                    return false;
+                };
+                assert!(bounds.right() <= px(940.), "{text} is cut off");
+                true
+            }
+
+            fn click(&mut self, text: &'static str) {
+                let bounds = self.view.debug_bounds(text);
+                let place = bounds.unwrap_or_else(|| panic!("No {text}")).center();
+                self.view
+                    .simulate_mouse_move(place, None, Modifiers::none());
+                self.view.simulate_click(place, Modifiers::none());
+                self.test.run_until_parked_with_frame();
+            }
+        }
+
+        impl Drop for Window {
+            fn drop(&mut self) {
+                self.test.quit();
+                self.test.run_until_parked();
+            }
+        }
+
+        #[test]
+        fn the_exit_prompt_installs_a_waiting_update_before_it_closes() {
+            for (answer, unsaved) in [
+                ("Close RustCapX", false),
+                ("Discard changes and close", true),
+            ] {
+                for (mode, version) in [(Mode::Notify, OLD), (Mode::OnExit, NEW)] {
+                    let (root, mut app) = waiting();
+                    app.prefs.updates = mode;
+                    app.records[0].unsaved = unsaved;
+                    app.confirm_close = true;
+                    let mut window = Window::new(app);
+                    window.click(answer);
+                    assert_eq!(
+                        window.shows("Installing RustCapX"),
+                        mode == Mode::OnExit,
+                        "{answer}"
+                    );
+                    window.app.update(&mut window.test, |app, _| finish(app));
+                    inspect(root.path(), version, true).unwrap();
+                }
+            }
+        }
+
+        #[test]
+        fn settings_say_what_administrator_rights_prevent() {
+            let notice = "RustCapX runs as administrator and can only check for updates. Start it without administrator rights to install them.";
+            let automatic = "Check daily, download automatically and install on a normal exit.";
+            for language in Language::ALL {
+                let (_root, mut app) = waiting();
+                app.prefs.language = language;
+                app.select_page(Page::Settings);
+                let current = app.updates.executable.take();
+                app.updates.locate(current.clone(), true);
+                let mut window = Window::new(app);
+                assert!(window.shows(language.text(notice)), "{language:?}");
+                assert!(!window.shows(language.text(automatic)));
+                window.app.update(&mut window.test, |app, cx| {
+                    app.updates.locate(current, false);
+                    cx.notify();
+                });
+                window.test.run_until_parked_with_frame();
+                assert!(!window.shows(language.text(notice)));
+                assert!(window.shows(language.text(automatic)));
+            }
+        }
+
+        #[test]
+        fn settings_offer_to_delete_older_backups() {
+            let (root, _work, current) = example();
+            let old = [1, 2].map(|day| old_backup(root.path(), "0.1.0", day));
+            let mut app = Desktop::default();
+            app.updates.locate(Some(current), false);
+            app.prefs.language = Language::German;
+            app.select_page(Page::Settings);
+            let mut window = Window::new(app);
+            assert!(
+                window
+                    .shows("Ältere Sicherungen: 1 (1 MB). Die neueste Sicherung bleibt erhalten.")
+            );
+            window.click("Ältere Sicherungen löschen");
+            assert!(!window.shows("Ältere Sicherungen löschen"));
+            assert!(!old[0].exists() && old[1].is_dir());
+        }
     }
 }

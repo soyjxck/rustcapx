@@ -1,9 +1,8 @@
 # Formats, lints and tests the root Rust workspace, including the host SDK and mock Vulkan loader.
 #
 # The job only reads the repository. It has no secrets, needs no hardware, driver or PresentMon,
-# installs nothing (the runner image brings Rust) and uploads nothing. Portable previews are built
-# locally with rust/package.ps1. A test that needs a device or a running game has to be #[ignore]d:
-# nothing here runs ignored tests. Main and manual runs check an unsigned package on the runner.
+# installs nothing (the runner image brings Rust) and uploads nothing. Device and game tests
+# are ignored. Each run builds and checks a temporary unsigned MSVC package.
 
 name: RustCapX CI
 
@@ -30,7 +29,7 @@ jobs:
   windows-x64:
     name: Windows x64
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 120
 
     env:
       # One compiler job and one test at a time, as in the local builds.
@@ -71,9 +70,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B -X utf8 rust/tools/source_bundle.py
 
-      - name: Show the toolchain of the runner image
+      - name: Check the Windows x64 MSVC toolchain
         run: |
-          rustc --version --verbose
+          $compiler = rustc --version --verbose
+          $compiler
+          if ($compiler -cnotcontains 'host: x86_64-pc-windows-msvc') { throw 'Use x64 MSVC' }
           cargo --version
           cargo clippy --version
           cargo fmt --version
@@ -82,7 +83,7 @@ jobs:
         run: cargo fmt --all --check
 
       # The only step that needs the network. --frozen keeps the others to the lock file and offline.
-      - name: Download the locked crates
+      - name: Fetch locked crates and pinned GPUI Git sources
         run: cargo fetch --locked --target x86_64-pc-windows-msvc
 
       - name: Lint
@@ -92,11 +93,26 @@ jobs:
       - name: Lint the CLI and SDK without the desktop
         run: cargo clippy --workspace --all-targets --no-default-features --frozen -- --deny warnings
 
+      # Workspace builds turn on the desktop for the SDK as well, or turn off its HUD. Only alone does
+      # it get the features that everybody gets who builds it by its README.
+      - name: Lint the SDK by itself
+        run: cargo clippy --package rustcapx-host --all-targets --frozen -- --deny warnings
+
       - name: Test without the desktop
         run: cargo test --workspace --all-targets --no-default-features --frozen --no-fail-fast
 
+      - name: Test the software HUD used by the SDK without GPUI
+        run: cargo test --package rustcapx --lib --no-default-features --features hud --frozen
+
       - name: Test
         run: cargo test --workspace --all-targets --all-features --frozen --no-fail-fast
+
+      # Only a hosted Windows VM on a trusted main push or a manual run.
+      # The test emits synthetic DXGI events in its own process.
+      - name: Check the native Windows trace lifecycle
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 5
+        run: cargo test --package rustcapx --lib --all-features --frozen -- --ignored --exact native_capture::etw::tests::a_real_trace_session_starts_and_leaves_nothing_behind
 
       - name: Check documentation examples
         run: cargo test --workspace --all-features --doc --frozen
@@ -112,10 +128,11 @@ jobs:
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=amd64 -host_arch=amd64"
           python -B -X utf8 rust/tools/developer_kit.py --check-debug-host
 
+      - name: Link the GPUI desktop, CLI and MCP server
+        run: cargo build --frozen --package rustcapx --bins
+
       - name: Cross-check the CLI against the CSV fixtures
         run: |
-          cargo build --bin rustcapx-cli --frozen
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B -X utf8 rust/tools/verify_metrics.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B -X utf8 rust/tools/check_pacing.py
@@ -133,21 +150,23 @@ jobs:
             if ($errors) { throw ($errors -join [Environment]::NewLine) }
           }
 
-      # Validate the actual archive without storing it in Actions or exposing signing credentials.
-      - name: Build and smoke-test an unsigned preview on a clean runner
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+      - name: Check pinned Windows license texts and Git source notices
+        run: |
+          python -B -X utf8 rust/tools/review_licenses.py --pending
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -X utf8 rust/tools/review_licenses.py --cache
+
+      # The bootstrap checks also run for pull requests. No signing key, publication or upload.
+      - name: Verify an unsigned Windows ZIP, smoke-test the CLI and MCP and check the candidate
         shell: powershell
         run: |
-          $zip = & .\rust\package.ps1 -Offline
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $zip = @(& .\rust\package.ps1 -Offline)[-1]
+          if (-not $zip -or -not (Test-Path -LiteralPath $zip -PathType Leaf)) { throw 'No Windows ZIP' }
           python -B -X utf8 rust/tools/verify_package.py $zip --smoke
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B -X utf8 rust/tools/review_licenses.py $zip
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $report = @(python -B -X utf8 rust/tools/release_candidate.py prepare $zip)
+          $candidate = @(python -B -X utf8 rust/tools/release_candidate.py prepare $zip)
+          $candidate
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $report | Write-Output
-          $candidate = $report[-1]
-          if (-not (Test-Path -LiteralPath $candidate -PathType Container)) { throw 'Candidate not created' }
-          python -B -X utf8 rust/tools/release_candidate.py check $candidate
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -X utf8 rust/tools/release_candidate.py check $candidate[-1]

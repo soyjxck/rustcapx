@@ -95,7 +95,7 @@ pub(super) fn freezes(sessions: &[Session], arguments: &Arguments) -> Result<Val
         return Err(selection.unmeasured(timing));
     }
     for &(time_s, ms) in &points {
-        if ms >= threshold {
+        if reaches(ms, threshold) {
             events.record(ms, || json!([instant(time_s), reading(ms)]));
         }
     }
@@ -137,7 +137,7 @@ pub(super) fn low_fps_windows(
             longest = longest.max(points[i].1);
             i += 1;
         }
-        if duration >= minimum {
+        if reaches(duration, minimum) {
             let frames = i - start;
             events.record(duration, || {
                 json!([

@@ -6,6 +6,10 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+/// A busy machine can take many seconds to load Media Foundation and to schedule the workers.
+/// Every wait here ends with what it waits for, so only a hang takes this long.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(120);
+
 #[derive(Clone, Copy)]
 enum Feed {
     Moving,
@@ -108,7 +112,7 @@ impl Job {
             Action::Video { .. } => (Feed::Moving, Phase::Recording, 4),
         };
         let (mut job, _) = start(folder, action, feed)?;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             let status = job.status();
             if status.phase == ready && status.frames >= min_frames {
@@ -120,7 +124,7 @@ impl Job {
             }
             ensure!(
                 Instant::now() < deadline,
-                "Synthetic capture did not start."
+                "Synthetic capture hangs at {status:?}."
             );
             thread::sleep(Duration::from_millis(4));
         }
@@ -129,11 +133,12 @@ impl Job {
     /// Return an unpolled error that is already waiting on the next UI frame.
     pub(crate) fn failed_video(folder: &Path) -> Result<Self> {
         let (job, _) = start(folder, Action::Video { seconds: 1 }, Feed::StartFailure)?;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + PATIENCE;
         while !job.worker.as_ref().unwrap().is_finished() {
             ensure!(
                 Instant::now() < deadline,
-                "Synthetic failure did not finish."
+                "Synthetic failure hangs at {:?}.",
+                job.status()
             );
             thread::sleep(Duration::from_millis(4));
         }
@@ -142,7 +147,7 @@ impl Job {
 }
 
 fn wait(job: &mut Job, step: impl Fn(&Job)) -> Completion {
-    let deadline = Instant::now() + job.status().action.limit() + Duration::from_secs(10);
+    let deadline = Instant::now() + job.status().action.limit() + PATIENCE;
     loop {
         step(job);
         if let Some(result) = job.poll() {
@@ -152,7 +157,11 @@ fn wait(job: &mut Job, step: impl Fn(&Job)) -> Completion {
             );
             return result;
         }
-        ensure!(Instant::now() < deadline, "Worker did not finish.");
+        ensure!(
+            Instant::now() < deadline,
+            "Worker hangs at {:?}.",
+            job.status()
+        );
         thread::sleep(Duration::from_millis(4));
     }
 }
@@ -246,7 +255,7 @@ fn screenshot_is_one_frame_even_on_a_continuous_feed() -> Result<()> {
 fn deadline_does_not_depend_on_ui_polling_or_new_frames() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut job, dropped) = start(dir.path(), Action::Video { seconds: 1 }, Feed::Static)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     // Deliberately avoid Job::poll until the source has closed on its own.
     while !dropped.load(Ordering::Acquire) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(15));
@@ -317,7 +326,7 @@ fn stop_before_first_frame_and_drop_are_clean() -> Result<()> {
     for drop_job in [false, true] {
         let dir = tempfile::tempdir()?;
         let (mut job, dropped) = start(dir.path(), Action::Video { seconds: 10 }, Feed::Silent)?;
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + PATIENCE;
         while job.status().phase == Phase::Preparing && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(4));
         }

@@ -5,6 +5,7 @@ Only Python's standard library and the built CLI are required. No tracing or har
 import argparse
 from bisect import bisect_right
 import csv
+from fractions import Fraction
 import itertools
 import json
 import math
@@ -31,6 +32,12 @@ def r8(values, probability):
     return data[i-1] + (data[i] - data[i-1]) * (h - i)
 
 
+def slowest(values, share):
+    """The slowest share of the values by rank, at least one. Durations that tie with P99 do not all count."""
+    count = math.floor((len(values) + Fraction(1, 3)) * share + Fraction(1, 3))
+    return sorted(values)[-max(count, 1):]
+
+
 def intervals(rows, column):
     ms = []
     for row in rows:
@@ -55,8 +62,8 @@ def expected(ms):
         "p1_fps": r8(fps, .01), "p01_fps": r8(fps, .001),
         "p99_ms": p99, "p999_ms": p999,
         "stddev_ms": statistics.stdev(ms) if len(ms) > 1 else 0,
-        "low1_fps": 1000 / statistics.fmean(x for x in ms if x >= p99),
-        "low01_fps": 1000 / statistics.fmean(x for x in ms if x >= p999),
+        "low1_fps": 1000 / statistics.fmean(slowest(ms, Fraction(1, 100))),
+        "low01_fps": 1000 / statistics.fmean(slowest(ms, Fraction(1, 1000))),
     }
 
 

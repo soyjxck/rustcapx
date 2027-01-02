@@ -850,14 +850,37 @@ fn metadata_that_make_no_sense_hide_no_run() {
         { "first_run": 1, "run_count": 2, "metadata": recording },
     ] }));
     assert_eq!(legacy_runs(&session), [0, 2]);
-    // A merge of merges, about as deep as JSON is read.
-    let mut nested = recording;
+    // A merge of merges, about as deep as JSON is read. An earlier version saved it like this.
+    let mut nested = recording.clone();
     for _ in 0..30 {
         nested = json!({ SOURCES: [{ "first_run": 0, "run_count": 3, "metadata": nested }] });
     }
     session.metadata = entries(nested);
     assert_eq!(legacy_runs(&session), [0]);
-    assert_eq!(reopened(&session), session);
+    let opened = reopened(&session);
+    assert_eq!(
+        (&opened.runs, legacy_runs(&opened)),
+        (&session.runs, vec![0])
+    );
+    let mut lists = 0;
+    let mut sources = &opened.metadata[SOURCES];
+    while let Some(row) = sources.get(0) {
+        lists += 1;
+        if row["metadata"] == recording {
+            break;
+        }
+        sources = &row["metadata"][SOURCES];
+    }
+    assert_eq!(lists, 8);
+    // So CapFrameX can read the next copy.
+    let mut record = Vec::new();
+    write(&mut record, &opened).unwrap();
+    assert!(check_text(&record, &opened).is_ok());
+}
+
+/// Whether CapFrameX and this program can read the text of a record again.
+fn check_text(record: &[u8], session: &Session) -> Result<()> {
+    super::check(record, session, true)
 }
 
 #[test]
@@ -1240,6 +1263,172 @@ fn sensors_with_one_key_stay_apart() {
     session.runs[0].sensors[1].key.push('+');
     session.runs[0].sensors[2].key.push('+');
     assert_eq!(opened, session);
+}
+
+/// A track with readings at a steady rate from some time on, each with a value of its own.
+fn steady(key: &str, from_s: f64, step_s: f64, count: u32) -> SensorTrack {
+    let sample = |index: u32| Sample {
+        time_s: from_s + f64::from(index) * step_s,
+        value: Some(f64::from(index) / 8.0),
+    };
+    SensorTrack {
+        key: key.into(),
+        name: key.into(),
+        kind: "Power".into(),
+        unit: "W".into(),
+        samples: (0..count).map(sample).collect(),
+    }
+}
+
+#[test]
+fn a_fast_power_log_fits_beside_many_sensors() {
+    // Five minutes of a meter with 1000 packets per second, and 200 sensors read four times per
+    // second.
+    let mut sensors = vec![steady("GPU Power [W]", 0.0, 0.001, 300_000)];
+    sensors.extend((0..200).map(|index| steady(&format!("/s/{index}"), 0.0005, 0.25, 1200)));
+    let session = Session {
+        runs: vec![Run {
+            frames: frames(&[0.0, 300.0]),
+            sensors,
+            ..Run::default()
+        }],
+        ..Session::default()
+    };
+    let mut record = Vec::new();
+    write(&mut record, &session).unwrap();
+    // Every packet was a gap in each of the other sensors, which made 360 MB.
+    assert!(record.len() < 12 << 20, "{} bytes", record.len());
+    assert!(check_text(&record, &session).is_ok());
+    assert!(read(record.as_slice()).unwrap() == session);
+}
+
+#[test]
+fn a_fast_sensor_keeps_its_readings_and_capframex_gets_their_means() {
+    // The sensors stop after 25 s, and the meter goes on. It misses a reading and has two at once.
+    let mut meter = steady("GPU Power [W]", 0.1 + 0.2, 0.001, 60_000);
+    meter.samples[1].value = None;
+    meter.samples[7].time_s = meter.samples[6].time_s;
+    let mut other = SensorTrack {
+        key: "CPU Power [W]".into(),
+        unit: "mW".into(),
+        ..meter.clone()
+    };
+    other.samples[3].value = Some(-1.5);
+    let slow = (0..20).map(|index| steady(&format!("/s/{index}"), 0.25, 0.25, 100));
+    let run = Run {
+        frames: frames(&[0.0, 30.0, 61.0]),
+        sensors: [meter.clone()]
+            .into_iter()
+            .chain(slow)
+            .chain([other])
+            .collect(),
+        ..Run::default()
+    };
+    // Neither on the clock of the first run nor on that of the second one.
+    let session = Session {
+        runs: vec![stream("Harbor.exe", 64, 50), run.clone(), run],
+        ..Session::default()
+    };
+    assert!(reopened(&session) == session);
+
+    let mut record = written(&session);
+    check(&record);
+    let sensors = &record["Runs"][1]["SensorData2"];
+    let numbers = |key: &str| -> Vec<Option<f64>> {
+        let values = sensors[key]["Values"].as_array().unwrap();
+        values.iter().map(Value::as_f64).collect()
+    };
+    let times = numbers("MeasureTime");
+    // The times of the sensors, and after them one every second.
+    assert_eq!(times.len(), 135);
+    let start_s = record["Runs"][1]["CaptureData"]["TimeInSeconds"][0]
+        .as_f64()
+        .unwrap();
+    let elapsed = |slot: usize| times[slot].unwrap() - start_s;
+    assert!((elapsed(99) - 25.0).abs() < 1e-9 && (elapsed(134) - 60.0).abs() < 0.05);
+    let power = numbers("GPU Power [W]");
+    // Nothing was read before the first slot. The second one has the readings from 0.3 to 0.5 s.
+    assert_eq!(power[0], None);
+    let first: Vec<f64> = meter.samples[..=200]
+        .iter()
+        .filter_map(|s| s.value)
+        .collect();
+    assert_eq!(power[1], Some(first.iter().sum::<f64>() / 200.0));
+    // A mean of a ramp lies half a second before the slot.
+    let (slot, reading) = (120, power[120].unwrap() * 8.0 / 1000.0);
+    assert!((elapsed(slot) - 0.3 - 0.5 - reading).abs() < 0.01);
+    assert_eq!(numbers("/s/7")[99], Some(99.0 / 8.0));
+    assert!(numbers("/s/7")[100..].iter().all(Option::is_none));
+
+    // CapFrameX drops what it does not know.
+    for run in record["Runs"].as_array_mut().unwrap() {
+        run.as_object_mut().unwrap().remove(TRACKS);
+        run.as_object_mut().unwrap().remove(NATIVE);
+    }
+    record.as_object_mut().unwrap().remove(NATIVE);
+    let opened = parse(&record);
+    let track = &opened.runs[1].sensors;
+    let track = track.iter().find(|track| track.key == meter.key).unwrap();
+    assert_eq!(track.samples.len(), 135);
+    assert_eq!(track.samples[1].value, power[1]);
+}
+
+#[test]
+fn sensors_with_clocks_of_their_own_never_outgrow_a_record() {
+    // No two of them were read at the same time, as when a log has one reading per row.
+    let sensors = (0..1500).map(|index| {
+        let from_s = f64::from(index) / 1500.0;
+        steady(&format!("/s/{index}"), from_s, 1.0, 3)
+    });
+    let session = Session {
+        runs: vec![Run {
+            frames: frames(&[0.0, 3.0]),
+            sensors: sensors.collect(),
+            ..Run::default()
+        }],
+        ..Session::default()
+    };
+    let record = written(&session);
+    check(&record);
+    let sensors = &record["Runs"][0]["SensorData2"];
+    let slots = sensors["MeasureTime"]["Values"].as_array().unwrap().len();
+    // Places for 1500 sensors at 4500 times would be 6.75 million.
+    assert!(slots * 1500 <= 1_000_000, "{slots}");
+    assert!(reopened(&session) == session);
+}
+
+#[test]
+fn a_reading_without_a_time_is_left_out() {
+    let sensor = |values: Value| json!({ "Name": "GPU Core", "Type": "Load", "Values": values });
+    let record = json!({
+        "CaptureData": { "TimeInSeconds": [0.0, 0.01], "MsBetweenPresents": [10.0, 10.0] },
+        "SensorData2": {
+            "MeasureTime": sensor(json!([0.25, "NaN", 0.75, null])),
+            "/gpu/0": sensor(json!([97.0, 98.0, 99.0, 100.0])),
+        },
+        // Nobody can wait for the third value.
+        "PmdGpuPower": [300.0, 301.0, 302.0],
+        "SampleTime": 1e308,
+    });
+    let (run, notes) = read_run(record);
+    let load = ["/gpu/0", "GPU Core", "Load", "%"];
+    assert_eq!(
+        run.sensors[0],
+        track(load, &[(0.25, Some(97.0)), (0.75, Some(99.0))])
+    );
+    assert_eq!(
+        notes,
+        ["Sensor readings without a time: 2. They are left out"]
+    );
+    let mut times = run.sensors.iter().flat_map(|track| &track.samples);
+    assert!(times.all(|sample| sample.time_s.is_finite()));
+
+    // The same for a frame that is further away than a number can tell.
+    let (run, notes) = read_run(json!({ "CaptureData": {
+        "TimeInSeconds": [1.0, 1e302], "MsBetweenPresents": [10.0, 10.0],
+    } }));
+    assert_eq!(run.frames[1].time_s, 0.01);
+    assert!(notes[0].contains("no usable frame times"), "{notes:?}");
 }
 
 #[test]

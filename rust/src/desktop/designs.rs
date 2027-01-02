@@ -1,15 +1,22 @@
 //! Preview and explicitly select a built-in or imported vector design. Paths, content and
 //! per-session activation never become startup preferences.
 pub(super) mod dashboards;
-use super::{Desktop, Page, records::Job, theme::*};
+mod editor;
+mod preview;
+use super::{Desktop, Page, records::Job, ui::*};
 use crate::overlay::profile::{Design, Profile};
 use crate::{overlay, platform, templates::Template};
 use dashboards::Dashboard;
-use egui::{Align, Context, Layout, Margin, RichText, Ui};
+use gpui::{Context, Div, div, prelude::*};
 use std::sync::Arc;
 
 pub(super) struct Designs {
     pub(super) companion: Option<super::dashboard::Companion>,
+    pub(super) companion_menu: bool,
+    editor: editor::Editor,
+    pictures: preview::Pictures,
+    dashboards_open: bool,
+    notes_open: bool,
     imported: Option<Arc<Template>>,
     dashboard: Option<Dashboard>,
     preview: bool,
@@ -24,6 +31,11 @@ impl Default for Designs {
     fn default() -> Self {
         Self {
             companion: None,
+            companion_menu: false,
+            editor: Default::default(),
+            pictures: Default::default(),
+            dashboards_open: false,
+            notes_open: false,
             imported: None,
             dashboard: None,
             preview: false,
@@ -54,47 +66,32 @@ impl Designs {
 
     pub(super) fn show(
         &mut self,
-        ctx: &Context,
+        focused: bool,
         layout: &overlay::Layout,
         values: &overlay::Readout,
         replay: bool,
         #[cfg(windows)] target_corner: Option<[i32; 2]>,
     ) -> anyhow::Result<()> {
-        let mode = if replay {
-            overlay::HudMode::Replay
-        } else {
-            overlay::HudMode::Live
-        };
-        if ctx.embed_viewports() {
-            self.hide();
-            return Ok(());
-        }
-        let template = self
-            .imported
-            .as_ref()
-            .filter(|_| self.live)
-            .map(|design| (design, self.scale));
         #[cfg(windows)]
         {
+            let mode = if replay {
+                overlay::HudMode::Replay
+            } else {
+                overlay::HudMode::Live
+            };
+            let template = self
+                .imported
+                .as_ref()
+                .filter(|_| self.live)
+                .map(|design| (design, self.scale));
             self.window.get_or_insert_default().show(
-                ctx,
+                focused,
                 layout,
                 values,
                 template,
                 mode,
                 target_corner,
             )
-        }
-        #[cfg(not(windows))]
-        {
-            overlay::show_with_mode(
-                ctx,
-                layout,
-                values,
-                template.map(|(t, scale)| (t.as_ref(), scale)),
-                mode,
-            );
-            Ok(())
         }
     }
 }
@@ -112,6 +109,7 @@ impl Desktop {
             Design::Tiles(template) => self.preview_template(template),
             Design::Editable(mut profile) => {
                 profile.layout.keep_monitor(&self.prefs.layout);
+                self.designs.editor = Default::default();
                 self.designs.pending = Some(profile);
                 self.select_page(Page::Overlay);
             }
@@ -126,133 +124,216 @@ impl Desktop {
         self.select_page(Page::Overlay);
     }
 
-    pub(super) fn design_editor(&mut self, ui: &mut Ui, v: &overlay::Readout) {
-        let pal = colors(ui);
-        if let Some(pending) = &mut self.designs.pending {
-            let mut apply = false;
-            let mut cancel = false;
-            panel(ui).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    section(ui, "Review imported layout");
-                    badge(ui, &format!("{} metrics", pending.visible), pal.neutral);
-                    if let Some(count) = pending.omitted {
-                        badge(ui, &format!("{count} rows omitted"), pal.gold);
-                    }
-                });
-                if pending.omitted.is_some() {
-                    small(ui, "Converted supported CapFrameX rows and colors. Grouping, custom formats and unsupported rows are omitted.");
-                }
-                small(ui, "Apply replaces the current editor layout. Choose Save layout to keep it after exit.");
-                ui.horizontal(|ui| {
-                    apply = ui.add(action(ui, "Apply to editor")).clicked();
-                    cancel = ui.button("Cancel").clicked();
-                });
-                overlay::editor(ui, &mut pending.layout, v);
-            });
-            if apply {
-                self.prefs.layout = pending.layout.clone();
-                self.designs.clear_design();
-                self.inform("Layout applied to this session.");
-            } else if cancel {
-                self.designs.pending = None;
-            }
-            return;
+    pub(super) fn apply_design(&mut self) {
+        if let Some(profile) = self.designs.pending.take() {
+            self.prefs.layout = profile.layout;
+            self.designs.clear_design();
+            self.inform(self.prefs.language.text("Layout applied."));
         }
-        ui.horizontal_wrapped(|ui| {
-            if option(ui, "Editor", !self.designs.preview).clicked() {
-                self.designs.preview = false;
+    }
+
+    fn cancel_design(&mut self) {
+        // Do not let Undo carry an imported layout back into the ordinary editor.
+        self.designs.pending = None;
+        self.designs.editor = Default::default();
+    }
+
+    pub(super) fn design_editor(&mut self, cx: &mut Context<Self>, v: &overlay::Readout) -> Div {
+        let lang = self.prefs.language;
+        let p = colors(cx);
+        if let Some(pending) = &self.designs.pending {
+            let mut review = card(p).child(
+                row()
+                    .flex_wrap()
+                    .child(heading(lang.text("Review imported layout"), p))
+                    .child(label(
+                        lang.message("{} metrics", [pending.visible.to_string()]),
+                        13.,
+                        p.muted,
+                    )),
+            );
+            if let Some(count) = pending.omitted {
+                review = review.child(label(lang.message("{} rows omitted", [count.to_string()]), 13., p.gold))
+                    .child(label(lang.text("Supported CapFrameX rows keep their colors. Average rows show current readings in the editor. Groups, custom formats and unsupported rows are omitted."), 13., p.muted));
             }
-            if self.designs.imported.is_some()
-                && option(ui, "Design", self.designs.preview).clicked()
-            {
-                self.designs.preview = true;
-            }
-            if self.designs.live {
-                badge(ui, "Design in use", pal.alternate);
-            }
-            ui.menu_button("Dashboards", |ui| {
-                for dashboard in Dashboard::ALL {
-                    if ui
-                        .button(dashboard.name())
-                        .on_hover_text(dashboard.hint())
-                        .clicked()
-                    {
-                        if let Err(error) = self.preview_dashboard(dashboard) {
-                            self.fail(error);
-                        }
-                        ui.close();
-                    }
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(!self.jobs.busy(), secondary("Import design…"))
-                    .clicked()
-                {
-                    match self.picker(platform::open_file) {
-                        Ok(Some(p)) => self.jobs.push(Job::Template(p)),
-                        Ok(None) => (),
-                        Err(e) => self.fail(e),
-                    }
-                }
-                if !self.designs.preview
-                    && ui
-                        .add_enabled(!self.jobs.busy(), secondary("Export layout"))
-                        .on_hover_text("Save an editable layout JSON in the Exports folder")
-                        .clicked()
-                {
-                    self.jobs.push(Job::Layout(
-                        self.prefs.recordings.join("Exports"),
-                        self.prefs.layout.clone(),
-                    ));
-                }
-            });
-        });
-        panel(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let Some(design) = self.designs.imported.as_ref().filter(|_| self.designs.preview) else {
-                overlay::editor(ui, &mut self.prefs.layout, v);
-                return;
-            };
-            section(ui, &design.name);
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.designs.live, "Use this design for this session");
-                ui.separator();
-                ui.label("Size");
-                ui.add(egui::Slider::new(&mut self.designs.scale, 0.25..=3.0).fixed_decimals(2).suffix("×"));
-            });
-            if let Some(dashboard) = self.designs.dashboard {
-                small(ui, dashboard.hint());
-            } else {
-                small(ui, "Uses the editor’s position and monitor. The preview shrinks to fit. Turn on External overlay for a floating window.");
-            }
-            let bounds = design.size();
-            let margin = 16.;
-            let fit = ((ui.available_width() - 2. * margin) / bounds.x).min(340. / bounds.y);
-            let scale = self.designs.scale.min(fit).max(crate::templates::MIN_SCALE);
-            egui::Frame::new().fill(pal.base).corner_radius(8).inner_margin(Margin::same(margin as i8)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                // Some designs are narrower than their labels. Let the template handle clipping.
-                ui.with_layout(Layout::top_down(Align::Center), |ui| design.draw(ui, v, scale));
-            });
-            if !design.warnings.is_empty() {
-                ui.label(RichText::new("Design notes").color(pal.gold).strong());
-                for line in design.warnings.iter().take(6) {
-                    small(ui, line);
-                }
-                if design.warnings.len() > 6 {
-                    ui.collapsing(format!("{} more notes", design.warnings.len() - 6), |ui| {
-                        for line in &design.warnings[6..] {
-                            small(ui, line);
-                        }
+            return col()
+                .gap(px(12.))
+                .child(
+                    review
+                        .child(label(
+                            lang.text("Apply replaces the current editor layout."),
+                            13.,
+                            p.muted,
+                        ))
+                        .child(
+                            row()
+                                .child(button(
+                                    "apply-design",
+                                    lang.text("Apply to editor"),
+                                    true,
+                                    true,
+                                    cx,
+                                    Self::apply_design,
+                                ))
+                                .child(button(
+                                    "cancel-design",
+                                    lang.text("Cancel"),
+                                    false,
+                                    true,
+                                    cx,
+                                    Self::cancel_design,
+                                )),
+                        ),
+                )
+                .child(self.layout_editor(cx, v));
+        }
+        let preview = self.designs.preview && self.designs.imported.is_some();
+        let mut tabs = row().flex_wrap().child(button(
+            "edit-layout",
+            lang.text("Editor"),
+            !preview,
+            true,
+            cx,
+            |app| {
+                app.designs.preview = false;
+            },
+        ));
+        if self.designs.imported.is_some() {
+            tabs = tabs.child(button(
+                "view-design",
+                lang.text("Design"),
+                preview,
+                true,
+                cx,
+                |app| {
+                    app.designs.preview = true;
+                },
+            ));
+        }
+        if self.designs.live {
+            tabs = tabs.child(label(lang.text("Design in use"), 13., p.green));
+        }
+        tabs = tabs
+            .child(fold(
+                "choose-dashboard",
+                lang.text("Dashboards"),
+                self.designs.dashboards_open,
+                cx,
+                |app| {
+                    app.designs.dashboards_open = !app.designs.dashboards_open;
+                },
+            ))
+            .child(div().flex_1())
+            .child(button_with_context(
+                "import-design",
+                lang.text("Import design…"),
+                false,
+                !self.jobs.busy(),
+                cx,
+                |app, cx| {
+                    app.pick(platform::Pick::Data, cx, |app, path| {
+                        app.jobs.push(Job::Template(path));
                     });
-                }
+                },
+            ));
+        if !preview {
+            tabs = tabs.child(button(
+                "export-layout",
+                lang.text("Export layout"),
+                false,
+                !self.jobs.busy(),
+                cx,
+                |app| {
+                    app.jobs.push(Job::Layout(
+                        app.prefs.recordings.join("Exports"),
+                        app.prefs.layout.clone(),
+                    ));
+                },
+            ));
+        }
+
+        let mut studio = col().gap(px(12.)).child(tabs);
+        if self.designs.dashboards_open {
+            let mut choices = row().flex_wrap();
+            for (i, dashboard) in Dashboard::ALL.into_iter().enumerate() {
+                choices = choices.child(
+                    button(
+                        ("dashboard", i),
+                        lang.text(dashboard.name()),
+                        self.designs.dashboard == Some(dashboard),
+                        true,
+                        cx,
+                        move |app| {
+                            if let Err(error) = app.preview_dashboard(dashboard) {
+                                app.fail(error);
+                            }
+                        },
+                    )
+                    .aria_description(lang.text(dashboard.hint()))
+                    .tooltip(tip(lang.text(dashboard.hint()))),
+                );
             }
-            if ui.button("Remove design").clicked() {
-                self.designs.clear_design();
+            studio = studio.child(choices);
+        }
+        let Some(design) = self.designs.imported.clone().filter(|_| preview) else {
+            return studio.child(self.layout_editor(cx, v));
+        };
+        let hint = self.designs.dashboard.map_or(
+            "Uses the editor’s position and monitor. The preview shrinks to fit. Turn on External overlay for a floating window.",
+            Dashboard::hint,
+        );
+        let mut panel = card(p)
+            .child(heading(design.name.clone(), p))
+            .child(toggle(
+                "use-design",
+                lang.text("Use this design for this session"),
+                self.designs.live,
+                true,
+                cx,
+                |app, active| app.designs.live = active,
+            ))
+            .child(editor::slider(
+                "design-size",
+                lang.text("Size"),
+                self.designs.scale,
+                (0.25..=3., 0.01, "×"),
+                cx,
+                |app, value| app.designs.scale = value,
+            ))
+            .child(label(lang.text(hint), 13., p.muted))
+            .child(self.designs.pictures.template(
+                &self.prefs.layout,
+                v,
+                &design,
+                self.designs.scale,
+                p,
+            ));
+        if !design.warnings.is_empty() {
+            panel = panel.child(label(lang.text("Design notes"), 14., p.gold));
+            let expanded = self.designs.notes_open;
+            let limit = if expanded { design.warnings.len() } else { 6 };
+            for note in design.warnings.iter().take(limit) {
+                panel = panel.child(label(note, 13., p.muted));
             }
-        });
+            if design.warnings.len() > 6 {
+                let caption = if expanded {
+                    lang.text("Show fewer notes").to_owned()
+                } else {
+                    format!("{} more notes", design.warnings.len() - 6)
+                };
+                panel = panel.child(button("design-notes", caption, false, true, cx, |app| {
+                    app.designs.notes_open = !app.designs.notes_open
+                }));
+            }
+        }
+        studio.child(panel.child(row().child(button(
+            "remove-design",
+            lang.text("Remove design"),
+            false,
+            true,
+            cx,
+            |app| app.designs.clear_design(),
+        ))))
     }
 }
 
@@ -260,11 +341,45 @@ impl Desktop {
 mod tests {
     use super::*;
 
+    fn draw_preview(app: &mut Desktop) {
+        let mut test = gpui::TestAppContext::builder().with_seed(0).build();
+        let desktop = test.new(|_| std::mem::take(app));
+        desktop.update(&mut test, |state, cx| {
+            begin_frame(Palette::new(crate::desktop::Appearance::Dark), cx);
+            let _ = state.design_editor(cx, &overlay::Readout::default());
+            *app = std::mem::take(state);
+        });
+        test.quit();
+        test.run_until_parked();
+    }
+
+    #[test]
+    fn editing_a_review_only_changes_preferences_after_apply() {
+        let mut app = Desktop::default();
+        let original = app.prefs.layout.clone();
+        let review = || {
+            overlay::profile::decode(
+                &include_bytes!("../../../fixtures/synthetic/layouts/rows.json")[..],
+            )
+            .unwrap()
+        };
+        app.preview_design(review());
+        app.edit_layout().scale = 2.25;
+        app.cancel_design();
+        assert_eq!(app.prefs.layout, original);
+        app.preview_design(review());
+        app.edit_layout().scale = 2.5;
+        assert_eq!(app.prefs.layout, original);
+        app.apply_design();
+        assert_eq!(app.prefs.layout.scale, 2.5);
+        assert!(app.designs.pending.is_none());
+        assert!(!app.live.hud && !app.live.busy() && !app.jobs.busy());
+    }
+
     #[test]
     fn bundled_dashboards_preview_offline_and_never_activate_themselves() {
         let mut app = Desktop::default();
         let previous = app.prefs.layout.clone();
-        let ctx = Context::default();
         for dashboard in Dashboard::ALL {
             let template = dashboard.template().unwrap();
             assert_eq!(template.name, dashboard.name());
@@ -281,7 +396,7 @@ mod tests {
             assert_eq!(template.size().x, 440.0);
             app.preview_dashboard(dashboard).unwrap();
             assert_eq!(app.designs.dashboard, Some(dashboard));
-            let _ = ctx.run(Default::default(), |ctx| app.draw(ctx));
+            draw_preview(&mut app);
             assert!(app.designs.preview && !app.designs.live);
             assert!(!app.live.hud && !app.live.busy() && !app.jobs.busy());
             assert!(!app.live.sensors && !app.live.hwinfo && !app.live.logical_cpu);
@@ -310,7 +425,7 @@ mod tests {
         let mut app = Desktop::default();
         let original = app.prefs.layout.clone();
         app.preview_design(overlay::profile::decode(input).unwrap());
-        let _ = Context::default().run(Default::default(), |ctx| app.draw(ctx));
+        draw_preview(&mut app);
         assert!(app.designs.pending.is_some());
         assert_eq!(app.prefs.layout, original);
         assert!(!app.live.hud && !app.live.busy() && !app.jobs.busy());
@@ -341,8 +456,7 @@ mod tests {
         app.designs.live = true;
         app.preview_template(design);
         assert!(!app.designs.live);
-        let ctx = Context::default();
-        let _ = ctx.run(Default::default(), |ctx| app.draw(ctx));
+        draw_preview(&mut app);
         assert!(!app.live.busy() && !app.jobs.busy());
     }
 }

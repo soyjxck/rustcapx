@@ -12,8 +12,11 @@
 //!   `p999_ms` those of the *durations* at 99 % and 99.9 %. All of them interpolate as R-8, like
 //!   CapFrameX. One is not the reciprocal of the other.
 //! - `low1_fps` and `low01_fps` are the "1% low average" and its 0.1 % sibling, which average
-//!   durations: 1000 divided by the mean interval of the frames at or above the 99 % or 99.9 %
-//!   duration percentile. The "low integral" weighs by time instead, see [`low_integral_fps`].
+//!   durations: 1000 divided by the mean interval of the slowest 1 % or 0.1 % of the frames, which
+//!   their rank selects. CapFrameX takes every frame at or above the 99 % or 99.9 % duration
+//!   percentile. That differs only where several frames have the duration of the percentile, as
+//!   most have at a frame limit. The "low integral" weighs by time instead, see
+//!   [`low_integral_fps`].
 //! - `stddev_ms` is the sample standard deviation, zero for a single frame.
 //! - `stutter_count`, `stutter_ms` and `stutter_pct` come from the same frames, those that
 //!   [`StutterRule`] calls a stutter by default. `stutter_pct` is their percentage of the *time*.
@@ -22,6 +25,7 @@ mod consistency;
 mod labels;
 mod pacing;
 mod pattern;
+mod placement;
 mod stats;
 
 #[cfg(feature = "desktop")]
@@ -34,6 +38,7 @@ pub use pacing::{
 };
 pub(crate) use pattern::row_pattern;
 pub use pattern::{PresentationPattern, burst_hint, effective_timing, presentation_pattern};
+pub(crate) use placement::place;
 pub(crate) use stats::exceeds_period;
 pub use stats::{
     BUDGET_TOLERANCE_MS, MAX_BINS, Share, adaptive_stddev_fps, below_fps, deviations_pct,
@@ -117,14 +122,14 @@ fn measure(runs: &[Vec<f64>], missing: usize) -> Option<Metrics> {
 
 /// The overlay also shows the 0.2% tail. Use the same sorted sample for
 /// all three percentiles and lows, without changing the archive schema.
-#[cfg(feature = "desktop")]
+#[cfg(feature = "hud")]
 pub(crate) struct HudMetrics {
     pub metrics: Metrics,
     pub p02_fps: Option<f64>,
     pub low02_fps: Option<f64>,
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(feature = "hud")]
 pub(crate) fn hud_metrics(valid: &[f64]) -> Option<HudMetrics> {
     debug_assert!(valid.iter().copied().all(is_interval));
     measure_with(&[valid], 0, |metrics, sorted| {
@@ -204,7 +209,8 @@ fn selected(range: Option<Window>, frame: &Frame) -> bool {
 pub(crate) struct Selection {
     points: Vec<(f64, f64)>,
     missing: usize,
-    // Index of each valid interval immediately following a discontinuity.
+    // Index of each valid interval immediately following a discontinuity: a missing interval,
+    // a frame outside the range or a hole in the recording.
     breaks: Vec<usize>,
 }
 
@@ -286,6 +292,11 @@ pub(crate) fn select(run: &Run, timing: Timing, range: Option<Window>) -> Select
             }
         }
     }
+    let Selection { points, breaks, .. } = &mut selection;
+    let placed = place(points).enumerate();
+    breaks.extend(placed.filter_map(|(index, placed)| placed.after_hole.then_some(index)));
+    breaks.sort_unstable();
+    breaks.dedup();
     selection
 }
 
@@ -372,6 +383,44 @@ mod tests {
         let single = summarize(&[20.0]).unwrap();
         assert_eq!((single.stddev_ms, single.p1_fps), (0.0, 50.0));
         assert_eq!((single.low1_fps, single.p999_ms), (50.0, 20.0));
+    }
+
+    #[test]
+    fn a_hole_in_the_recording_separates_its_sides_but_a_long_frame_does_not() {
+        // 10 s of frames, nothing for 10 s and frames again. The first interval after that does
+        // not say that it took so long.
+        let steady = |from_s: f64| {
+            (0_u32..600).map(move |index| Frame {
+                time_s: from_s + f64::from(index) / 60.0,
+                present_ms: Some(1000.0 / 60.0),
+                display_ms: Some(1000.0 / 60.0),
+                ..Frame::default()
+            })
+        };
+        let mut run = Run {
+            frames: steady(0.0).chain(steady(20.0)).collect(),
+            ..Run::default()
+        };
+        for timing in [Timing::Present, Timing::Display, Timing::Application] {
+            let selection = select(&run, timing, None);
+            assert!(selection.gap_before(600), "{timing:?}");
+            assert_eq!(selection.breaks, [600]);
+            // The step across the hole is none, and the numbers stay those of the intervals.
+            assert_eq!(selection.spacing(None)[600], 0.0);
+            let metrics = analyze(&run, timing, None).unwrap();
+            assert_eq!((metrics.valid, metrics.missing), (1200, 0));
+            assert_close(metrics.avg_fps, 60.0);
+        }
+        // A frame of ten seconds is stamped where it ends or where it begins.
+        let long_ms = 1000.0 * (20.0 - 599.0 / 60.0);
+        run.frames[600].present_ms = Some(long_ms);
+        assert!(select(&run, Timing::Present, None).breaks.is_empty());
+        run.frames[600].present_ms = Some(1000.0 / 60.0);
+        run.frames[599].present_ms = Some(long_ms);
+        assert!(select(&run, Timing::Present, None).breaks.is_empty());
+        // A missing interval next to the hole is one boundary, not two.
+        run.frames[599].present_ms = None;
+        assert_eq!(select(&run, Timing::Present, None).breaks, [599]);
     }
 
     #[test]

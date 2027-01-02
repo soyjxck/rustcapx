@@ -25,15 +25,8 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use egui::text::{LayoutJob, TextWrapping};
-use egui::{
-    Align, Align2, Color32, CursorIcon, FontId, Galley, Label, Layout, Margin, Painter, Rect,
-    RichText, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2,
-};
-
 use crate::analysis::is_interval;
 use crate::model::{Frame, FrameKind, Run, Window};
-use crate::palette::{Palette, colors};
 use crate::plots;
 
 /// The longest a frame can take: a day in milliseconds, as for the intervals of the analysis.
@@ -57,6 +50,7 @@ const STATISTICS: [&str; 6] = ["Mean", "Median", "P95", "P99", "Min", "Max"];
 pub struct Inspector {
     /// Stays while a run without this timing is on show, which then shows another one.
     picked: Option<Metric>,
+    chart: plots::Interactive,
     /// A range dragged out in this chart.
     zoom: Option<Window>,
     /// The range of the page, as of the last pass.
@@ -68,42 +62,223 @@ pub struct Inspector {
     summary: Option<Summary>,
 }
 
-/// Shows the timings of `run`. `range` is the selection of the page and may differ from pass to
-/// pass. `revision` has to change with the run, because nothing is computed again otherwise.
-pub fn show(
-    ui: &mut Ui,
+use super::{Desktop, beside, detail, note, wrap};
+use crate::desktop::{library::library_tip as tip, ui::*};
+use gpui::{Context, Div, Hsla, div, prelude::*};
+
+pub(super) fn show(
     inspector: &mut Inspector,
     run: &Run,
     range: Option<Window>,
     revision: u64,
-) {
+    lang: super::Language,
+    cx: &mut Context<Desktop>,
+) -> Div {
     inspector.follow(run, range, revision);
-    let pal = colors(ui);
+    let p = colors(cx);
+    let Some(summary) = inspector.summary.as_ref() else {
+        return div();
+    };
     if run.frames.is_empty() {
-        ui.label(heading(pal, "No frames in this run"));
-        return;
+        return card(p).child(heading(lang.text("No frames in this run"), p));
     }
+    let mut page = col();
     if let Some(metric) = inspector.metric() {
-        chart(ui, inspector, run, metric);
-        if let Some(picked) = table(ui, inspector, metric) {
-            inspector.picked = Some(picked);
-            // The chart above was painted before the click.
-            ui.ctx().request_repaint();
+        let source = inspector.contents.source;
+        let color = metric.kind().color(&p);
+        let mut plot = card(p)
+            .child(
+                wrap()
+                    .child(heading(lang.text(metric.name(source)), p))
+                    .child(label(lang.text(metric.kind().name()), 13., color))
+                    .child(note(
+                        lang.text("Drag to select  ·  Double-click to reset"),
+                        p,
+                    )),
+            )
+            .child(note(lang.text(metric.about(source)), p));
+        if let Some(series) = &inspector.series {
+            let range = inspector.range();
+            inspector.chart.style("ms", color, 205.);
+            plot = plot.child(inspector.chart.show(
+                "sync-series",
+                series.samples.clone(),
+                range,
+                cx,
+                |s, range| s.charts.inspector.zoom = range,
+            ));
         }
-        ui.label(muted(
-            pal,
-            "Each line is measured on its own. They overlap and start at different moments, so \
-             their sum is no latency.",
-        ));
+        let mut caption = wrap();
+        if let Some(w) = inspector.zoom {
+            caption = caption
+                .child(label(
+                    lang.message(
+                        "{} – {} s, only in this view",
+                        [format!("{:.3}", w.start_s), format!("{:.3}", w.end_s)],
+                    ),
+                    13.,
+                    p.blue,
+                ))
+                .child(button(
+                    "reset-sync",
+                    lang.text("Reset"),
+                    false,
+                    true,
+                    cx,
+                    |s| s.charts.inspector.zoom = None,
+                ));
+        } else {
+            caption = caption.child(label(
+                if inspector.page.is_some() {
+                    lang.text("Selected interval")
+                } else {
+                    lang.text("Full run")
+                },
+                13.,
+                p.blue,
+            ));
+        }
+        page = page.child(plot.child(caption.child(note(summary.coverage_in(metric, lang), p))));
+        let about = "Usable is the share of the rows with a value that counts. 95% of these values \
+                     are at or below P95, 99% at or below P99.";
+        // Match the keyboard focus border on each timing row so numeric columns line up.
+        let mut headers = row()
+            .border_1()
+            .id("sync-head")
+            .tooltip(tip(lang.text(about), p))
+            .child(note(lang.text("Timing (ms)"), p).flex_1())
+            .child(note(lang.text("Usable"), p).w(px(70.)));
+        for title in STATISTICS {
+            headers = headers.child(note(lang.text(title), p).w(px(70.)));
+        }
+        // In a wide window the numbers stay beside their names.
+        let mut table = col()
+            .gap(px(4.))
+            .min_w(px(780.))
+            .max_w(px(1000.))
+            .child(headers);
+        let mut group = None;
+        for timing in Metric::ALL {
+            if !inspector.contents.has(timing) {
+                continue;
+            }
+            let kind = timing.kind();
+            if group.replace(kind) != Some(kind) {
+                table = table.child(
+                    wrap()
+                        .mt(px(6.))
+                        .child(label(lang.text(kind.name()), 13., kind.color(&p)))
+                        .child(note(lang.text(kind.about()), p)),
+                );
+            }
+            let index = timing as usize;
+            let active = timing == metric;
+            let title = lang.text(timing.name(source));
+            let stats = &summary.timings[index];
+            let about = format!(
+                "{}\n{}",
+                lang.text(timing.about(source)),
+                summary.coverage_in(timing, lang)
+            );
+            let mut line = row()
+                .id(("sync-metric", index))
+                .role(gpui::Role::Button)
+                .aria_label(title)
+                .aria_description(about.clone())
+                .debug_selector(move || format!("sync-metric-{title}"))
+                .tooltip(tip(about, p))
+                .cursor_pointer()
+                .reachable(p)
+                .rounded(px(6.))
+                .py(px(7.))
+                .when(active, |r| r.bg(p.pressed))
+                .hover(move |h| h.bg(p.hover))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.charts.inspector.picked = Some(timing);
+                    cx.notify();
+                }))
+                .child(
+                    label(title, 13., if active { kind.color(&p) } else { p.text })
+                        .pl(px(6.))
+                        .flex_1(),
+                )
+                .child(note(percent(stats.usable, summary.rows), p).w(px(70.)));
+            for value in stats.columns() {
+                line =
+                    line.child(label(value.map_or_else(|| "—".into(), ms), 13., p.text).w(px(70.)));
+            }
+            table = table.child(line.children(focus::mark(cx)));
+        }
+        let context =
+            "Timings overlap and start at different moments. Adding them does not measure latency.";
+        page = page.child(
+            card(p)
+                .child(div().id("sync-wide").overflow_x_scroll().child(table))
+                .child(note(lang.text(context), p)),
+        );
     } else {
-        ui.label(heading(pal, "No usable timings in this run"));
+        page = page.child(heading(lang.text("No usable timings in this run"), p));
     }
-    presentation(ui, inspector);
+    if !summary.breakdowns.is_empty() {
+        let mut groups = beside();
+        for breakdown in &summary.breakdowns {
+            let mut group = col()
+                .gap(px(7.))
+                .min_w(px(260.))
+                .max_w(px(560.))
+                .flex_1()
+                .child(label(lang.text(breakdown.aspect.title()), 14., p.text))
+                .child(note(lang.text(breakdown.aspect.about()), p));
+            for share in &breakdown.shares {
+                let color = match share.tone {
+                    Tone::Plain => p.blue,
+                    Tone::Dropped => p.red,
+                    Tone::Unknown => p.muted,
+                };
+                let fraction = share.rows as f32 / summary.rows.max(1) as f32;
+                group = group
+                    .child(detail(
+                        &share.label,
+                        format!(
+                            "{}  ·  {}",
+                            count(share.rows),
+                            percent(share.rows, summary.rows)
+                        ),
+                        p,
+                    ))
+                    .child(
+                        div().rounded_full().bg(p.tile).h(px(4.)).w_full().child(
+                            div()
+                                .rounded_full()
+                                .h_full()
+                                .w(gpui::relative(fraction))
+                                .bg(color),
+                        ),
+                    );
+                if let Some(about) = share.about {
+                    group = group.child(note(lang.text(about), p));
+                }
+            }
+            for message in &breakdown.notes {
+                group = group.child(note(message, p));
+            }
+            groups = groups.child(group);
+        }
+        page = page.child(
+            card(p)
+                .child(
+                    wrap()
+                        .child(heading(lang.text("Presentation"), p))
+                        .child(note(&inspector.contents.runtime, p)),
+                )
+                .child(groups),
+        );
+    }
     for gap in &inspector.contents.gaps {
-        ui.label(muted(pal, gap));
+        page = page.child(note(gap, p));
     }
+    page
 }
-
 impl Inspector {
     /// Drops what belongs to another run or range, and computes what is missing.
     fn follow(&mut self, run: &Run, page: Option<Window>, revision: u64) {
@@ -160,320 +335,6 @@ fn same(a: Option<Window>, b: Option<Window>) -> bool {
         range.map(|window| (window.start_s.to_bits(), window.end_s.to_bits()))
     };
     bits(a) == bits(b)
-}
-
-/// The picked timing over the whole run, with the range marked in it.
-fn chart(ui: &mut Ui, inspector: &mut Inspector, run: &Run, metric: Metric) {
-    let pal = colors(ui);
-    let source = inspector.contents.source;
-    let color = metric.kind().color(pal);
-    ui.horizontal(|ui| {
-        ui.label(heading(pal, metric.name(source)));
-        badge(ui, metric.kind().name(), color);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.available_width() > 300.0 {
-                ui.label(muted(pal, "Drag to select  ·  Double-click to reset"));
-            }
-        });
-    });
-    ui.label(muted(pal, metric.about(source)));
-
-    if let Some(series) = &inspector.series {
-        let window = ui.ctx().content_rect().height();
-        let height = (0.24 * window).clamp(165.0, 260.0).floor();
-        let before = inspector.range();
-        let mut after = before;
-        plots::timeline(
-            ui,
-            "recorded timing",
-            &series.samples,
-            "ms",
-            color,
-            height,
-            &mut after,
-        );
-        if !same(before, after) {
-            // Once this is cleared, the range of the page applies again.
-            inspector.zoom = after;
-            inspector.refresh(run);
-        }
-    }
-    if caption(ui, inspector, metric) {
-        inspector.zoom = None;
-        inspector.refresh(run);
-        ui.ctx().request_repaint();
-    }
-}
-
-/// How many rows the numbers stand for and in which range. Returns whether to give up the range of
-/// this chart.
-fn caption(ui: &mut Ui, inspector: &Inspector, metric: Metric) -> bool {
-    let Some(summary) = &inspector.summary else {
-        return false;
-    };
-    let pal = colors(ui);
-    let mut is_reset = false;
-    // The range comes first: a badge does not wrap onto the next line, the text behind it does.
-    ui.horizontal_wrapped(|ui| {
-        if let Some(zoom) = inspector.zoom {
-            let range = format!(
-                "{:.3} – {:.3} s, only in this view",
-                zoom.start_s, zoom.end_s
-            );
-            badge(ui, &range, pal.trace);
-            is_reset = ui.small_button("Reset").clicked();
-        } else if inspector.page.is_some() {
-            badge(ui, "Selected interval", pal.trace);
-        } else {
-            badge(ui, "Full run", pal.trace);
-        }
-        ui.label(muted(pal, summary.coverage(metric)));
-    });
-    is_reset
-}
-
-/// The timings of the run with their numbers in the range. Returns the one that was picked.
-fn table(ui: &mut Ui, inspector: &Inspector, current: Metric) -> Option<Metric> {
-    let summary = inspector.summary.as_ref()?;
-    let contents = &inspector.contents;
-    let mut picked = None;
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        let table = Table::fit(ui.available_width());
-        table.header(ui);
-        let mut kind = None;
-        for metric in Metric::ALL {
-            if !contents.has(metric) {
-                continue;
-            }
-            if kind.replace(metric.kind()) != Some(metric.kind()) {
-                table.kind(ui, metric.kind());
-            }
-            if table.row(ui, metric, contents, summary, metric == current) {
-                picked = Some(metric);
-            }
-        }
-    });
-    picked
-}
-
-/// How the frames of the range got to the screen, as far as the run says.
-fn presentation(ui: &mut Ui, inspector: &Inspector) {
-    let Some(summary) = &inspector.summary else {
-        return;
-    };
-    if summary.breakdowns.is_empty() {
-        return;
-    }
-    let pal = colors(ui);
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.label(heading(pal, "Presentation"));
-        if !inspector.contents.runtime.is_empty() {
-            badge(ui, &inspector.contents.runtime, pal.neutral);
-        }
-    });
-
-    let gap = 22.0;
-    let width = ui.available_width();
-    let count = ((width / 290.0) as usize).clamp(1, 3);
-    let gaps = gap * (count - 1) as f32;
-    // Whole points keep the columns on the pixel grid.
-    let column = ((width - gaps) / count as f32).floor().max(1.0);
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing = vec2(gap, 4.0);
-        ui.set_max_width(column * count as f32 + gaps);
-        for line in summary.breakdowns.chunks(count) {
-            ui.columns(count, |columns| {
-                for (ui, breakdown) in columns.iter_mut().zip(line) {
-                    // A column would justify the text of the notes.
-                    ui.vertical(|ui| breakdown.show(ui, summary.rows));
-                }
-            });
-            ui.add_space(8.0);
-        }
-    });
-}
-
-/// Where the parts of the table go, measured from its left edge. All numbers are right-aligned.
-struct Table {
-    width: f32,
-    /// The width of a statistic.
-    cell: f32,
-}
-
-impl Table {
-    /// The room at either end of a row.
-    const PADDING: f32 = 8.0;
-    /// Where the names begin, behind the marks of the kinds.
-    const INDENT: f32 = 22.0;
-    /// The room that the names want.
-    const NAMES: f32 = 190.0;
-    /// The width of the column with the share of usable rows.
-    const USABLE: f32 = 62.0;
-
-    fn fit(width: f32) -> Self {
-        let room = width - Self::NAMES - Self::USABLE - Self::PADDING;
-        let cell = (room / STATISTICS.len() as f32).floor().clamp(50.0, 84.0);
-        Self {
-            width: width.max(1.0),
-            cell,
-        }
-    }
-
-    /// The right edge of a statistic.
-    fn edge(&self, index: usize) -> f32 {
-        let behind = STATISTICS.len() - 1 - index;
-        self.width - Self::PADDING - self.cell * behind as f32
-    }
-
-    /// The right edge of the column with the share of usable rows.
-    fn usable_edge(&self) -> f32 {
-        self.width - Self::PADDING - self.cell * STATISTICS.len() as f32
-    }
-
-    fn header(&self, ui: &mut Ui) {
-        let (rect, response) = ui.allocate_exact_size(vec2(self.width, 20.0), Sense::hover());
-        if ui.is_rect_visible(rect) {
-            let (painter, pal) = (ui.painter(), colors(ui));
-            let write = |x: f32, anchor: Align2, text: &str| {
-                let place = pos2(rect.left() + x, rect.center().y);
-                painter.text(place, anchor, text, FontId::proportional(12.0), pal.muted);
-            };
-            write(Self::PADDING, Align2::LEFT_CENTER, "Timing in ms");
-            write(self.usable_edge(), Align2::RIGHT_CENTER, "Usable");
-            for (index, name) in STATISTICS.into_iter().enumerate() {
-                write(self.edge(index), Align2::RIGHT_CENTER, name);
-            }
-        }
-        response.on_hover_text(
-            "Usable is the share of rows with a value that counts. 95% of these values are at or \
-             below P95, 99% at or below P99.",
-        );
-    }
-
-    fn kind(&self, ui: &mut Ui, kind: Kind) {
-        let (rect, _) = ui.allocate_exact_size(vec2(self.width, 25.0), Sense::hover());
-        if !ui.is_rect_visible(rect) {
-            return;
-        }
-        let (painter, pal) = (ui.painter(), colors(ui));
-        let middle = rect.bottom() - 10.0;
-        let mark = pos2(rect.left() + Self::PADDING + 4.0, middle);
-        painter.circle_filled(mark, 3.4, kind.color(pal));
-        let name = painter.text(
-            pos2(rect.left() + Self::INDENT, middle),
-            Align2::LEFT_CENTER,
-            kind.name(),
-            FontId::proportional(12.5),
-            pal.text,
-        );
-        let left = name.right() + 10.0;
-        let about = single_line(painter, kind.about(), 12.0, pal.muted, rect.right() - left);
-        painter.galley(pos2(left, middle - 0.5 * about.size().y), about, pal.muted);
-    }
-
-    /// One timing. Returns whether it was picked.
-    fn row(
-        &self,
-        ui: &mut Ui,
-        metric: Metric,
-        contents: &Contents,
-        summary: &Summary,
-        is_current: bool,
-    ) -> bool {
-        let pal = colors(ui);
-        let name = metric.name(contents.source);
-        let (_, rect) = ui.allocate_space(vec2(self.width, 26.0));
-        let id = ui.make_persistent_id(("timing", metric));
-        let response = ui
-            .interact(rect, id, Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        response.widget_info(|| {
-            WidgetInfo::selected(
-                WidgetType::SelectableLabel,
-                ui.is_enabled(),
-                is_current,
-                name,
-            )
-        });
-
-        if ui.is_rect_visible(rect) {
-            let painter = ui.painter();
-            if is_current {
-                painter.rect_filled(rect, 5.0, pal.chosen);
-            } else if response.hovered() {
-                painter.rect_filled(rect, 5.0, pal.above);
-            }
-            if response.has_focus() {
-                let ring = Stroke::new(1.0_f32, pal.trace);
-                painter.rect_stroke(rect, 5.0, ring, StrokeKind::Inside);
-            }
-
-            let middle = rect.center().y;
-            let room = self.usable_edge() - Self::USABLE - Self::INDENT;
-            let color = if is_current { pal.trace } else { pal.text };
-            let label = single_line(painter, name, 13.5, color, room);
-            let place = pos2(rect.left() + Self::INDENT, middle - 0.5 * label.size().y);
-            painter.galley(place, label, color);
-
-            let write = |x: f32, text: String, color: Color32| {
-                let place = pos2(rect.left() + x, middle);
-                let font = FontId::proportional(13.0);
-                painter.text(place, Align2::RIGHT_CENTER, text, font, color);
-            };
-            let stats = &summary.timings[metric as usize];
-            let usable = percent(stats.usable, summary.rows);
-            write(self.usable_edge(), usable, pal.muted);
-            for (index, value) in stats.columns().into_iter().enumerate() {
-                match value {
-                    Some(value) => write(self.edge(index), ms(value), pal.text),
-                    None => write(self.edge(index), "—".to_owned(), pal.muted),
-                }
-            }
-        }
-
-        let is_picked = response.clicked();
-        response.on_hover_ui(|ui| {
-            ui.set_max_width(380.0);
-            ui.label(metric.about(contents.source));
-            ui.label(muted(pal, summary.coverage(metric)));
-        });
-        is_picked
-    }
-}
-
-fn heading(pal: &Palette, text: &str) -> RichText {
-    RichText::new(text).size(17.0).strong().color(pal.text)
-}
-
-fn muted(pal: &Palette, text: impl Into<String>) -> RichText {
-    RichText::new(text).size(13.0).color(pal.muted)
-}
-
-fn badge(ui: &mut Ui, text: &str, color: Color32) {
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.105))
-        .inner_margin(Margin::symmetric(8, 4))
-        .corner_radius(5.0)
-        .show(ui, |ui| {
-            let text = RichText::new(text).size(12.0).strong().color(color);
-            ui.add(Label::new(text).truncate());
-        });
-}
-
-/// Text on one line, ended with an ellipsis where it is wider than `width`.
-fn single_line(
-    painter: &Painter,
-    text: &str,
-    size: f32,
-    color: Color32,
-    width: f32,
-) -> Arc<Galley> {
-    let font = FontId::proportional(size);
-    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = TextWrapping::truncate_at_width(width.max(0.0));
-    painter.layout_job(job)
 }
 
 /// A timing that a capture can hold for every frame.
@@ -646,11 +507,11 @@ impl Kind {
     }
 
     /// Only a mark. The name stands beside it, so that nobody has to tell the colors apart.
-    fn color(self, pal: &Palette) -> Color32 {
+    fn color(self, pal: &Palette) -> Hsla {
         match self {
-            Self::Latency => pal.alternate,
-            Self::Interval => pal.trace,
-            Self::Duration => pal.neutral,
+            Self::Latency => pal.blue,
+            Self::Interval => pal.accent,
+            Self::Duration => pal.green,
             Self::Deviation => pal.gold,
         }
     }
@@ -791,7 +652,7 @@ impl Contents {
 struct Series {
     metric: Metric,
     /// Seconds and milliseconds in the order of time.
-    samples: Vec<(f64, f64)>,
+    samples: Arc<[(f64, f64)]>,
 }
 
 impl Series {
@@ -807,7 +668,10 @@ impl Series {
         if !samples.is_sorted_by(|a, b| a.0 <= b.0) {
             samples.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
-        Self { metric, samples }
+        Self {
+            metric,
+            samples: samples.into(),
+        }
     }
 }
 
@@ -865,30 +729,37 @@ impl Summary {
     }
 
     /// How much of the range the numbers of a timing stand for.
+    #[cfg(test)]
     fn coverage(&self, metric: Metric) -> String {
+        self.coverage_in(metric, super::Language::English)
+    }
+
+    fn coverage_in(&self, metric: Metric, lang: super::Language) -> String {
         if self.rows == 0 {
-            return "No rows in this range".to_owned();
+            return lang.text("No rows in this range").to_owned();
         }
         let stats = &self.timings[metric as usize];
-        let mut text = format!(
+        let mut text = lang.message(
             "{} of {} rows usable ({})",
-            count(stats.usable),
-            count(self.rows),
-            percent(stats.usable, self.rows)
+            [
+                count(stats.usable),
+                count(self.rows),
+                percent(stats.usable, self.rows),
+            ],
         );
         for (rows, what) in [
             (stats.missing(self.rows), "without a value"),
             (stats.unusable, "with an unusable one"),
         ] {
             if rows > 0 {
-                text += &format!("  ·  {} {what}", count(rows));
+                text += &format!("  ·  {} {}", count(rows), lang.text(what));
             }
         }
         if metric.kind() == Kind::Deviation
             && let Some(spread) = &stats.spread
         {
             let (low, high) = spread.signed;
-            text += &format!("  ·  {} to {} with its sign", ms(low), quantity(high));
+            text += &lang.message("  ·  {} to {} with its sign", [ms(low), quantity(high)]);
         }
         text
     }
@@ -1223,21 +1094,6 @@ struct Breakdown {
     notes: Vec<String>,
 }
 
-impl Breakdown {
-    fn show(&self, ui: &mut Ui, rows: usize) {
-        let pal = colors(ui);
-        let title = RichText::new(self.aspect.title()).size(13.5).strong();
-        ui.label(title.color(pal.text))
-            .on_hover_text(self.aspect.about());
-        for share in &self.shares {
-            share.show(ui, rows);
-        }
-        for note in &self.notes {
-            ui.label(muted(pal, note).size(12.0));
-        }
-    }
-}
-
 /// What the bar of a share says. A share outlasts a change of the theme, so it holds no color.
 #[derive(Clone, Copy)]
 enum Tone {
@@ -1245,18 +1101,6 @@ enum Tone {
     Dropped,
     /// Rows that say nothing.
     Unknown,
-}
-
-impl Tone {
-    fn color(self, ui: &Ui) -> Color32 {
-        let pal = colors(ui);
-        match self {
-            Self::Plain => pal.neutral,
-            Self::Dropped => pal.red,
-            Self::Unknown if ui.visuals().dark_mode => Color32::from_rgb(95, 100, 108),
-            Self::Unknown => Color32::from_rgb(145, 150, 157),
-        }
-    }
 }
 
 /// The rows with one value of a label.
@@ -1276,57 +1120,7 @@ impl Share {
             tone,
         }
     }
-
-    /// The label and its part of `all` rows, with a bar below them.
-    fn show(&self, ui: &mut Ui, all: usize) {
-        let size = vec2(ui.available_width(), 30.0);
-        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-        if !ui.is_rect_visible(rect) {
-            return;
-        }
-        let (painter, pal) = (ui.painter(), colors(ui));
-        let middle = rect.top() + 11.0;
-        let value = format!("{}  ·  {}", count(self.rows), percent(self.rows, all));
-        let value = painter.layout_no_wrap(value, FontId::proportional(12.5), pal.text);
-        let room = rect.width() - value.size().x - 12.0;
-        let label = single_line(painter, &self.label, 13.0, pal.text, room);
-        let is_cut = label.elided;
-        painter.galley(
-            pos2(rect.left(), middle - 0.5 * label.size().y),
-            label,
-            pal.text,
-        );
-        painter.galley(
-            pos2(rect.right() - value.size().x, middle - 0.5 * value.size().y),
-            value,
-            pal.text,
-        );
-
-        let rail = Rect::from_min_max(
-            pos2(rect.left(), rect.bottom() - 7.0),
-            pos2(rect.right(), rect.bottom() - 4.0),
-        );
-        painter.rect_filled(rail, 1.5, pal.above);
-        if self.rows > 0 {
-            let part = self.rows as f32 / all as f32;
-            // Even a single row out of many can be seen.
-            let length = (part * rail.width()).max(2.0);
-            let bar = rail.with_max_x(rail.left() + length);
-            painter.rect_filled(bar, 1.5, self.tone.color(ui));
-        }
-
-        if is_cut || self.about.is_some() {
-            response.on_hover_ui(|ui| {
-                ui.set_max_width(380.0);
-                ui.label(&self.label);
-                if let Some(about) = self.about {
-                    ui.label(muted(pal, about));
-                }
-            });
-        }
-    }
 }
-
 /// What the present modes of PresentMon mean.
 fn explain_mode(mode: &str) -> Option<&'static str> {
     Some(match mode {
@@ -1535,14 +1329,7 @@ fn quantity(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use egui::{
-        CentralPanel, Context, Event, Modifiers, PointerButton, Pos2, RawInput, Shape, Theme,
-        epaint::Primitive,
-    };
-
     use super::*;
-    use crate::palette::for_context;
-
     /// Rows 10 ms apart, whatever `frame` says about their time.
     fn run(rows: usize, frame: impl Fn(usize) -> Frame) -> Run {
         let frames = (0..rows).map(|index| Frame {
@@ -1999,123 +1786,6 @@ mod tests {
         assert_eq!(Source::of(&Run::default()), Source::Present);
     }
 
-    /// Shows the panel without a window. egui decides what the pointer is over from the pass
-    /// before, so the panel has to be shown once before it reacts.
-    struct Stage {
-        ctx: Context,
-        width: f32,
-        time: f64,
-        inspector: Inspector,
-        /// The colors of the texts and of the rectangles in the last pass.
-        inks: Vec<Color32>,
-        fills: Vec<Color32>,
-    }
-
-    impl Stage {
-        fn new(width: f32) -> Self {
-            Self {
-                ctx: Context::default(),
-                width,
-                time: 1.0,
-                inspector: Inspector::default(),
-                inks: Vec::new(),
-                fills: Vec::new(),
-            }
-        }
-
-        /// Every text of the panel and its place.
-        fn show(&mut self, run: &Run, page: Option<Window>, revision: u64) -> Vec<(String, Rect)> {
-            self.react(run, page, revision, vec![])
-        }
-
-        fn react(
-            &mut self,
-            run: &Run,
-            page: Option<Window>,
-            revision: u64,
-            events: Vec<Event>,
-        ) -> Vec<(String, Rect)> {
-            self.time += 1.0 / 60.0;
-            let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(self.width, 3000.0))),
-                time: Some(self.time),
-                events,
-                ..RawInput::default()
-            };
-            let inspector = &mut self.inspector;
-            let output = self.ctx.run(input, |ctx| {
-                CentralPanel::default()
-                    .frame(egui::Frame::NONE)
-                    .show(ctx, |ui| show(ui, inspector, run, page, revision));
-            });
-            let texts = output
-                .shapes
-                .iter()
-                .filter_map(|clipped| match &clipped.shape {
-                    Shape::Text(text) => {
-                        let place = clipped.shape.visual_bounding_rect();
-                        Some((text.galley.text().to_owned(), place))
-                    }
-                    _ => None,
-                })
-                // Debug builds of egui mark uneven layouts with a text of their own.
-                .filter(|(text, _)| text != "Unaligned")
-                .collect();
-            self.inks.clear();
-            self.fills.clear();
-            for clipped in &output.shapes {
-                match &clipped.shape {
-                    Shape::Text(text) if text.galley.text() != "Unaligned" => {
-                        let sections = text.galley.job.sections.iter();
-                        self.inks
-                            .extend(sections.map(|section| section.format.color));
-                    }
-                    Shape::Rect(shape) => self.fills.push(shape.fill),
-                    _ => {}
-                }
-            }
-            for clipped in self.ctx.tessellate(output.shapes, output.pixels_per_point) {
-                if let Primitive::Mesh(mesh) = clipped.primitive {
-                    let is_placed = mesh.vertices.iter().all(|vertex| vertex.pos.is_finite());
-                    assert!(is_placed, "a vertex without a position");
-                }
-            }
-            texts
-        }
-
-        /// Moves the pointer with the button down from one place to another.
-        fn drag(&mut self, run: &Run, from: Pos2, to: Pos2) {
-            let button = |pos: Pos2, pressed: bool| Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            };
-            for event in [
-                Event::PointerMoved(from),
-                button(from, true),
-                Event::PointerMoved(to),
-                button(to, false),
-            ] {
-                self.react(run, None, 1, vec![event]);
-            }
-        }
-    }
-
-    fn occurrences(texts: &[(String, Rect)], wanted: &str) -> usize {
-        texts.iter().filter(|(text, _)| text == wanted).count()
-    }
-
-    fn contains(texts: &[(String, Rect)], wanted: &str) -> bool {
-        texts.iter().any(|(text, _)| text.contains(wanted))
-    }
-
-    fn place(texts: &[(String, Rect)], wanted: &str) -> Rect {
-        let found = texts.iter().find(|(text, _)| text.contains(wanted));
-        found.expect("the panel has this text").1
-    }
-
-    /// Six seconds with every field, in which every tenth frame was dropped.
     fn complete() -> Run {
         let mut run = run(600, |index| {
             let wave = (index as f64 * 0.1).sin();
@@ -2144,99 +1814,90 @@ mod tests {
     }
 
     #[test]
-    fn only_what_was_recorded_is_offered() {
-        let run = run(100, |_| Frame {
-            present_ms: Some(10.0),
-            until_displayed_ms: Some(18.0),
-            sync_interval: Some(1),
-            ..Frame::default()
-        });
-        let texts = Stage::new(700.0).show(&run, None, 1);
-        // The heading of the chart and the line in the table.
-        assert_eq!(occurrences(&texts, "Until displayed"), 2);
-        assert_eq!(occurrences(&texts, "Between presents"), 1);
-        assert_eq!(occurrences(&texts, "Requested sync interval"), 1);
-        for absent in ["PC latency", "GPU busy", "Dropped frames", "Present mode"] {
-            assert_eq!(occurrences(&texts, absent), 0, "{absent}");
-        }
-        assert!(contains(&texts, "Not in this run: PC latency"));
-        assert!(contains(&texts, "100 of 100 rows usable (100%)"));
-        assert!(contains(&texts, "their sum is no latency"));
-    }
-
-    #[test]
-    fn the_panel_keeps_to_its_width() {
-        let run = complete();
-        for width in [600.0, 650.0, 850.0, 1050.0, 1700.0] {
-            let mut stage = Stage::new(width);
-            for metric in Metric::ALL {
-                stage.inspector.picked = Some(metric);
-                let texts = stage.show(&run, None, 1);
-                for name in ["Animation error", "Max", "Display layer", "Presentation"] {
-                    assert!(contains(&texts, name), "{name} at {width}");
-                }
-                for (text, place) in &texts {
-                    let is_inside = place.left() >= -1.0 && place.right() <= width + 1.0;
-                    assert!(
-                        is_inside || !place.is_finite(),
-                        "{text:?} at {place:?} in {width}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_click_on_a_line_charts_its_timing() {
-        let other = run(10, |_| Frame {
-            present_ms: Some(10.0),
-            ..Frame::default()
-        });
-        let run = complete();
-        let mut stage = Stage::new(900.0);
-        let texts = stage.show(&run, None, 1);
-        assert_eq!(occurrences(&texts, "PC latency"), 2);
-        assert_eq!(occurrences(&texts, "GPU busy"), 1);
-
-        let line = place(&texts, "GPU busy").center();
-        stage.drag(&run, line, line);
-        let texts = stage.show(&run, None, 1);
-        assert_eq!(occurrences(&texts, "PC latency"), 1);
-        assert_eq!(occurrences(&texts, "GPU busy"), 2);
-
-        // The choice waits while a run without the timing is on show.
-        let texts = stage.show(&other, None, 2);
-        assert_eq!(occurrences(&texts, "Between presents"), 2);
-        let texts = stage.show(&run, None, 3);
-        assert_eq!(occurrences(&texts, "GPU busy"), 2);
-    }
-
-    #[test]
     fn a_range_of_the_chart_applies_until_the_page_selects_another() {
         let run = complete();
-        let mut stage = Stage::new(900.0);
-        let texts = stage.show(&run, None, 1);
-        assert!(contains(&texts, "Full run"));
-        let above = place(&texts, "From an input reaching the PC").bottom();
-        let below = place(&texts, "of 600 rows usable").top();
-        let middle = 0.5 * (above + below);
+        let mut inspector = Inspector::default();
+        inspector.follow(&run, None, 1);
+        assert_eq!(inspector.metric(), Some(Metric::PcLatency));
+        inspector.zoom = window(2., 3.5);
+        inspector.follow(&run, None, 1);
+        assert_eq!(inspector.summary.as_ref().unwrap().rows, 151);
+        inspector.follow(&run, window(1., 2.), 1);
+        assert_eq!(inspector.zoom, None);
+        assert_eq!(inspector.summary.as_ref().unwrap().rows, 101);
+        inspector.follow(&run, None, 1);
+        assert!(
+            inspector
+                .summary
+                .as_ref()
+                .unwrap()
+                .coverage(Metric::PcLatency)
+                .contains("540 of 600 rows usable (90.0%)")
+        );
+    }
 
-        stage.drag(&run, pos2(300.0, middle), pos2(500.0, middle));
-        let texts = stage.show(&run, None, 1);
-        let zoom = stage.inspector.zoom.expect("a range");
-        assert!(0.0 < zoom.start_s && zoom.start_s < zoom.end_s && zoom.end_s < 6.0);
-        assert!(contains(&texts, "only in this view"));
-        let rows = stage.inspector.summary.as_ref().unwrap().rows;
-        assert!((100..200).contains(&rows), "{rows} rows");
+    #[test]
+    fn choosing_a_reading_changes_the_series_and_preserves_the_range() {
+        let run = complete();
+        let mut inspector = Inspector::default();
+        inspector.follow(&run, window(1., 2.), 1);
+        inspector.picked = Some(Metric::GpuBusy);
+        inspector.follow(&run, window(1., 2.), 1);
+        assert_eq!(inspector.series.as_ref().unwrap().metric, Metric::GpuBusy);
+        assert_eq!(inspector.summary.as_ref().unwrap().rows, 101);
+    }
 
-        let texts = stage.show(&run, window(1.0, 2.0), 1);
-        assert_eq!(stage.inspector.zoom, None);
-        assert!(contains(&texts, "Selected interval"));
-        assert_eq!(stage.inspector.summary.as_ref().unwrap().rows, 101);
-
-        let texts = stage.show(&run, None, 1);
-        assert!(contains(&texts, "Full run"));
-        assert!(contains(&texts, "540 of 600 rows usable (90.0%)"));
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn the_table_says_on_how_many_rows_each_timing_rests(cx: &mut gpui::TestAppContext) {
+        let run = run(100, |index| Frame {
+            present_ms: Some(10.0),
+            latency_ms: (index % 10 == 0).then_some(30.0),
+            ..Frame::default()
+        });
+        let (_, mut window) = cx.add_window_view(|_, _| {
+            let mut desktop = Desktop::default();
+            let session = crate::model::Session {
+                runs: vec![run],
+                ..Default::default()
+            };
+            desktop.open_session(session).unwrap();
+            desktop.show_sync();
+            desktop
+        });
+        window.simulate_resize(gpui::size(px(1300.), px(1200.)));
+        window.simulate_accessibility_activation();
+        cx.run_until_parked_with_frame();
+        let heading = window.debug_bounds("Usable").expect("a column");
+        for (row, usable) in [
+            ("sync-metric-PC latency", "10.0%"),
+            ("sync-metric-Between presents", "100%"),
+        ] {
+            let row = window.debug_bounds(row).expect(row);
+            let cell = window.debug_bounds(usable).expect(usable);
+            assert!(row.contains(&cell.center()), "{usable}");
+            assert_eq!(cell.left(), heading.left());
+        }
+        // The explanation of a row is its tooltip and what a screen reader gets.
+        window.update(|window, cx| {
+            window.draw(cx);
+            let tree = window
+                .last_a11y_tree_update()
+                .expect("an accessibility tree");
+            let is_row = |label: Option<&str>| label == Some("PC latency");
+            let mut rows = tree.nodes.iter().filter(|(_, node)| is_row(node.label()));
+            let about = rows
+                .find_map(|(_, node)| node.description())
+                .expect("a description");
+            assert!(
+                about.starts_with("From an input reaching the PC"),
+                "{about}"
+            );
+            assert!(
+                about.ends_with("10 of 100 rows usable (10.0%)  ·  90 without a value"),
+                "{about}"
+            );
+        });
     }
 
     #[test]
@@ -2246,100 +1907,22 @@ mod tests {
             present_ms: Some(20.0),
             ..Frame::default()
         });
-        let mut stage = Stage::new(900.0);
-        stage.show(&first, None, 1);
+        let mut stage = Inspector::default();
+        stage.follow(&first, None, 1);
         // The panel trusts the revision, so another run under the same one goes unnoticed.
-        stage.show(&second, None, 1);
-        assert_eq!(stage.inspector.summary.as_ref().unwrap().rows, 600);
-        assert_eq!(stage.inspector.series.as_ref().unwrap().samples.len(), 600);
-        let samples = stage.inspector.series.as_ref().unwrap().samples.as_ptr();
-        stage.show(&first, window(1.0, 2.0), 1);
-        let series = stage.inspector.series.as_ref().unwrap();
+        stage.follow(&second, None, 1);
+        assert_eq!(stage.summary.as_ref().unwrap().rows, 600);
+        assert_eq!(stage.series.as_ref().unwrap().samples.len(), 600);
+        let samples = stage.series.as_ref().unwrap().samples.as_ptr();
+        stage.follow(&first, window(1.0, 2.0), 1);
+        let series = stage.series.as_ref().unwrap();
         assert_eq!(series.samples.as_ptr(), samples);
         // Nor does a range that is none count as a new one in every pass.
         assert!(same(window(f64::NAN, 1.0), window(f64::NAN, 1.0)));
         assert!(!same(window(0.0, 1.0), window(0.0, 2.0)) && !same(None, window(0.0, 1.0)));
 
-        stage.show(&second, None, 2);
-        assert_eq!(stage.inspector.summary.as_ref().unwrap().rows, 50);
-        assert_eq!(stage.inspector.series.as_ref().unwrap().samples.len(), 50);
-    }
-
-    #[test]
-    fn texts_and_kept_shares_follow_the_theme() {
-        let mut run = complete();
-        run.frames[0].dropped = None;
-        let mut stage = Stage::new(900.0);
-        let unknown = [
-            (Theme::Dark, Color32::from_rgb(95, 100, 108)),
-            (Theme::Light, Color32::from_rgb(145, 150, 157)),
-        ];
-        for (theme, unknown) in unknown {
-            stage.ctx.set_theme(theme);
-            let pal = for_context(&stage.ctx);
-            stage.show(&run, None, 1);
-            // The numbers are those of the first pass, the bars have the colors of this one.
-            for fill in [pal.neutral, pal.red, unknown] {
-                let is_painted = stage.fills.contains(&fill);
-                assert!(is_painted, "{theme:?} without {fill:?}: {:?}", stage.fills);
-            }
-            let inks = [
-                pal.text,
-                pal.muted,
-                pal.alternate,
-                pal.gold,
-                Color32::PLACEHOLDER,
-            ];
-            let is_known = stage.inks.iter().all(|ink| inks.contains(ink));
-            assert!(is_known, "{theme:?}: {:?}", stage.inks);
-        }
-    }
-
-    #[test]
-    fn odd_runs_can_be_shown_at_any_width() {
-        let odd = [f64::NAN, f64::INFINITY, -1.0, 0.0, 1e300, 5.0];
-        let mut hostile = run(120, |index| {
-            let value = Some(odd[index % odd.len()]);
-            Frame {
-                present_ms: value,
-                display_ms: value,
-                latency_ms: value,
-                animation_ms: value,
-                until_displayed_ms: value,
-                render_complete_ms: value,
-                frame_type: Some(format!("{index}\u{202E}\n{}", "W".repeat(500))),
-                present_mode: Some("\u{0}".repeat(40)),
-                sync_interval: Some(i32::MAX),
-                layer: Some(i32::MIN),
-                dropped: (index % 3 == 0).then_some(index % 2 == 0),
-                ..Frame::default()
-            }
-        });
-        hostile.runtime = "\u{202E}\n".repeat(300);
-        hostile.frames[7].time_s = f64::NAN;
-        hostile.frames[8].time_s = 0.0;
-        let silent = run(3, |_| Frame::default());
-
-        for width in [320.0, 650.0, 1050.0] {
-            let mut stage = Stage::new(width);
-            let runs = [&Run::default(), &silent, &hostile];
-            for (revision, run) in runs.into_iter().enumerate() {
-                for range in [None, window(0.2, 0.5), window(f64::NAN, 1.0)] {
-                    // The second pass has the sizes of the first one.
-                    stage.show(run, range, revision as u64);
-                    stage.show(run, range, revision as u64);
-                }
-            }
-        }
-        let texts = Stage::new(650.0).show(&Run::default(), None, 1);
-        assert_eq!(occurrences(&texts, "No frames in this run"), 1);
-        let texts = Stage::new(650.0).show(&silent, None, 1);
-        assert_eq!(occurrences(&texts, "No usable timings in this run"), 1);
-        let texts = Stage::new(650.0).show(&hostile, None, 1);
-        assert!(
-            texts
-                .iter()
-                .all(|(text, _)| !text.contains(['\n', '\u{202E}', '\u{0}']))
-        );
+        stage.follow(&second, None, 2);
+        assert_eq!(stage.summary.as_ref().unwrap().rows, 50);
+        assert_eq!(stage.series.as_ref().unwrap().samples.len(), 50);
     }
 }

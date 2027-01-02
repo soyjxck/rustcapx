@@ -58,6 +58,9 @@ pub struct Diagnostics {
     /// because some sources stamp a frame at its start and others at its present. `None` while
     /// timestamps are out of order or invalid, and without present intervals.
     pub timeline_gap_ms: Option<f64>,
+    /// How far `timeline_gap_ms` can be from 0 although nothing is missing, for the insights.
+    #[serde(skip)]
+    pub timeline_slack_ms: f64,
 
     /// The target in use; `None` when the given one was not a positive number.
     pub target_fps: Option<f64>,
@@ -299,8 +302,13 @@ pub fn inspect(run: &Run, range: Option<Window>, target_fps: f64) -> Diagnostics
 
     report.span_s = Some(latest - earliest).filter(|span_s| span_s.is_finite() && *span_s >= 0.0);
     let in_order = report.reversed_timestamps == 0 && report.invalid_timestamps == 0;
-    if in_order && report.valid_intervals > 0 {
-        report.timeline_gap_ms = report.span_s.map(|span_s| 1000.0 * span_s - covered_ms);
+    if in_order
+        && report.valid_intervals > 0
+        && let Some(span_s) = report.span_s
+    {
+        report.timeline_gap_ms = Some(1000.0 * span_s - covered_ms);
+        report.timeline_slack_ms =
+            end_intervals_ms(run, range, latest) + clock_slack_ms(span_s, report.rows);
     }
 
     report.gpu_busy_ms = gpu.all.mean();
@@ -327,6 +335,29 @@ pub fn inspect(run: &Run, range: Option<Window>, target_fps: f64) -> Diagnostics
         .collect();
     report.frame_types.sort_by_key(|entry| Reverse(entry.rows));
     report
+}
+
+/// The first and the last present interval. Each can lie on either side of its timestamp, because
+/// a frame is stamped at its present or at the start of its work.
+fn end_intervals_ms(run: &Run, range: Option<Window>, latest_s: f64) -> f64 {
+    let in_range = |frame: &&Frame| range.is_none_or(|window| window.contains(frame.time_s));
+    let interval = |frame: &Frame| positive(frame.present_ms);
+    let frames = run.frames.iter().filter(in_range);
+    let first_ms = frames.clone().find_map(interval).unwrap_or(0.0);
+    // The frames of a frame generation group share the start of their work, give or take 0.1 ms.
+    // One of them has the interval of the group.
+    let last_ms = frames
+        .rev()
+        .take_while(|frame| latest_s - frame.time_s < 1e-3)
+        .filter_map(interval)
+        .fold(0.0, f64::max);
+    first_ms + last_ms
+}
+
+/// Timestamps with four digits, as the Intel PresentMon app writes them, are off by up to a
+/// thousandth of the time. Every interval can have been rounded to a microsecond.
+fn clock_slack_ms(span_s: f64, rows: usize) -> f64 {
+    span_s.min(100.0) + 1e-3 * rows as f64
 }
 
 impl Budget {

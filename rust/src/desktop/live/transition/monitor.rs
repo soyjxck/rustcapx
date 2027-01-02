@@ -101,6 +101,16 @@ impl NativeProbe {
     }
 }
 
+impl Plan {
+    fn use_approved_console(&mut self, path: PathBuf) {
+        self.source = Source::PresentMon;
+        self.path = Some(path);
+        self.on_approval = true;
+        // Native monitoring never granted permission to track PC input.
+        self.pc_latency = false;
+    }
+}
+
 impl Live {
     pub(in crate::desktop::live) fn revoke_unselected(&mut self, prefs: &Preferences) {
         if self
@@ -133,6 +143,32 @@ impl Live {
     fn approved_path(&self, prefs: &Preferences) -> Option<PathBuf> {
         let grant = self.native_retry.as_ref()?;
         (Some(&grant.path) == prefs.presentmon.as_ref()).then(|| grant.path.clone())
+    }
+
+    /// The monitor ended before it could try the approved console, and its trace
+    /// stayed silent. A native recording would stay just as empty.
+    pub(in crate::desktop::live) fn record_with_approved_console(
+        &self,
+        plan: &mut Plan,
+        prefs: &Preferences,
+    ) {
+        if plan.source == Source::Native
+            && let Some(path) = self.approved_path(prefs)
+        {
+            plan.use_approved_console(path);
+        }
+    }
+
+    /// Returns the checked file, which cannot change as long as it stays open.
+    pub(in crate::desktop::live) fn approved_console(&mut self) -> Result<File> {
+        let grant = self
+            .native_retry
+            .as_ref()
+            .context("PresentMon approval expired.")?;
+        grant.lock().map_err(|error| {
+            self.native_retry = None;
+            error.context("PresentMon fallback cancelled.")
+        })
     }
 
     pub(in crate::desktop::live) fn probe_native_monitor(&mut self) {
@@ -191,9 +227,7 @@ impl Live {
         }
         let mut retry = plan.clone();
         retry.duration = remaining;
-        retry.source = Source::PresentMon;
-        // Native monitoring never granted permission to track PC input.
-        retry.pc_latency = false;
+        retry.use_approved_console(plan.path.clone()?);
         Some(retry)
     }
 
@@ -213,19 +247,6 @@ impl Live {
             }
             return Ok(false);
         };
-        let grant = self
-            .native_retry
-            .as_ref()
-            .context("PresentMon approval expired.")?;
-        // Backend::start performs the standard console option checks before
-        // launching. Keep the checked file read-locked through that call.
-        let _guard = match grant.lock() {
-            Ok(file) => file,
-            Err(error) => {
-                self.native_retry = None;
-                return Err(error.context("PresentMon fallback cancelled."));
-            }
-        };
         drop(done.recorder.take());
         self.begin(plan)
             .context("No native events. Could not start the approved PresentMon monitor.")?;
@@ -233,40 +254,45 @@ impl Live {
     }
 }
 
+#[cfg(windows)]
 impl Desktop {
-    pub(in crate::desktop) fn monitor_retry_control(&mut self, ui: &mut Ui) {
+    pub(in crate::desktop::live) fn monitor_retry_control(
+        &mut self,
+        cx: &mut gpui::Context<Self>,
+    ) -> gpui::Div {
+        use crate::desktop::ui::*;
+        use gpui::prelude::*;
         let lang = self.prefs.language;
-        let label = if self.live.native_retry.is_some() {
+        let title = if self.live.native_retry.is_some() {
             "PresentMon fallback · On"
         } else {
             "PresentMon fallback"
         };
-        egui::CollapsingHeader::new(lang.text(label))
-            .id_salt("native-fallback")
-            .show(ui, |ui| {
-                small(ui,lang.text("Try the selected console after four seconds without native frames. Only for manual or shortcut monitoring. Choose a program you trust."));
-                if path_row(
-                    ui,
-                    lang.text("Console executable"),
-                    self.prefs.presentmon.as_deref(),
-                    lang.text("Choose file"),
-                ) {
-                    self.choose_exe();
-                    self.live.revoke_unselected(&self.prefs);
-                }
-                let mut enabled = self.live.native_retry.is_some();
-                if ui.add_enabled(
-                    self.prefs.presentmon.is_some(),
-                    egui::Checkbox::new(&mut enabled, lang.text("Allow this console for this session")),
-                ).changed() {
-                    self.live.native_retry = None;
-                    if enabled && let Some(path) = &self.prefs.presentmon {
+        let controls = col().child(row().child(fold(
+            "native-fallback",
+            lang.text(title),
+            self.live.show_fallback,
+            cx,
+            |app| {
+                app.live.show_fallback = !app.live.show_fallback;
+            },
+        )));
+        if !self.live.show_fallback {
+            return controls;
+        }
+        controls
+            .child(label(lang.text("Try the selected console after four seconds without native frames. Only for manual or shortcut monitoring. Choose a program you trust."), 12., colors(cx).muted))
+            .child(self.console_picker(cx))
+            .child(toggle("approve-fallback", lang.text("Allow this console for this session"),
+                self.live.native_retry.is_some(), self.prefs.presentmon.is_some(), cx,
+                |app, enabled| {
+                    app.live.native_retry = None;
+                    if enabled && let Some(path) = &app.prefs.presentmon {
                         match ApprovedConsole::inspect(path) {
-                            Ok((grant, _)) => self.live.native_retry = Some(grant),
-                            Err(error) => self.fail(error.context("Could not approve PresentMon.")),
+                            Ok((grant, _)) => app.live.native_retry = Some(grant),
+                            Err(error) => app.fail(error.context("Could not approve PresentMon.")),
                         }
                     }
-                }
-            });
+                }))
     }
 }

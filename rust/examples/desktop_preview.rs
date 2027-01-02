@@ -1,13 +1,15 @@
-//! Inspect the real desktop layout on the CPU, without opening a window.
-//! cargo run --release --example desktop_preview -- --output target/previews
-#[path = "support/software.rs"]
-mod software;
-
+//! Inspect the real desktop layout with GPUI, without opening a window.
+//! cargo run --release --features preview --example desktop_preview -- --output target/previews
+#[cfg(windows)]
 use anyhow::{Result, ensure};
+#[cfg(windows)]
 use clap::Parser;
+#[cfg(windows)]
 use rustcapx::desktop::{Appearance, Dashboard, Desktop, Page};
+#[cfg(windows)]
 use std::path::PathBuf;
 
+#[cfg(windows)]
 #[derive(Parser)]
 struct Options {
     /// Desktop colors. The overlay keeps its own layout and colors.
@@ -40,6 +42,12 @@ struct Options {
     height: u32,
 }
 
+#[cfg(not(windows))]
+fn main() -> anyhow::Result<()> {
+    anyhow::bail!("Desktop previews require Windows and Direct3D 11.")
+}
+
+#[cfg(windows)]
 fn main() -> Result<()> {
     let args = Options::parse();
     let pages = Page::ALL
@@ -64,6 +72,7 @@ fn main() -> Result<()> {
         Page::ALL
     );
     std::fs::create_dir_all(&args.output)?;
+    let mut renderer = rustcapx::desktop::Preview::new([args.width, args.height])?;
     for (label, page) in pages {
         let mut desktop = Desktop::default();
         desktop.set_appearance(args.theme);
@@ -95,9 +104,7 @@ fn main() -> Result<()> {
         let path = args
             .output
             .join(format!("{}.png", label.to_ascii_lowercase()));
-        software::render(&path, [args.width, args.height], |ctx| {
-            desktop.draw(ctx);
-        })?;
+        renderer.render(desktop)?.save(&path)?;
         println!("{}", path.display());
     }
     Ok(())

@@ -6,21 +6,20 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use crate::overlay::paint::Artboard;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use egui::epaint::{ClippedShape, PathShape, Primitive, TextShape};
-use egui::{
-    CentralPanel, Color32, Context, Frame, Pos2, RawInput, Rect, Shape, TextureId, TexturesDelta,
-    Vec2, vec2,
-};
+use epaint::textures::TexturesDelta;
+use epaint::{ClippedShape, PathShape, Primitive, TextShape};
+use epaint::{Color32, Pos2, Rect, Shape, TextureId, Vec2, vec2};
 use serde_json::{Value, json};
 
 use super::design::{MAX_BYTES, MAX_NODES};
 use super::picture::tests::{embed, file, stored};
 use super::{MAX_SCALE, MIN_SCALE, Template, read};
 use crate::core_readings::Values;
-use crate::model::{Metrics, Sample, SensorTrack};
-use crate::overlay::Readout;
+use crate::model::{Frame, Metrics, Sample, SensorTrack};
+use crate::overlay::{Averages, HudMode, Layout, Readout, fonts, host::HostHud};
 
 const ROWS: &str = "rows.json";
 
@@ -36,7 +35,7 @@ const FIXED_GROUP: &str = "Some groups of CPU cores keep the number of cores fro
 const TWO_CLOCKS: &str = "The two curves use the most recent row for each clock. Their points can refer to different frames.";
 
 /// A page to draw templates on.
-struct Stage(Context);
+struct Stage(Artboard);
 
 /// What a template left on the page.
 struct Painted {
@@ -50,7 +49,7 @@ struct Painted {
 
 impl Stage {
     fn new() -> Self {
-        Self(Context::default())
+        Self(Artboard::default())
     }
 
     /// Draws a template at the top left.
@@ -62,17 +61,9 @@ impl Stage {
     /// screen without a place or outside the room of the template.
     fn show_below(&self, top: f32, template: &Template, values: &Readout, scale: f32) -> Painted {
         let page = Rect::from_min_size(Pos2::ZERO, Vec2::splat(40_000.0));
-        let input = RawInput {
-            screen_rect: Some(page),
-            ..RawInput::default()
-        };
         let mut rect = Rect::NOTHING;
-        let output = self.0.run(input, |ctx| {
-            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                ui.add_space(top);
-                let drawn = ui.scope(|ui| template.draw(ui, values, scale));
-                rect = drawn.response.rect;
-            });
+        let output = self.0.draw(1., page, |painter| {
+            rect = template.draw(painter, Pos2::new(0., top), values, scale);
         });
 
         let shapes: Vec<ClippedShape> = output
@@ -88,7 +79,7 @@ impl Stage {
                 template.name
             );
         }
-        for clipped in self.0.tessellate(output.shapes, output.pixels_per_point) {
+        for clipped in output.primitives {
             let Primitive::Mesh(mesh) = clipped.primitive else {
                 panic!("{} needs a GPU", template.name);
             };
@@ -227,10 +218,15 @@ impl Painted {
     }
 }
 
-/// A steady 125 FPS over the last 240 frames, two completed runs, and a value for everything.
+/// A steady 125 FPS over the last 240 frames and a little less on average, two completed runs, and
+/// a value for everything.
 fn readout() -> Readout {
     Readout {
-        fps: Some(118.4),
+        fps: Some(125.0),
+        average: Averages {
+            fps: Some(118.4),
+            ..Averages::default()
+        },
         p1: Some(96.2),
         p02_fps: Some(88.7),
         gpu_pct: Some(97.0),
@@ -801,6 +797,29 @@ fn check_scales(files: &[(String, Vec<u8>)]) {
 }
 
 #[test]
+fn layout_files_are_far_from_painting_too_much() {
+    check_layers(&samples());
+}
+
+fn check_layers(files: &[(String, Vec<u8>)]) {
+    let mut hud = HostHud::default();
+    // Frame times that jump make the longest lines.
+    let mut values = readout();
+    values.intervals_ms = [4.0, 30.0].repeat(120);
+    values.display_intervals_ms = values.intervals_ms.clone();
+    for (name, file) in files {
+        let template = read(file.as_slice()).unwrap();
+        for scale in [0.5, 1.0, 2.0] {
+            let design = Some((&template, scale));
+            hud.render_at(&Layout::default(), &values, 1.0, design, HudMode::Live)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let layers = hud.layers();
+            assert!(layers < 4.0, "{name} at {scale}: {layers}");
+        }
+    }
+}
+
+#[test]
 fn a_metric_puts_its_label_where_the_design_wants_it() {
     let stage = Stage::new();
     let show = |position: &str, align: Value| {
@@ -943,6 +962,42 @@ fn statistics_come_from_the_frames() {
     assert_eq!(shown("stuttering", &stutter), "5.0");
 }
 
+/// What a tile with this key shows, with one decimal.
+fn tile_text(stage: &Stage, key: &str, values: &Readout) -> String {
+    let widget = json!({ "type": "metric", "key": key, "format": "%.1f" });
+    let painted = stage.show(&load_tile([0, 0, 200, 60], widget), values, 1.0);
+    painted.texts().join(" ")
+}
+
+#[test]
+fn an_average_tile_is_not_the_current_rate() {
+    let stage = Stage::new();
+    // 1,200 frames at 120 FPS, then two seconds at 60: 1,320 frames in 12 s.
+    let mut time_s = 0.0;
+    let rows: Vec<Frame> = [vec![1000.0 / 120.0; 1200], vec![1000.0 / 60.0; 120]]
+        .concat()
+        .into_iter()
+        .map(|ms| {
+            time_s += ms / 1000.0;
+            Frame {
+                time_s,
+                present_ms: Some(ms),
+                ..Default::default()
+            }
+        })
+        .collect();
+    let values = Readout::recent_frames(&rows, &[], time_s, false);
+    for (average, current) in [
+        ("fps", "fpsCurrent"),
+        ("metric/OnlineAverage", "metric/Framerate"),
+    ] {
+        assert_eq!(tile_text(&stage, current, &values), "60.0");
+        assert_eq!(tile_text(&stage, average, &values), "110.0");
+    }
+    assert_eq!(tile_text(&stage, "frametimeCurrent", &values), "16.7");
+    assert_eq!(tile_text(&stage, "frametime", &values), "9.1");
+}
+
 #[test]
 fn display_times_and_the_rarest_frames_come_from_the_readout() {
     let stage = Stage::new();
@@ -982,27 +1037,47 @@ fn display_times_and_the_rarest_frames_come_from_the_readout() {
 #[test]
 fn the_gpu_busy_deviation_compares_with_the_frame_time() {
     let stage = Stage::new();
-    let shown = |fps: Option<f64>, gpu_busy_ms: Option<f64>| {
-        let key = "gpuActiveDeviation";
-        let widget = json!({ "type": "metric", "key": key, "unit": "%", "format": "%.1f" });
-        let values = Readout {
-            fps,
+    let frames = |count: usize, fps: Option<f64>, gpu_busy_ms: Option<f64>| {
+        let frame = Frame {
+            present_ms: fps.map(|fps| 1000.0 / fps),
             gpu_busy_ms,
-            ..Readout::default()
+            cpu_busy_ms: gpu_busy_ms.map(|ms| 0.5 * ms),
+            ..Frame::default()
         };
-        let painted = stage.show(&load_tile([0, 0, 200, 60], widget), &values, 1.0);
-        painted.texts().join(" ")
+        vec![frame; count]
     };
+    let shown = |key: &str, mut rows: Vec<Frame>| {
+        let mut time_s = 0.0;
+        for row in &mut rows {
+            time_s += row.present_ms.filter(|ms| ms.is_finite()).unwrap_or(10.0) / 1000.0;
+            row.time_s = time_s;
+        }
+        let values = Readout::recent_frames(&rows, &[], time_s, false);
+        tile_text(&stage, key, &values)
+    };
+    let deviation = |rows: Vec<Frame>| shown("gpuActiveDeviation", rows);
     // A frame takes 10 ms.
-    assert_eq!(shown(Some(100.0), Some(8.0)), "20.0 %");
-    assert_eq!(shown(Some(100.0), Some(11.0)), "10.0 %");
+    assert_eq!(deviation(frames(200, Some(100.0), Some(8.0))), "20.0");
+    assert_eq!(deviation(frames(200, Some(100.0), Some(11.0))), "10.0");
     for (fps, gpu_busy_ms) in [
         (None, Some(8.0)),
         (Some(100.0), None),
         (Some(0.0), Some(8.0)),
     ] {
-        assert_eq!(shown(fps, gpu_busy_ms), "--");
+        assert_eq!(deviation(frames(200, fps, gpu_busy_ms)), "--");
     }
+
+    // The GPU limits every frame, first at 120 FPS and then at 60. That is no CPU limit.
+    let change = [
+        frames(1500, Some(120.0), Some(8.2)),
+        frames(300, Some(60.0), Some(16.4)),
+    ]
+    .concat();
+    assert_eq!(deviation(change.clone()), "1.6");
+    // The busy times are averages over the same 20 seconds.
+    assert_eq!(shown("gpuActiveTime", change.clone()), "9.6");
+    assert_eq!(shown("cpuActiveTime", change.clone()), "4.8");
+    assert_eq!(shown("frametime", change), "9.7");
 }
 
 #[test]
@@ -2429,6 +2504,8 @@ fn warnings_tell_what_applies_and_nothing_else() {
         metric("vramUsed"),
         metric("gpuDriver"),
         metric("cpuName"),
+        metric("fps"),
+        metric("fpsP1"),
         metric("fps1pctLow"),
         metric("sensor:Radeon%2Fpower%2FGPU%20TBP"),
     ]));
@@ -2441,7 +2518,7 @@ fn warnings_tell_what_applies_and_nothing_else() {
             "Left out: 1 picture, 1 icon, 1 unknown element, 1 sensor group reading.",
             "No live data for: GPU driver.",
             "Model names are not available. Tiles show CPU instead.",
-            "Only the most recent frames count for 1% low.",
+            "Only the most recent frames count for P1 and 1% low.",
             "Sensors of the PC it was saved on are replaced by those of this PC.",
             "The run history marks no outliers.",
             "The run history ends with the median of its runs, not a combined result.",
@@ -2450,6 +2527,126 @@ fn warnings_tell_what_applies_and_nothing_else() {
             "The design's pixel shift is ignored. Enable pixel orbit in the overlay editor to move the window.",
         ]
     );
+}
+
+/// How a design writes a label with each of these texts.
+fn labels(texts: &[&str]) -> Template {
+    let tiles = (0..).zip(texts).map(|(index, text)| {
+        let widget = json!({ "type": "metric", "key": "gpuLoad", "label": text });
+        tile([0, 40 * index, 200, 40], widget)
+    });
+    load(&design(tiles.collect()))
+}
+
+#[test]
+fn labels_in_any_language_are_drawn_or_their_characters_named() {
+    let latin = labels(&["P1 äöü", "Кадры", "Ελληνικά", "GPU °C"]);
+    assert!(latin.fonts.is_empty() && latin.warnings.is_empty());
+
+    for text in [
+        "帧时间",
+        "프레임 타임",
+        "フレーム時間",
+        "Tốc độ",
+        "→ ①",
+        "ไทย",
+    ] {
+        let template = labels(&["GPU", text]);
+        let (_, missing) = fonts::find([text].into_iter());
+        // A PC without the font says so, and any other draws the label without a word.
+        let notes = Vec::from_iter((!missing.is_empty()).then(|| {
+            format!("No font on this PC has these characters, so they show as squares: {missing}")
+        }));
+        assert_eq!(template.warnings, notes, "{text}");
+
+        let mut hud = HostHud::default();
+        let mut picture = |template: &Template| {
+            let design = Some((template, 2.0));
+            let layout = Layout::default();
+            let frame = hud.render_at(&layout, &readout(), 1.0, design, HudMode::Live);
+            frame.unwrap().pixels.to_vec()
+        };
+        let first = picture(&template);
+        let squares = picture(&labels(&["GPU", &"\u{378}".repeat(text.chars().count())]));
+        assert!(first != squares || !missing.is_empty(), "{text}");
+        // Another design in between changes nothing.
+        picture(&latin);
+        picture(&labels(&["温度", "속도", "→"]));
+        assert!(picture(&template) == first, "{text}");
+    }
+}
+
+#[test]
+fn a_note_tells_that_letters_do_not_join() {
+    const UNJOINED: &str = "Arabic, Hebrew and Indic text is hard to read here. Its letters stand one by one from left to right.";
+    for (text, applies) in [
+        ("إطار", true),
+        ("עברית", true),
+        ("फ्रेम", true),
+        ("ไทย", false),
+        ("帧时间", false),
+        ("GPU", false),
+    ] {
+        let warnings = labels(&[text, "GPU", text]).warnings;
+        let notes = warnings.iter().filter(|warning| *warning == UNJOINED);
+        assert_eq!(notes.count(), usize::from(applies), "{text}: {warnings:?}");
+    }
+
+    // A note repeats some of the characters, and not a whole book of them.
+    let places: String = ('\u{1FC00}'..'\u{1FC40}').collect();
+    let warnings = labels(&[&places]).warnings;
+    let (_, named) = warnings[0].split_once("squares: ").unwrap();
+    assert_eq!(named.chars().count(), 20);
+}
+
+#[test]
+fn panels_and_pictures_cover_the_canvas_only_so_often() {
+    // The whole canvas of 400 x 300, over and over.
+    let image = json!({
+        "type": "image", "dataUri": picture([4, 3]), "fit": "stretch", "width": 400, "height": 300,
+    });
+    let panel = json!({
+        "type": "panel", "color": "#10203040", "frameWidth": 400, "frameHeight": 300,
+    });
+    let stack = |element: &Value, count: usize| design(Value::Array(vec![element.clone(); count]));
+    for element in [&image, &panel] {
+        load(&stack(element, 8));
+        for count in [9, MAX_NODES - 1] {
+            assert!(refused(&stack(element, count)).contains("too many large panels"));
+        }
+    }
+    // What a panel cuts off does not count, and neither does an empty one.
+    let hidden = tile([0, 0, 40, 30], image.clone());
+    load(&stack(&hidden, 255));
+    let clear = json!({
+        "type": "panel", "color": "#00000000", "frameWidth": 400, "frameHeight": 300,
+    });
+    let mut clear = vec![clear; MAX_NODES - 2];
+    clear.push(json!({ "type": "text", "text": "x" }));
+    load(&design(Value::Array(clear)));
+}
+
+#[test]
+fn no_design_keeps_the_renderer_busy_for_long() {
+    let mut hud = HostHud::default();
+    let mut render = |template: &Template| {
+        let design = Some((template, 2.0));
+        let layout = Layout::default();
+        let result = hud.render_at(&layout, &readout(), 1.0, design, HudMode::Live);
+        result
+            .map(|frame| frame.pixels.len())
+            .map_err(|error| error.to_string())
+    };
+    // Other widgets that fill everything, which only the picture itself can tell.
+    let bar = json!({
+        "type": "bar", "key": "gpuLoad", "showValue": false, "height": 300, "width": 400,
+    });
+    let bars = |count: usize| load(&design(Value::Array(vec![bar.clone(); count])));
+    assert!(render(&bars(4)).is_ok());
+    let error = render(&bars(MAX_NODES - 1)).unwrap_err();
+    assert!(error.contains("covers itself too many times"), "{error}");
+    // The next design is not affected.
+    assert!(render(&bars(1)).is_ok());
 }
 
 #[test]

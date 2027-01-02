@@ -47,7 +47,9 @@ pub(super) struct Recorder {
     name: Option<String>,
     duration_s: f64,
     max_frames: usize,
-    monitor_only: bool,
+    pub monitor_only: bool,
+    /// When the user ended the recording, on the clock of the frames.
+    pub stopped_s: Option<f64>,
     start_s: f64,
     last_s: f64,
     streams: Vec<Stream>,
@@ -206,6 +208,23 @@ impl Recorder {
     /// Time from the first to the last frame.
     pub fn length_s(&self) -> f64 {
         elapsed_s(self.start_s, self.last_s)
+    }
+
+    /// Time from the first frame to the last present. A frame has the time at which the CPU began
+    /// to work on it, and its interval ends with its present.
+    pub fn last_present_s(&self) -> f64 {
+        let frames = self.streams.iter().flat_map(|stream| &stream.run.frames);
+        let presents = frames.map(|frame| frame.time_s + frame.present_ms.unwrap_or(0.0) / 1e3);
+        elapsed_s(self.start_s, presents.fold(self.last_s, f64::max))
+    }
+
+    /// How long the recording lasted when the user ended it. `None` if nobody did or the frames
+    /// have another clock.
+    pub fn stopped_after_s(&self) -> Option<f64> {
+        let first = self.streams.first()?.run.frames.first()?;
+        let is_same_clock = (first.qpc_ms? - first.time_s * 1e3).abs() < 1.0;
+        let after_s = elapsed_s(self.start_s, self.stopped_s?).min(self.duration_s);
+        (is_same_clock && after_s >= 0.0).then_some(after_s)
     }
 
     /// The latest frames of the swap chain that presents most right now, on the timeline its run

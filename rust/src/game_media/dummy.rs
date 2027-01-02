@@ -185,22 +185,22 @@ fn only_our_window() -> Result<()> {
     let folder = tempfile::tempdir()?;
     let mut pattern = Pattern::new()?;
     let hwnd = pattern.hwnd.unwrap();
-    let stale = Choice::own_test_window(hwnd)?;
+    let listed = Choice::own_test_window(hwnd)?;
     // SAFETY: these changes affect only this thread's own test pattern.
     unsafe {
-        SetWindowTextW(hwnd, w!("Updated synthetic pattern"))?;
+        SetWindowTextW(hwnd, w!("Synthetic pattern at 59 FPS"))?;
     }
+    let renamed = listed.select()?;
     assert!(
-        stale.select().is_err(),
-        "An obsolete picker entry must be rejected."
+        renamed.label().starts_with("Synthetic pattern at 59 FPS"),
+        "Show the title of what will be recorded."
     );
-    let stale_target = Choice::own_test_window(hwnd)?.select()?;
     // SAFETY: same owned test window.
     unsafe {
         SetWindowTextW(hwnd, w!("Synthetic colour bars"))?;
     }
-    assert!(Job::start(&stale_target, folder.path(), Action::Screenshot).is_err());
-    drop(stale_target);
+    drop(Job::start(&renamed, folder.path(), Action::Screenshot)?);
+    drop(renamed);
     // Exercise full WinRT teardown between picker selections. A static
     // activation factory must never be reused after its apartment is gone.
     for _ in 0..4 {

@@ -4,8 +4,9 @@ mod inbox;
 
 use super::{
     Desktop, Page,
+    language::Language,
     records::{Completed, Job, OpenMode, Selection},
-    theme::*,
+    ui::*,
 };
 use crate::{
     model::Session,
@@ -13,8 +14,8 @@ use crate::{
     sync_folder::{Applied, MAX_NOTE_CHARS},
 };
 use anyhow::Result;
-use egui::Ui;
 use folder::Status;
+use gpui::{Context, Div, prelude::*};
 use std::{path::PathBuf, sync::Arc};
 
 #[derive(Default)]
@@ -23,8 +24,7 @@ pub(super) struct State {
     status: Status,
     last_copy: Option<Item>,
     query: String,
-    #[cfg(not(windows))]
-    manual_path: String,
+    show_setup: bool,
     generation: u64,
     full: bool,
     approved: bool,
@@ -47,6 +47,30 @@ impl State {
         self.full = full;
         if full {
             self.note.clear();
+        }
+    }
+
+    fn edit_note(&mut self, value: String) {
+        if self.full {
+            return;
+        }
+        let note: String = value.chars().take(MAX_NOTE_CHARS).collect();
+        if self.note != note {
+            self.note = note;
+            self.update(false);
+        }
+    }
+
+    fn approve(&mut self, generation: u64, approved: bool) {
+        if self.generation == generation
+            && self.full
+            && self.preview.as_ref().is_some_and(|preview| {
+                preview.item.kind == Content::Archive
+                    && !preview.present
+                    && preview.item.state.problem().is_none()
+            })
+        {
+            self.approved = approved;
         }
     }
 
@@ -85,6 +109,7 @@ impl State {
     fn ready(&self) -> bool {
         self.preview.as_ref().is_some_and(|p| {
             !p.present
+                && p.item.state.problem().is_none()
                 && match p.item.kind {
                     Content::Summary => !self.full,
                     Content::Archive => self.full && self.approved,
@@ -178,6 +203,7 @@ impl Request {
 
 impl Desktop {
     pub(super) fn exchange_result(&mut self, result: Response) {
+        let lang = self.prefs.language;
         match result {
             Response::Preview(generation, selection, preview) => {
                 if self.page == Page::Exchange
@@ -195,11 +221,11 @@ impl Desktop {
                     self.exchange.status = Status::Written;
                     self.exchange.last_copy = Some(item);
                 }
-                self.inform(if wrote {
+                self.inform(lang.text(if wrote {
                     "Saved locally. Check your sync app for delivery."
                 } else {
                     "An identical copy already exists locally."
-                });
+                }));
             }
             Response::Listed(folder, result) => {
                 if self.exchange.folder.as_ref() == Some(&folder) {
@@ -226,13 +252,16 @@ impl Desktop {
             }
             Response::Opened(id, data) => {
                 self.insert(data, None, true, false);
-                self.inform(format!("Opened shared run {} in memory. Use Save original on Share to preserve unknown fields.",&id[..12]));
+                self.inform(lang.message(
+                    "Opened shared run {} in memory. Use Save original on Share to preserve unknown fields.",
+                    [id[..12].to_owned()]
+                ));
             }
             Response::Imported(file, data) => {
                 let message = if file.created {
-                    "Saved the exact shared archive"
+                    "Saved the exact shared archive at {}"
                 } else {
-                    "An identical archive was already saved"
+                    "An identical archive was already saved at {}"
                 };
                 let name = file.path.display().to_string();
                 if self
@@ -249,7 +278,7 @@ impl Desktop {
                     )));
                 }
                 self.refresh_library();
-                self.inform(format!("{message} at {name}"));
+                self.inform(lang.message(message, [name]));
             }
         }
     }
@@ -269,128 +298,240 @@ impl Desktop {
         !self.live.busy() && !self.jobs.busy()
     }
 
-    pub(super) fn exchange_page(&mut self, ui: &mut Ui) {
-        panel(ui).show(ui, |ui| self.exchange_folder(ui));
-        panel(ui).show(ui, |ui| self.exchange_outbox(ui));
-        panel(ui).show(ui, |ui| self.exchange_inbox(ui));
+    pub(super) fn exchange_page(&mut self, cx: &mut Context<Self>) -> Div {
+        col()
+            .w_full()
+            .gap(px(12.))
+            .child(self.exchange_folder(cx))
+            .child(self.exchange_outbox(cx))
+            .child(self.exchange_inbox(cx))
     }
 
-    fn exchange_outbox(&mut self, ui: &mut Ui) {
-        let pal = colors(ui);
-        ui.set_width(ui.available_width());
-        section(ui, "Send one run");
-        self.run_select(ui);
-        ui.horizontal_wrapped(|ui| {
-            if option(ui, "Summary", !self.exchange.full).clicked() && self.exchange.full {
-                self.exchange.reset_preview();
-            }
-            if option(ui, "Full archive", self.exchange.full).clicked() && !self.exchange.full {
-                self.exchange.update(true);
-            }
-        });
+    fn can_preview_copy(&self) -> bool {
+        self.page == Page::Exchange
+            && self.can_exchange()
+            && self.exchange.folder.is_some()
+            && self.exchange.status.usable()
+    }
+
+    fn preview_copy(&mut self) {
+        if !self.can_preview_copy() {
+            return;
+        }
+        let Some(folder) = self.exchange.folder.clone() else {
+            return;
+        };
         let kind = if self.exchange.full {
-            ui.colored_label(pal.gold, sharing::PRIVACY);
             Content::Archive
         } else {
-            small(
-                ui,
-                "Rounded measurements and your optional public note. Game and hardware names are omitted. Summaries cannot be reopened as recordings.",
-            );
-            if ui
-                .add(
-                    field(&mut self.exchange.note)
-                        .hint_text("Public note · up to 80 characters · avoid private details")
-                        .desired_width(ui.available_width())
-                        .char_limit(MAX_NOTE_CHARS),
-                )
-                .changed()
-            {
-                self.exchange.update(false);
-            }
             Content::Summary
         };
-        let folder = self
-            .exchange
-            .folder
-            .clone()
-            .filter(|_| self.exchange.status.usable());
-        let idle = self.can_exchange();
-        if ui
-            .add_enabled(idle && folder.is_some(), secondary("Preview copy"))
-            .on_disabled_hover_text(
-                "Check a folder first and wait for recording or file operations to finish.",
-            )
-            .clicked()
-            && let Some(path) = folder.clone()
+        self.exchange.update(self.exchange.full);
+        self.jobs
+            .push(Job::Exchange(Request::Preview(self.snapshot(folder), kind)));
+    }
+
+    // A retained click must still refer to the exact preview shown to the user.
+    fn write_shared_copy(&mut self, generation: u64) {
+        if !self.can_preview_copy()
+            || self.exchange.generation != generation
+            || !self.exchange.ready()
         {
-            self.exchange.update(self.exchange.full);
-            self.jobs
-                .push(Job::Exchange(Request::Preview(self.snapshot(path), kind)));
+            return;
         }
-        if let Some(preview) = &self.exchange.preview {
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                badge(
-                    ui,
-                    preview.item.kind.label(),
-                    if self.exchange.full {
-                        pal.gold
-                    } else {
-                        pal.trace
+        let (Some(folder), Some(preview)) = (&self.exchange.folder, &self.exchange.preview) else {
+            return;
+        };
+        let request = Request::Send(self.snapshot(folder.clone()), preview.item.clone());
+        self.exchange.reset_preview();
+        self.jobs.push(Job::Exchange(request));
+    }
+
+    fn exchange_outbox(&mut self, cx: &mut Context<Self>) -> Div {
+        let lang = self.prefs.language;
+        let p = colors(cx);
+        let full = self.exchange.full;
+        let can_preview = self.can_preview_copy();
+        let mut panel = card(p)
+            .child(heading(lang.text("Send one run"), p))
+            .child(self.run_select(cx))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(button(
+                        "exchange-summary",
+                        lang.text("Summary"),
+                        !full,
+                        true,
+                        cx,
+                        |app| {
+                            if app.exchange.full {
+                                app.exchange.reset_preview();
+                            }
+                        },
+                    ))
+                    .child(button(
+                        "exchange-archive",
+                        lang.text("Full archive"),
+                        full,
+                        true,
+                        cx,
+                        |app| {
+                            if !app.exchange.full {
+                                app.exchange.update(true);
+                            }
+                        },
+                    )),
+            );
+        if full {
+            panel = panel.child(label(lang.text(sharing::PRIVACY), 14., p.gold));
+        } else {
+            panel = panel
+                .child(label(
+                    lang.text("Rounded measurements and your optional public note. Game and hardware names are omitted. Summaries cannot be reopened as recordings."),
+                    13., p.muted,
+                ))
+                .child(input(
+                    "exchange-note",
+                    self.exchange.note.clone(),
+                    lang.message("Public note · up to {} characters · avoid private details", [MAX_NOTE_CHARS.to_string()]),
+                    cx,
+                    |app, value| {
+                        if app.page == Page::Exchange {
+                            app.exchange.edit_note(value);
+                        }
                     },
-                );
-                small(ui, format!("{} bytes", preview.item.bytes));
-                inbox::copy_id(ui, &preview.item.id);
-            });
-            if let Some(root) = &folder {
-                small(
-                    ui,
-                    format!(
-                        "Destination · {}",
-                        crate::sync_folder::SyncFolder::destination(root).display()
-                    ),
-                );
-            }
-            small(ui, &preview.description);
-            if let Some(problem) = preview.item.state.problem() {
-                ui.colored_label(
-                    pal.gold,
-                    "Online-only copy found. Contents have not been compared.",
-                );
-                small(ui, problem);
-            } else if preview.present {
-                badge(ui, "Identical copy already present", pal.trace);
-            } else {
-                if self.exchange.full {
-                    ui.checkbox(
-                        &mut self.exchange.approved,
-                        "I want to share the full run, including identifying data.",
-                    );
-                }
-                small(
-                    ui,
-                    "Your sync app may send this file immediately and keep copies, including the file date.",
-                );
-                if ui
-                    .add_enabled(
-                        idle && folder.is_some() && self.exchange.ready(),
-                        action(ui, "Write shared copy"),
-                    )
-                    .clicked()
-                    && let Some(path) = folder
-                {
-                    let request = Request::Send(self.snapshot(path), preview.item.clone());
-                    self.exchange.reset_preview();
-                    self.jobs.push(Job::Exchange(request));
-                }
-            }
+                ).w_full().flex_none());
         }
+        let mut actions = row().flex_wrap().child(button(
+            "exchange-preview",
+            lang.text("Preview copy"),
+            false,
+            can_preview,
+            cx,
+            Self::preview_copy,
+        ));
+        if !can_preview {
+            actions = actions.child(label(
+                lang.text(
+                    "Check a folder first and wait for recording or file operations to finish.",
+                ),
+                13.,
+                p.muted,
+            ));
+        }
+        panel = panel.child(actions);
+        if let (Some(preview), Some(root)) = (&self.exchange.preview, &self.exchange.folder) {
+            let generation = self.exchange.generation;
+            let mut review = col()
+                .w_full()
+                .gap(px(8.))
+                .p(px(12.))
+                .rounded_md()
+                .bg(p.tile)
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(label(
+                            lang.text(preview.item.kind.label()),
+                            14.,
+                            if full { p.gold } else { p.green },
+                        ))
+                        .child(label(
+                            lang.message("{} bytes", [preview.item.bytes.to_string()]),
+                            13.,
+                            p.muted,
+                        ))
+                        .child(inbox::copy_id(
+                            "exchange-preview-id",
+                            &preview.item.id,
+                            lang,
+                            cx,
+                        )),
+                )
+                .child(label(
+                    lang.message(
+                        "Destination · {}",
+                        [crate::sync_folder::SyncFolder::destination(root)
+                            .display()
+                            .to_string()],
+                    ),
+                    13.,
+                    p.text,
+                ))
+                .child(label(&preview.description, 13., p.text));
+            if let Some(problem) = preview.item.state.problem() {
+                review = review
+                    .child(label(
+                        lang.text("Online-only copy found. Contents have not been compared."),
+                        14.,
+                        p.gold,
+                    ))
+                    .child(label(lang.text(problem), 13., p.muted));
+            } else if preview.present {
+                review = review.child(label(
+                    lang.text("Identical copy already present"),
+                    14.,
+                    p.green,
+                ));
+            } else {
+                if full {
+                    review = review.child(toggle(
+                        "exchange-consent",
+                        lang.text("I want to share the full run, including identifying data."),
+                        self.exchange.approved,
+                        true,
+                        cx,
+                        move |app, approved| app.exchange.approve(generation, approved),
+                    ));
+                }
+                review = review
+                    .child(label(
+                        lang.text("Your sync app may send this file immediately and keep copies, including the file date."),
+                        13., p.muted,
+                    ))
+                    .child(row().child(button(
+                        "exchange-write", lang.text("Write shared copy"), true,
+                        can_preview && self.exchange.ready(), cx,
+                        move |app| app.write_shared_copy(generation),
+                    )));
+            }
+            panel = panel.child(review);
+        }
+        panel
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn building_the_share_page_does_not_check_create_or_authorize(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let desktop = cx.new(|_| Desktop::default());
+        desktop.update(cx, |app, cx| {
+            begin_frame(Palette::new(app.prefs.appearance), cx);
+            app.navigate(Page::Exchange);
+            app.exchange.select_folder(root.path().to_owned());
+            app.exchange.show_setup = true;
+            let _ = app.exchange_page(cx);
+            assert!(matches!(app.exchange.status, Status::Unchecked));
+            assert!(app.exchange.inbox.is_none() && !app.jobs.busy());
+
+            let check = app.exchange.begin_check().unwrap().run().unwrap();
+            app.exchange_result(check);
+            app.exchange.update(true);
+            let snapshot = app.snapshot(root.path().to_owned());
+            let review = Request::Preview(snapshot, Content::Archive).run().unwrap();
+            app.exchange_result(review);
+            let _ = app.exchange_page(cx);
+            assert!(app.exchange.preview.is_some());
+            assert!(!app.exchange.approved && !app.exchange.ready());
+            assert!(!app.jobs.busy() && app.pins.is_empty());
+            assert_eq!(root.path().read_dir().unwrap().count(), 0);
+        });
+    }
 
     #[test]
     fn replay_countdown_blocks_background_exchange() {
@@ -448,10 +589,9 @@ mod tests {
         let folder = root.path().to_owned();
         app.navigate(Page::Exchange);
         app.exchange.select_folder(folder.clone());
-        app.exchange.note = "one".into();
+        app.exchange.edit_note("one".into());
         let pending = Request::Preview(app.snapshot(folder.clone()), Content::Summary);
-        app.exchange.note = "two".into();
-        app.exchange.update(false);
+        app.exchange.edit_note("two".into());
         app.exchange_result(pending.run().unwrap());
         assert!(!app.exchange.ready());
         let current = Request::Preview(app.snapshot(folder.clone()), Content::Summary);
@@ -465,11 +605,52 @@ mod tests {
                 .description
                 .contains("two")
         );
-        app.exchange.note = "three".into();
-        app.exchange.update(false);
+        app.exchange.edit_note("three".into());
         assert!(!app.exchange.ready());
         app.navigate(Page::Library);
         assert!(app.exchange.note.is_empty());
+    }
+
+    #[test]
+    fn summary_note_limit_counts_characters_and_an_archive_rejects_late_edits() {
+        let mut state = State::default();
+        state.edit_note("é".repeat(MAX_NOTE_CHARS + 1));
+        assert_eq!(state.note, "é".repeat(MAX_NOTE_CHARS));
+        state.update(true);
+        state.edit_note("late input".into());
+        assert!(state.note.is_empty());
+        assert!(state.full);
+    }
+
+    #[test]
+    fn stale_consent_and_write_controls_cannot_authorize_a_new_preview() {
+        let mut app = Desktop::default();
+        let root = tempfile::tempdir().unwrap();
+        app.navigate(Page::Exchange);
+        app.exchange.select_folder(root.path().to_owned());
+        let check = app.exchange.begin_check().unwrap().run().unwrap();
+        app.exchange_result(check);
+        let preview = |app: &mut Desktop| {
+            app.exchange.update(true);
+            let snapshot = app.snapshot(root.path().to_owned());
+            let review = Request::Preview(snapshot, Content::Archive).run().unwrap();
+            app.exchange_result(review);
+            app.exchange.generation
+        };
+        let previous = preview(&mut app);
+        let current = preview(&mut app);
+        app.exchange.approve(previous, true);
+        assert!(!app.exchange.ready());
+        app.write_shared_copy(current);
+        assert!(!app.jobs.busy());
+        app.exchange.approve(current, true);
+        assert!(app.exchange.ready());
+        app.write_shared_copy(previous);
+        assert!(!app.jobs.busy());
+        assert!(app.exchange.ready());
+        app.exchange.approve(current, false);
+        assert!(!app.exchange.ready());
+        assert_eq!(root.path().read_dir().unwrap().count(), 0);
     }
 
     #[test]

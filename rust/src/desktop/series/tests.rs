@@ -161,30 +161,18 @@ fn automatic_repetitions_are_opt_in_and_cannot_chase_outliers() {
 
 #[test]
 fn the_capture_page_identifies_an_automatic_start_and_its_countdown() {
-    let mut app = Desktop {
-        series: Series::automatic_example(false),
-        ..Default::default()
-    };
+    let mut app = Desktop::default();
+    app.series = Series::automatic_example(false);
     app.prefs.source = Source::Replay;
     app.prefs.delay_s = 60;
     app.select_page(Page::Capture);
-    let ctx = egui::Context::default();
-    let before = painted(&ctx, &mut app);
-    for label in [
-        "Start replay series",
-        "Repeat automatically",
-        "Pause between runs",
-    ] {
-        assert!(before.iter().any(|(text, _)| text == label), "{label}");
-    }
+    assert_eq!(app.capture_action_label(), "Start replay series");
+    let repetitions = app.series.repetitions().unwrap();
+    assert_eq!(repetitions.pause, Duration::from_secs(7));
+    assert_eq!(repetitions.total, 3);
     app.toggle_capture();
-    let during = painted(&ctx, &mut app);
-    assert!(
-        during
-            .iter()
-            .any(|(text, _)| text.starts_with("Run 1/3 in "))
-    );
-    assert!(during.iter().any(|(text, _)| text == "Stop series"));
+    assert!(app.live.status().starts_with("Run 1/3 in "));
+    assert_eq!(app.capture_action_label(), "Stop series");
     app.live.stop();
     assert!(!app.live.busy() && !app.jobs.busy());
 }
@@ -227,32 +215,76 @@ fn settle(app: &mut Desktop) {
         if let Some(completed) = app.jobs.poll() {
             app.dispatch(completed);
         }
-        assert!(start.elapsed() < Duration::from_secs(15));
+        assert!(start.elapsed() < crate::game_media::PATIENCE);
         std::thread::park_timeout(Duration::from_millis(1));
     }
 }
 
-/// What the narrowest window writes, and where, if it is tall enough for the whole page.
-fn painted(ctx: &egui::Context, app: &mut Desktop) -> Vec<(String, egui::Rect)> {
-    let mut shapes = Vec::new();
-    // egui measures a table before it shows it.
-    for _ in 0..2 {
-        let size = egui::vec2(940., 2400.);
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-            ..Default::default()
-        };
-        shapes = ctx.run(input, |ctx| app.draw(ctx)).shapes;
+/// Exercise actual GPUI dispatch with an isolated, offline example. The
+/// test window has no native HWND, trace, hardware input or real timer.
+#[cfg(all(windows, debug_assertions))]
+#[test]
+fn native_capture_controls_start_and_cancel_an_example_series() {
+    use crate::desktop::ui::{Palette, begin_frame};
+    use gpui::{Context, Entity, Modifiers, TestAppContext, Window, prelude::*, px, size};
+    struct Capture(Entity<Desktop>);
+    impl Render for Capture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.update(cx, |app, cx| {
+                begin_frame(Palette::new(app.prefs.appearance), cx);
+                app.capture_page(cx)
+            })
+        }
     }
-    shapes
-        .iter()
-        .filter_map(|clipped| match &clipped.shape {
-            egui::Shape::Text(text) => {
-                Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
-            }
-            _ => None,
-        })
-        .collect()
+    let mut test = TestAppContext::builder()
+        .with_seed(0)
+        .with_text_system(gpui_platform_windows::text_system().expect("DirectWrite initialization"))
+        .build();
+    let app = test.new(|_| {
+        let mut app = Desktop::default();
+        app.series = Series::automatic_example(false);
+        app.prefs.source = Source::Replay;
+        app.prefs.delay_s = 60;
+        app.select_page(Page::Capture);
+        app
+    });
+    let view = app.clone();
+    let (_, mut window) = test.add_window_view(move |_, cx| {
+        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        Capture(view)
+    });
+    window.simulate_resize(size(px(940.), px(2400.)));
+    test.run_until_parked_with_frame();
+    for running in [true, false] {
+        let bounds = window
+            .debug_bounds(if running {
+                "Start replay series"
+            } else {
+                "Stop series"
+            })
+            .expect("capture button");
+        assert!(bounds.left() >= px(0.) && bounds.right() <= px(940.));
+        let at = bounds.center();
+        window.simulate_mouse_move(at, None, Modifiers::none());
+        window.simulate_click(at, Modifiers::none());
+        test.run_until_parked_with_frame();
+        app.read_with(&test, |state, _| {
+            assert_eq!(state.live.busy(), running);
+            assert!(!state.jobs.busy());
+            assert!(state.series.rows.is_empty());
+        });
+    }
+    test.quit();
+    test.run_until_parked();
+}
+
+/// A live session before its first frame.
+fn viewer(setup: Setup, monitor: bool) -> Viewer<'static> {
+    Viewer {
+        setup,
+        monitor,
+        stream: None,
+    }
 }
 
 #[test]
@@ -260,19 +292,82 @@ fn hud_history_follows_the_selected_benchmark_and_target() {
     let mut series = enabled();
     offer(&mut series, 1, 10.);
     offer(&mut series, 2, 20.);
-    let history = series.history(Some(&setup()));
+    let history = series.history(Some(&viewer(setup(), false)));
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].avg_fps, 100.);
     assert_eq!(history[1].avg_fps, 50.);
     let mut other = setup();
     other.pid = 1024;
-    assert!(series.history(Some(&other)).is_empty());
+    assert!(series.history(Some(&viewer(other, false))).is_empty());
     assert_eq!(series.history(None), history);
     series.enabled = false;
     assert!(series.history(None).is_empty());
     series.enabled = true;
     series.reset();
     assert!(series.history(None).is_empty());
+}
+
+#[test]
+fn a_monitor_shows_the_runs_of_its_process_whatever_its_own_options_are() {
+    let mut series = enabled();
+    let run = measured(&series, minute(), 1, vec![stream(10., 60.)]);
+    assert!(!series.accept(run));
+    let monitor = Setup {
+        duration: Duration::from_secs(4 * 3600),
+        sensors: Sampling::selected(500, true, false, false),
+        hud_requested: Some(true),
+        ..minute()
+    };
+    assert_eq!(
+        series.history(Some(&viewer(monitor.clone(), true))).len(),
+        1
+    );
+    // A recording with these options would not join the series.
+    assert!(
+        series
+            .history(Some(&viewer(monitor.clone(), false)))
+            .is_empty()
+    );
+    let other = Setup {
+        pid: 4712,
+        ..monitor
+    };
+    assert!(series.history(Some(&viewer(other, true))).is_empty());
+}
+
+#[test]
+fn hud_history_survives_a_permitted_restart_of_the_same_game_only() {
+    let mut run = stream(10., 60.);
+    run.id.application = "Game.exe".into();
+    for allow_restart in [false, true] {
+        let mut series = Series {
+            allow_restart,
+            ..enabled()
+        };
+        let first = measured(&series, minute(), 1, vec![run.clone()]);
+        assert!(!series.accept(first));
+        let restarted = Setup {
+            pid: minute().pid + 1,
+            ..minute()
+        };
+        for monitor in [false, true] {
+            let shown = |stream| {
+                series
+                    .history(Some(&Viewer {
+                        setup: restarted.clone(),
+                        monitor,
+                        stream,
+                    }))
+                    .len()
+            };
+            assert_eq!(shown(Some(&run)), usize::from(allow_restart));
+            // Only the frames tell which program this is.
+            assert_eq!(shown(None), 0);
+            let mut other = run.clone();
+            other.id.application = "Another.exe".into();
+            assert_eq!(shown(Some(&other)), 0);
+        }
+    }
 }
 
 #[test]
@@ -677,6 +772,20 @@ fn short_slow_and_slightly_late_runs_count() {
 }
 
 #[test]
+fn a_freeze_that_no_frame_time_covers_disqualifies_a_run() {
+    // PresentMon can leave it out. Five of 60 seconds are less than may be missing at the edges.
+    let mut frozen = between(20., 0., 30.);
+    frozen.frames.extend(between(20., 35., 60.).frames);
+    assert_eq!(
+        refusal(console(60., "complete"), vec![frozen.clone()]),
+        "5.0 s are missing between the frames."
+    );
+    // As a frame of its own it is in the results.
+    frozen.frames[1501].present_ms = Some(5000.);
+    assert!(judge(&recorded(native(60., "complete"), vec![frozen])).is_ok());
+}
+
+#[test]
 fn losses_disqualify_a_recording_of_full_length() {
     let lossy = |mut report: Value, losses: &[(&str, u32)]| {
         for (name, count) in losses {
@@ -893,30 +1002,34 @@ fn the_panel_says_what_a_run_rests_on_and_which_ones_do_not_count() {
         settle(&mut app);
     }
 
-    let ctx = egui::Context::default();
-    // Also while a replay runs, which goes on.
+    let mut test = gpui::TestAppContext::builder().with_seed(0).build();
+    use gpui::AppContext;
+    let desktop = test.new(|_| app);
     for replaying in [false, true] {
-        if replaying {
-            app.prefs.source = Source::Replay;
-            app.toggle_capture();
-            app.advance_capture();
-        }
-        let texts = painted(&ctx, &mut app);
-        for text in [
-            "1 of 3 runs",
-            "Length",
-            "57.0 s",
-            "2 notes",
-            "Not counted  ·  Frames cover 5.0 of 60 s (process exited).",
-        ] {
-            let found = texts.iter().find(|(shown, _)| shown == text);
-            let (_, place) = found.unwrap_or_else(|| panic!("{text} is not shown"));
-            // Inside the margins of the window and of the card.
-            assert!(place.right() <= 940. - 17. - 18., "{text}: {place:?}");
-        }
-        assert_eq!(app.live.busy(), replaying);
+        desktop.update(&mut test, |app, cx| {
+            use crate::desktop::ui::{Palette, begin_frame};
+            begin_frame(Palette::new(app.prefs.appearance), cx);
+            if replaying {
+                app.prefs.source = Source::Replay;
+                app.toggle_capture();
+                app.advance_capture();
+            }
+            let _ = app.capture_page(cx);
+            assert_eq!(app.series.progress(), "1 of 3 runs");
+            let quality = &app.series.rows[0].quality;
+            assert_eq!(quality.length_s, 57.);
+            assert_eq!(quality.notes.len(), 2);
+            let (_, exclusions) = app.series.listed_exclusions();
+            assert_eq!(
+                exclusions[0].reason,
+                "Frames cover 5.0 of 60 s (process exited)."
+            );
+            assert_eq!(app.live.busy(), replaying);
+        });
     }
-    app.live.stop();
+    desktop.update(&mut test, |app, _| app.live.stop());
+    test.quit();
+    test.run_until_parked();
 }
 
 #[test]
@@ -931,17 +1044,15 @@ fn many_failed_attempts_do_not_fill_the_panel() {
             reason: format!("Reason {n}."),
         })
         .collect();
-    let texts = painted(&egui::Context::default(), &mut app);
-    let is_listed = |n: usize| {
-        let reason = format!("Reason {n}.");
-        texts.iter().any(|(text, _)| text.ends_with(&reason))
-    };
+    let (earlier, shown) = app.series.listed_exclusions();
+    assert_eq!(earlier, 2);
     assert_eq!(
-        [1, 2, 3, 4, 5].map(is_listed),
-        [false, false, true, true, true]
+        shown
+            .iter()
+            .map(|run| run.reason.as_str())
+            .collect::<Vec<_>>(),
+        ["Reason 3.", "Reason 4.", "Reason 5."]
     );
-    let earlier = "2 earlier ones do not count either.";
-    assert!(texts.iter().any(|(text, _)| text == earlier));
 }
 
 /// The reports are read by name. If a source renamed an entry, its lossy runs would count again

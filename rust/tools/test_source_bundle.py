@@ -12,12 +12,14 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import xml.etree.ElementTree as ET
 import zipfile
 
 # A __pycache__ in rust/ would become part of the source fingerprint of a package.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_bundle as bundle
+import windows_build
 
 TARGET = bundle.ROOT / "target"
 NAME = "rustcapx-1.2.3-source"
@@ -39,6 +41,23 @@ name = "rustcapx-host"
 version = "0.1.0"
 dependencies = ["rustcapx"]
 """.encode()
+
+
+class DesktopManifest(unittest.TestCase):
+    def test_windows_loader_can_resolve_gpui_task_dialog(self):
+        # Without v6, the desktop exits with STATUS_ENTRYPOINT_NOT_FOUND
+        # before main. Headless previews do not link the native dialog path.
+        xml = ET.parse(bundle.ROOT / "rust/windows/application.manifest")
+        ns = {"a": "urn:schemas-microsoft-com:asm.v1"}
+        controls = xml.find(
+            "./a:dependency/a:dependentAssembly/a:assemblyIdentity"
+            "[@name='Microsoft.Windows.Common-Controls']", ns)
+        self.assertIsNotNone(controls)
+        self.assertEqual(controls.get("version"), "6.0.0.0")
+        self.assertEqual(controls.get("publicKeyToken"), "6595b64144ccf1df")
+        self.assertIn(controls.get("processorArchitecture"), ("amd64", "*"))
+        self.assertEqual(xml.findtext(".//{*}dpiAwareness"), "PerMonitorV2")
+        self.assertEqual(xml.find(".//{*}requestedExecutionLevel").get("level"), "asInvoker")
 
 
 def workspace():
@@ -129,6 +148,7 @@ class Rules(unittest.TestCase):
             "a crate outside the bundle": LOCK + b'\n[[package]]\nname = "osd"\nversion = "1.0.0"\n',
             "a private repository": LOCK.replace(source, b"git+https://example.com/osd#0123"),
             "no checksum": LOCK.replace(b"checksum", b"note"),
+            "bad checksum": LOCK.replace(b"0" * 64, b"not-a-checksum"),
             "an outdated version": LOCK.replace(b'"1.2.3"', b'"1.2.2"'),
         }
         for label, lock in locks.items():
@@ -139,6 +159,64 @@ class Rules(unittest.TestCase):
             bundle.check_packages({**files, **forgotten})
         with self.assertRaisesRegex(ValueError, "Cargo.lock"):
             bundle.check_packages({**files, "Cargo.lock": b"[[package"})
+
+    def test_windows_build_pins_both_async_task_sources_and_requires_review(self):
+        sources = windows_build.build_inputs(bundle.ROOT, build_only=True)
+        self.assertEqual(sources[f"gpui 0.3.0 ({bundle.GPUI_SOURCE})"], bundle.GPUI_SOURCE)
+        task = bundle.GIT_PACKAGES["async-task", "4.8.0"]
+        self.assertEqual(sources["async-task 4.8.0"], bundle.CRATES_IO)
+        self.assertEqual(sources[f"async-task 4.8.0 ({task})"], task)
+        self.assertEqual(windows_build.build_inputs(bundle.ROOT, build_only=False), sources)
+        with mock.patch.object(windows_build.verify, "windows_inventory", return_value={}):
+            with self.assertRaisesRegex(ValueError, "GPUI packaging is blocked"):
+                windows_build.build_inputs(bundle.ROOT, build_only=False)
+
+    def test_notice_preflight_follows_the_reviewed_git_revision(self):
+        verify = windows_build.verify
+        source = bundle.GIT_PACKAGES["async-task", "4.8.0"]
+        lock = f'[[package]]\nname = "async-task"\nversion = "4.8.0"\nsource = "{source}"\n'
+        label = f"async-task 4.8.0 ({source})"
+        reviewed = {"async-task 4.8.0": {"source": bundle.CRATES_IO}}
+        with mock.patch.object(verify, "windows_inventory", return_value=reviewed):
+            with self.assertRaisesRegex(ValueError, "async-task"):
+                verify.check_notice_sources(lock)
+            reviewed[label] = {"source": source + "0"}
+            with self.assertRaisesRegex(ValueError, "async-task"):
+                verify.check_notice_sources(lock)
+            reviewed[label]["source"] = source
+            self.assertEqual(verify.check_notice_sources(lock)[0]["source"], source)
+
+    def test_only_exact_git_packages_and_manifest_declarations_are_allowed(self):
+        files = bundle.collect(bundle.ROOT)
+        bundle.check_packages(files, require_gpui=True)
+        lock = files["Cargo.lock"]
+        gpui = bundle.GPUI_SOURCE.encode()
+        task = bundle.GIT_PACKAGES["async-task", "4.8.0"].encode()
+        for old, new in (
+            (gpui, gpui.partition(b"#")[0]), (gpui, gpui[:-1] + b"0"),
+            (gpui, gpui.replace(b"?tag=", b"?branch=")), (gpui, gpui.replace(b"github.com", b"example.com")),
+            (task, task[:-1] + b"2"), (task, gpui), (gpui, task),
+            (b'name = "gpui-macros"', b'name = "other"'),
+            (b'name = "gpui"\nversion = "0.3.0"', b'name = "gpui"\nversion = "0.3.1"'),
+        ):
+            with self.subTest(new=new):
+                self.assertIn(old, lock)
+                with self.assertRaises(ValueError):
+                    bundle.check_packages({**files, "Cargo.lock": lock.replace(old, new, 1)})
+        manifest = files["rust/Cargo.toml"]
+        tag = bundle.GPUI_TAG.encode()
+        for changed in (manifest.replace(tag, b"main"), manifest.replace(b"tag =", b"branch ="),
+                        manifest.replace(b"soyjxck/gpui", b"other/gpui", 1),
+                        manifest.replace(b"gpui_platform_windows =", b"renamed ="),
+                        manifest + b'\n[build-dependencies]\nfoo = { git = "https://example.org" }\n'):
+            with self.subTest(), self.assertRaises(ValueError):
+                bundle.check_packages({**files, "rust/Cargo.toml": changed})
+        with self.assertRaisesRegex(ValueError, "override"):
+            bundle.check_packages({**files, "Cargo.toml": files["Cargo.toml"] + b'\n[patch.crates-io]\n'})
+        # A recomputed ZIP manifest cannot authorize new commits either.
+        changed = complete({**files, "Cargo.lock": lock.replace(gpui, gpui[:-1] + b"0")})
+        with self.assertRaisesRegex(ValueError, "unexpected source"):
+            bundle.check_bundle(changed)
 
     def test_a_package_can_take_its_version_from_the_workspace(self):
         files = workspace()
@@ -405,6 +483,21 @@ class Checkout(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "This is a link"):
             bundle.create(self.root)
         self.assertEqual(os.listdir(outside), [])
+
+    def test_local_smoke_only_uses_the_expected_build_directory(self):
+        folder = self.root / "target/x86_64-pc-windows-msvc/release"
+        with mock.patch.object(windows_build.verify, "smoke_programs") as run:
+            with self.assertRaises(OSError):
+                windows_build.smoke_local(self.root)
+            run.assert_not_called()
+            write(folder, {name: b"inert" for name in windows_build.verify.BINARIES})
+            windows_build.smoke_local(self.root)
+            run.assert_called_once_with(folder)
+            folder.rename(folder.with_name("outside"))
+            link_folder(folder.with_name("outside"), folder)
+            with self.assertRaisesRegex(ValueError, "link"):
+                windows_build.smoke_local(self.root)
+            run.assert_called_once_with(folder)
 
     def test_a_linked_file_is_refused(self):
         try:

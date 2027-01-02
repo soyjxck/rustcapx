@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use egui::{Align, Color32, Galley, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2};
+use emath::Align;
+use epaint::{Color32, Galley, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2};
 
 use super::layout::{Chart, Curve, Data, LINE};
 use super::paint::{Brush, MISSING, Piece, faint, row};

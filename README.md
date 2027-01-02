@@ -10,7 +10,7 @@ Record frame times, compare runs and watch a live HUD on Windows. No RTSS, drive
 
 <a href="#get-started"><img src="docs/media/start.svg" height="42" alt="Get started"></a>
 &nbsp;
-<a href="https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1"><img src="docs/media/portable.svg" height="42" alt="Download the Windows x64 beta"></a>
+<a href="https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0"><img src="docs/media/portable.svg" height="42" alt="Download RustCapX 0.6.0 beta for Windows x64"></a>
 &nbsp;
 <a href="https://ko-fi.com/soyjack"><img src="docs/media/kofi.svg" height="42" alt="Support RustCapX on Ko-fi"></a>
 &nbsp;
@@ -22,7 +22,7 @@ Record frame times, compare runs and watch a live HUD on Windows. No RTSS, drive
 [![Open issues](https://img.shields.io/github/issues/soyjxck/rustcapx?label=issues&color=8658bb&labelColor=282C34)](https://github.com/soyjxck/rustcapx/issues)
 [![license MIT](https://img.shields.io/badge/license-MIT-298168?labelColor=282C34)](LICENSE)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D6?labelColor=282C34)](https://github.com/soyjxck/rustcapx/releases)
-[![Rust and egui](https://img.shields.io/badge/Rust-egui-b75e31?labelColor=282C34)](rust/Cargo.toml)
+[![Rust with GPUI](https://img.shields.io/badge/Rust-GPUI-B84A22?labelColor=282C34&logo=rust&logoColor=white)](rust/Cargo.toml)
 
 [Website](https://soyjxck.github.io/rustcapx/) · [Quick start](#get-started) · [Game support](#will-it-work-with-my-game) · [Updates](#updates) · [User guide](rust/README.md) · [Coming from CapFrameX](RUST_MIGRATION.md)
 
@@ -30,44 +30,56 @@ Record frame times, compare runs and watch a live HUD on Windows. No RTSS, drive
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/analysis-dark.png">
-  <img src="docs/media/analysis-light.png" width="100%" alt="RustCapX Analysis showing 125.4 FPS on average and six long frame intervals in the synthetic Harbor flythrough.">
+  <img src="docs/media/analysis-light.png" width="100%" alt="RustCapX 0.6.0 Analysis showing 125.4 FPS on average and six long frame intervals in the synthetic Harbor flythrough.">
 </picture>
 
 The example above averages **125.4 FPS**, yet the longest frame interval takes **35.67 ms**. At 120 FPS the budget is just 8.33 ms. You can explore those spikes in RustCapX without starting a game.
 
 ## Get started
 
-**[Download the Windows x64 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1)** and follow the verification steps on the release page. Extract the entire ZIP into a writable folder, then run `rustcapx.exe` or `.\rustcapx.exe --portable`. The ZIP carries a project signature. Windows may warn about an unknown publisher. This prerelease requires a manual download.
+The **[RustCapX 0.6.0 beta for Windows x64](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0)** uses GPUI and Direct3D 11. The updater skips GitHub prereleases, so download this beta manually even if you have 0.5.1.
 
-Already using RustCap? [Upgrade manually once](rust/README.md#upgrading-to-rustcapx) to keep your settings and recordings. You can also [build a portable ZIP](rust/PACKAGING.md#build-the-zip) or run from source.
+1. Download `rustcapx-0.6.0-x64-unsigned-preview.zip` and its detached project signature (`.zip.sig`). Follow the verification steps on the release page before extracting the ZIP. The Windows executables are unsigned, so Windows may warn about an unknown publisher.
+2. Extract the entire ZIP to a fresh, writable folder. If upgrading an existing portable profile, close the old app and copy its `RustCapX-Data` folder beside the new executable.
+3. Run `rustcapx.exe` for a normal profile or `.\rustcapx.exe --portable` to keep settings and recordings in `RustCapX-Data` beside the app.
 
-On Windows x64, install stable [Rust](https://rustup.rs/) with the MSVC toolchain, the Visual Studio C++ build tools and a Windows SDK. The desktop needs OpenGL. Open PowerShell at the root of the extracted source or checkout and run the following command.
+Coming from **RustCap**? Follow the [one-time upgrade guide](rust/README.md#upgrading-to-rustcapx).
+
+### Try it without a game
+
+RustCapX opens **Harbor flythrough**, three synthetic runs generated on your PC.
+
+1. **Find a hitch.** In **Analysis → Pacing**, select **Baseline** and **Present**. Drag across the spike near 47.6 seconds and hover over it to see the 35.67 ms interval. Double-click the chart to reset the range.
+2. **Compare runs.** Pin **Baseline** with **+ Compare**, select **Balanced** and pin it too. Open **Compare → Frame pacing** to compare both runs against the same target.
+3. **Try the HUD.** In **Overlay**, turn on **External overlay** and choose **Replay open run**. The floating HUD shows **REPLAY**. Choose **Stop replay** before monitoring a game.
+
+To launch the floating sample directly from the extracted folder, run the following in PowerShell.
+
+```powershell
+.\rustcapx.exe --demo-hud
+```
+
+### Build the GPUI desktop from source
+
+RustCapX uses [the same GPUI fork as RustBurner](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1). On Windows x64, install [Rust](https://rustup.rs/) 1.100 or later with the MSVC toolchain, Visual Studio C++ build tools and a Windows SDK with `fxc.exe`. Open PowerShell at the repository root and run the following command.
 
 ```powershell
 cargo run --locked -j 1 --bin rustcapx
 ```
 
-The first build downloads the locked dependencies. RustCapX opens **Harbor flythrough**, three synthetic runs generated on your PC.
-
-1. **Find a hitch.** In **Analysis**, drag across the spike near 14 seconds. Hover over a frame to see how far it missed the budget. Double-click to reset the range.
-2. **Compare runs.** Pin the baseline with **+ Compare**, select a second run and pin it too. Open **Compare → Frame pacing** to see both against the same target.
-3. **Try the HUD.** Open **Overlay → Replay open run** or launch the floating sample with the command below. The **REPLAY** label distinguishes it from live data.
-
-```powershell
-cargo run --locked -j 1 --bin rustcapx -- --demo-hud
-```
-
-For a self-contained copy, [build the portable ZIP](rust/PACKAGING.md#build-the-zip), extract it to a writable folder outside `target` and run `.\rustcapx.exe --portable`. Keep the adjacent `RustCapX-Data` folder when upgrading.
+The first build fetches the [locked crates and Git dependencies](rust/SOURCE_BUNDLE.md#build-the-extracted-copy). You can also [build all three Windows programs](rust/PACKAGING.md#build-the-windows-programs). Keep portable profiles outside `target` so `cargo clean` cannot erase them.
 
 ## Record a game
 
-1. Enable **Overlay → Game shortcut** once. Leave RustCapX open or minimized.
-2. Focus a windowed or borderless game and press **Alt+O**. Press it again to stop monitoring. This shortcut alone saves nothing.
-3. To benchmark, enable **Settings → Session controls → Global hotkeys** before starting the monitor. Press **F11** in the game for a fresh 20-second recording. Press it again to finish early.
+**Before you start**, check [Windows trace permissions](rust/README.md#windows-trace-permissions). Live monitoring and recording normally require membership in **Performance Log Users** or an elevated session. Opening recordings and replaying the sample need neither.
+
+1. Enable **Overlay → Game shortcut** once. To record with **F11**, also turn on **Settings → Session controls → Global hotkeys** each time you open RustCapX.
+2. Leave RustCapX open or minimized. Focus a windowed or borderless game and press **Alt+O** to monitor it. Monitoring alone saves no file.
+3. While monitoring, press **F11** to start a fresh recording. It ends after 20 seconds by default. Press **F11** again to finish early. If monitoring resumes, press **Alt+O** to stop it.
 
 For manual selection, use **Overlay → Set up game HUD → Find windows**, pick the rendering window and choose **Start monitoring**. If a launcher hands off to another process, wait for the game and select it again. See [shortcut behavior and troubleshooting](rust/README.md#monitor-a-game).
 
-**Monitor only** discards the preview on stop. **Start recording** begins a fresh capture. The HUD pauses during recording by default to reduce overhead. Enable **Settings → Show overlay during recordings** beforehand to keep it visible.
+**Monitor only** discards the preview on stop. **Start recording** begins a fresh capture. The HUD pauses during recording by default to reduce overhead. Enable **Settings → Recording preferences → Show overlay during recordings** beforehand to keep it visible.
 
 You can also save a screenshot or video of a selected window or show sensor readings shared by RustBurner. The [MCP server](rust/README.md#local-mcp-server) requires separate permission for live access.
 
@@ -79,17 +91,19 @@ You can also save a screenshot or video of a selected window or show sensor read
 | Vulkan and OpenGL | Native capture misses most of these paths. A separately installed [PresentMon 2 console](rust/README.md#live-capture-on-windows) may provide readings. |
 | Floating HUD | A click-through desktop window works best over windowed or borderless games. Exclusive fullscreen and protected surfaces can hide it even when capture works. Try **Large view** on another display. |
 | Frame generation and latency | Present calls alone cannot establish displayed FPS or input latency. **Frame delivery** shows which measurements your source actually provides. |
-| Frame limiting | [Request a limit at launch](rust/README.md#limit-a-compatible-game) for supported Source, Godot or DXVK titles. Changing the reference FPS in Analysis only changes the comparison budget. |
+| Frame limiting | [Request a limit at launch](rust/README.md#limit-a-compatible-game) for supported Source, Godot or DXVK titles. Changing **Target FPS** in Analysis only changes the comparison budget. |
 
 See [test results by version](RUST_MIGRATION.md#rtx-4090-validation-plan) and the [Windows tester checklist](rust/WINDOWS_VALIDATION.md#public-tester-checklist). Keep game protections enabled. Check the game's rules before using monitoring tools.
 
 ## Updates
 
+GitHub prereleases such as **0.6.0 beta** require a [manual download](#get-started). The updater checks regular releases only.
+
 Open **Settings → Updates**. **Manual** is the default. Use **Check for updates** to look on GitHub now or **Notify me** to check at startup and daily while idle.
 
-With the complete portable package, choose **Download and verify** followed by **Install and restart**. For automatic downloads and installation when you quit, select **Install on exit**. RustCapX verifies each update with its built-in public key and keeps a backup. No paid Windows signing certificate is required.
+With the complete portable package, choose **Download and verify** followed by **Install and restart**. For automatic downloads and installation when you quit, select **Install on exit**. RustCapX checks the detached project signature with its built-in public key and keeps a backup.
 
-GitHub prereleases require a manual download. The updater checks regular releases only. Running directly from Cargo lets you check for updates only. See [first install and recovery](rust/README.md#updates-and-recovery).
+Cargo builds can check for updates but cannot install them. See [first install and recovery](rust/README.md#updates-and-recovery).
 
 ## Analyze an existing recording
 
@@ -108,7 +122,7 @@ cargo build --workspace --locked -j 1
 cargo test --workspace --locked --all-targets --all-features -j 1 -- --test-threads=1
 ```
 
-The workspace builds independently of CapFrameX. See [offline verification](rust/README.md#offline-verification), [Windows validation](rust/WINDOWS_VALIDATION.md), [source bundles](rust/SOURCE_BUNDLE.md) and [release packaging](rust/PACKAGING.md).
+The workspace builds independently of CapFrameX. See the [Windows build instructions](rust/README.md#build-from-source), [offline verification](rust/README.md#offline-verification), [Windows validation](rust/WINDOWS_VALIDATION.md), [source bundles](rust/SOURCE_BUNDLE.md) and [release packaging](rust/PACKAGING.md).
 
 ## Help and feedback
 

@@ -83,14 +83,15 @@
 //!
 //! A session belongs to Windows, not to the program that started it. Dropping a capture ends it
 //! before the drop returns, so a program has to drop its captures before it exits, also when it
-//! uses [`std::process::exit`]. One that is killed leaves its session behind until Windows shuts
-//! down or `logman stop "<name>" -ets` ends it. The name starts with `RustCapX-DXGI-`. Such a
-//! session records nothing once the recorded process has exited, but it remains one of the eight
-//! that Windows lets record each enabled provider at the same time. RustCapX never ends a session
-//! that it did not start itself.
+//! uses [`std::process::exit`]. One that is killed leaves its session behind. That records nothing
+//! once the recorded process has exited, but it remains one of the eight that Windows lets record
+//! each enabled provider at the same time. So the next capture ends it: its name has the ID of the
+//! process that started it, and when no process has this ID any more, nobody can miss the session.
+//! If another program got the ID, it goes on until that exits, Windows shuts down or
+//! `logman stop "<name>" -ets` ends it. RustCapX never ends the session of any other program.
 
 use crate::model::{Run, Session};
-use anyhow::{Result, ensure};
+use anyhow::{Error, Result, ensure};
 use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -117,6 +118,9 @@ pub const MAX_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
 /// ends there with a warning. Tests and refused calls do not count.
 #[cfg(windows)]
 const MAX_FRAMES: usize = 3_000_000;
+/// The latest events that a monitoring holds. A call has two.
+#[cfg(windows)]
+const MONITOR_EVENTS: usize = 20_000;
 
 /// A running capture.
 ///
@@ -142,6 +146,62 @@ impl fmt::Display for NoNativeEvents {
 }
 
 impl std::error::Error for NoNativeEvents {}
+
+/// Windows runs only so many trace sessions at the same time, and only eight of them can record a
+/// provider. All these places are taken.
+#[derive(Debug)]
+pub(crate) struct SessionsTaken(String);
+
+impl fmt::Display for SessionsTaken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SessionsTaken {}
+
+/// What helps against that.
+pub(crate) const FREE_A_SESSION: &str = "Close other capture tools. If one of them was killed, its trace session goes on until \
+     Windows restarts. In an elevated terminal, logman query -ets lists all sessions and logman \
+     stop <name> -ets ends one. Those of RustCapX begin with RustCapX-";
+
+/// Why a capture did not start, in words that are fit for the MCP server. The error itself can
+/// contain the name of a process.
+pub(crate) fn start_advice(error: &Error) -> String {
+    if error.is::<SessionsTaken>() {
+        return format!(
+            "Native capture could not start because other trace sessions have taken all places \
+             Windows has for them. {FREE_A_SESSION}."
+        );
+    }
+    "Native capture could not start. Check that the granted process is running on Windows and \
+     this account already has ETW access."
+        .to_owned()
+}
+
+/// The process that a trace session was started by, which its name tells. `None` if it is not from
+/// RustCapX.
+///
+/// This module calls a session `RustCapX-DXGI-<process ID>-<number>`, and PresentMon is told to
+/// call its own `RustCapX-<process ID>-<time>-<number>`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn session_owner(name: &str) -> Option<u32> {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let is_time = |text: &str| u64::from_str_radix(text, 16).is_ok();
+    let parts: Vec<&str> = name.split('-').collect();
+    let pid = match parts[..] {
+        ["RustCapX", "DXGI", pid, number] if is_number(number) => pid,
+        ["RustCapX", pid, time, number] if is_time(time) && is_number(number) => pid,
+        _ => return None,
+    };
+    pid.parse().ok().filter(|_| is_number(pid))
+}
+
+/// Ends the trace sessions of every RustCapX that was killed, also those of its PresentMon.
+#[cfg(windows)]
+pub(crate) fn end_abandoned_sessions() {
+    etw::end_abandoned();
+}
 
 /// Hold the original process ID across the gap between two independent
 /// traces, including while opening the user-selected console executable.

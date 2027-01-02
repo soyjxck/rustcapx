@@ -3,6 +3,7 @@ use crate::edit;
 use crate::model::{Frame, Sample};
 use std::fmt::Display;
 
+mod clocks;
 mod late_rows;
 mod timing;
 
@@ -1508,11 +1509,12 @@ fn rows_around_a_change_and_a_pause_are_kept() {
     readings.finish();
     let kept = [0, 10, 20, 30, 35, 80, 81, 82].map(time);
     assert_eq!(readings.times, kept);
-    let samples = readings.samples(1);
+    let samples = readings.take(1);
     assert_eq!(samples.len(), 8);
     assert_eq!((samples[6].time_s, samples[6].value), (0.81, None));
     assert_eq!((samples[7].time_s, samples[7].value), (0.82, Some(2.0)));
-    assert!(readings.samples(0).iter().all(|s| s.value == Some(1.0)));
+    let samples = readings.take(0);
+    assert!(samples.len() == 8 && samples.iter().all(|s| s.value == Some(1.0)));
 }
 
 #[test]
@@ -1642,5 +1644,120 @@ fn input_width_is_limited_before_allocating_sensor_streams() {
             .unwrap_err()
             .to_string()
             .contains("columns")
+    );
+}
+
+#[test]
+fn a_long_frameview_log_is_read() {
+    // Nine minutes at 240 FPS. FrameView has a column for each of 64 processors, and this PC has 4.
+    let mut text = "Application,ProcessID,SwapChainAddress,TimeInSeconds,MsBetweenPresents,\
+                    MsBetweenSimulationStart,GPU0Util(%),CPUUtil(%)"
+        .to_owned();
+    for core in 0..64 {
+        text += &format!(",CPUCoreUtil%[{core:2}]");
+    }
+    let empty = ",NA".repeat(60);
+    for index in 0..125_000_u32 {
+        let time_s = f64::from(index) / 240.0;
+        // The load changes twice per second.
+        let load = 90 + index / 120 % 2;
+        text += &format!("\nGame.exe,7,0xA1,{time_s:.6},4.167,4.1,{load},50,10,20,30,40{empty}");
+    }
+    let session = import(&text);
+    let run = only_run(&session);
+    assert_eq!(run.frames.len(), 125_000);
+    assert_eq!(run.sensors.len(), 7);
+    let load = &run.sensors[0].samples;
+    assert!((5_200..7_500).contains(&load.len()), "{}", load.len());
+    assert_warnings(&session, &[]);
+}
+
+#[test]
+fn only_columns_with_a_reading_count() {
+    let mut readings = Readings::default();
+    for index in 0..1000_u32 {
+        let late = (index >= 900).then_some(1.0);
+        readings.push(
+            f64::from(index),
+            &[Some(f64::from(index)), None, late],
+            true,
+        );
+    }
+    readings.finish();
+    assert_eq!(readings.cells(), 2 * 1000);
+    let late = readings.take(2);
+    assert_eq!(late.len(), 1000);
+    assert_eq!((late[899].value, late[900].value), (None, Some(1.0)));
+    assert!(readings.take(1).is_empty());
+}
+
+#[test]
+fn a_freeze_that_is_in_no_interval_is_told() {
+    // One minute at 50 FPS. PresentMon forgot the swap chain while the game loaded, and counted the
+    // first present after that from nothing.
+    let recording = |frozen_s: [f64; 2]| {
+        let frozen_s = move |index: u32| match index {
+            0..1000 => 0.0,
+            1000..2000 => frozen_s[0],
+            _ => frozen_s[0] + frozen_s[1],
+        };
+        let row = move |index: u32| {
+            let time_s = f64::from(index) / 50.0 + frozen_s(index);
+            format!("Game.exe,7,0xA1,DXGI,0,{time_s:.6},20,20,20")
+        };
+        import(&table((0..3000).map(row)))
+    };
+    assert_warnings(&recording([0.0, 0.0]), &[]);
+    // A few lost rows.
+    assert_warnings(&recording([0.15, 0.0]), &[]);
+    assert_warnings(
+        &recording([5.0, 0.0]),
+        &[
+            "do not agree, as after a long pause or with missing rows: no interval covers the 5.0 s \
+           after 20.0 s. The results leave them out.",
+        ],
+    );
+    assert_warnings(
+        &recording([1.0, 4.0]),
+        &["no interval covers 5.0 s in 2 places, the longest with 4.0 s after 41.0 s."],
+    );
+    // A frame that took as long is no hole.
+    let mut rows: Vec<String> = (0..1000).map(|i| row(f64::from(i) / 100.0)).collect();
+    rows.push("Game.exe,7,0xA1,DXGI,0,14.99,5000,10,20".to_owned());
+    rows.extend((1..1000).map(|i| row(14.99 + f64::from(i) / 100.0)));
+    assert_warnings(&import(&table(rows)), &[]);
+}
+
+#[test]
+fn the_resolutions_of_a_run_are_told_up_to_a_number() {
+    let row = |index: u32| {
+        let (time_s, resolution) = (f64::from(index) / 100.0, index % 40);
+        format!("Game.exe,7,0xA1,{resolution}x{resolution},{time_s},10\n")
+    };
+    let header =
+        "Application,ProcessID,SwapChainAddress,Resolution,TimeInSeconds,MsBetweenPresents\n";
+    let told = |rows: u32| {
+        let session = import(&(header.to_owned() + &(0..rows).map(row).collect::<String>()));
+        session.runs[0].extras["resolution"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let most: Vec<String> = (0..16).map(|index| format!("{index}x{index}")).collect();
+    assert_eq!(told(16), most.join(", "));
+    assert_eq!(told(100), most.join(", ") + " and more");
+}
+
+#[test]
+fn lines_above_a_table_are_read_up_to_a_number() {
+    let lines: String = (0..2000)
+        .map(|index| format!("//Detail {index}=1\n"))
+        .collect();
+    let session = import(&(lines + &table([row(1.0)])));
+    assert_eq!(only_run(&session).frames.len(), 1);
+    let details = session.metadata.keys();
+    assert_eq!(
+        details.filter(|name| name.starts_with("Detail")).count(),
+        1000
     );
 }

@@ -1,7 +1,9 @@
+use super::language::Language;
 use crate::model::{Frame, Run, Sample, SensorTrack, Session, StreamId, Timing, Window};
 use crate::{analysis, diagnostics, edit, export, power_log, storage};
 use anyhow::{Context, Result, ensure};
-use std::collections::VecDeque;
+use chrono::{NaiveDateTime, Timelike};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
@@ -34,19 +36,229 @@ pub(super) fn display_name(session: &Session) -> &str {
         .unwrap_or("Untitled capture")
 }
 
+/// What a person knows a recording by: its title and when it was made.
+type Recording<'a> = (&'a str, &'a str);
+
+fn recording(session: &Session) -> Recording<'_> {
+    (display_name(session), &session.created)
+}
+
+/// The recordings that the runs of a combined record come from, in the order of the runs. `None`
+/// for a record that was not combined.
+fn sources(session: &Session) -> Option<Vec<Recording<'_>>> {
+    let sources = session
+        .metadata
+        .get(edit::SOURCES)
+        .filter(|list| list.is_array())?;
+    let runs = session.runs.iter().enumerate().map(|(index, run)| {
+        let text = |name| edit::source_text(Some(sources), index as u64, name);
+        let application = Some(run.id.application.as_str()).filter(|name| !name.is_empty());
+        let title = text("title").or(application);
+        (
+            title.unwrap_or_else(|| display_name(session)),
+            text("created").unwrap_or(&session.created),
+        )
+    });
+    Some(runs.collect())
+}
+
+/// The sources of a combined record whose own name does not stand for all its runs: they have
+/// different titles, or nobody gave the record a name.
+fn unnamed_sources(session: &Session) -> Option<Vec<Recording<'_>>> {
+    let sources = sources(session)?;
+    let title = session.title.trim();
+    let automatic = title.is_empty()
+        || title == combined_title(&sources)
+        // Earlier versions called every combination a comparison.
+        || title == format!("Comparison · {} runs", sources.len());
+    (automatic || !same_title(&sources)).then_some(sources)
+}
+
+fn same_title(recordings: &[Recording<'_>]) -> bool {
+    recordings.windows(2).all(|pair| pair[0].0 == pair[1].0)
+}
+
+/// What a combined record is called until somebody gives it a name.
+fn combined_title(sources: &[Recording<'_>]) -> String {
+    let title = match sources.first() {
+        Some((title, _)) if same_title(sources) => title,
+        _ => "Comparison",
+    };
+    format!("{title} · {} runs", sources.len())
+}
+
+/// When each recording was made, for those that share their title with one of another time. The
+/// others need no time, or nobody knows it.
+fn times(recordings: &[Recording<'_>]) -> Vec<Option<String>> {
+    // The CSV file that CapFrameX writes beside a JSON file knows no fraction of a second.
+    let made: Vec<_> = recordings
+        .iter()
+        .map(|(_, created)| storage::recorded_at(created)?.with_nanosecond(0))
+        .collect();
+    let mut known: HashMap<&str, BTreeSet<Option<NaiveDateTime>>> = HashMap::new();
+    for ((title, _), time) in recordings.iter().zip(&made) {
+        known.entry(title).or_default().insert(*time);
+    }
+    recordings
+        .iter()
+        .zip(made)
+        .map(|((title, _), time)| {
+            let alike = &known[title];
+            let time = time.filter(|_| alike.len() > 1)?;
+            // Short runs of a series can start within one minute.
+            let minute = time.with_second(0);
+            let others = alike.iter().flatten();
+            let close = others.filter(|other| other.with_second(0) == minute);
+            Some(clock(time, close.count() > 1))
+        })
+        .collect()
+}
+
+fn clock(time: NaiveDateTime, seconds: bool) -> String {
+    let format = if seconds {
+        "%Y-%m-%d %H:%M:%S"
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    time.format(format).to_string()
+}
+
+fn joined(name: &str, detail: Option<impl AsRef<str>>) -> String {
+    match detail {
+        Some(detail) => format!("{name}  ·  {}", detail.as_ref()),
+        None => name.to_owned(),
+    }
+}
+
+/// A name for every open record that no other one has. It is the title alone, unless records share
+/// one. Then the time of the recording follows, or the file name of one that was never dated, and
+/// copies of a recording are numbered.
+pub(super) fn record_names(records: &[Record], lang: Language) -> Vec<String> {
+    let recordings: Vec<_> = records.iter().map(|r| recording(&r.data)).collect();
+    let mut taken = HashSet::new();
+    let mut names = Vec::with_capacity(records.len());
+    for ((record, own), time) in records.iter().zip(&recordings).zip(times(&recordings)) {
+        let shared = || recordings.iter().filter(|other| other.0 == own.0).count() > 1;
+        let detail = time.or_else(|| {
+            let path = record.path.as_deref()?;
+            (storage::recorded_at(own.1).is_none() && shared()).then(|| format_path(path))
+        });
+        let earlier = record.prior_version.then(|| lang.text("Earlier snapshot"));
+        let base = joined(&joined(own.0, detail), earlier);
+        let mut name = base.clone();
+        let mut number = 1;
+        while !taken.insert(name.clone()) {
+            number += 1;
+            name = format!("{base} ({number})");
+        }
+        names.push(name);
+    }
+    names
+}
+
+fn synthetic_name(run: &Run) -> String {
+    format!("{}  ·  synthetic", run.id.application)
+}
+
+/// The complete name of a run: the title and the time of its recording, and its number there.
 pub(super) fn comparison_label(record: &Record, index: usize) -> String {
     let session = &record.data;
     let run = &session.runs[index];
     if run.is_synthetic() {
-        return format!("{}  ·  synthetic", run.id.application);
+        return synthetic_name(run);
     }
-    let title = edit::source_title(session.metadata.get(edit::SOURCES), index as u64)
-        .unwrap_or_else(|| display_name(session));
-    format!("{title}  /  {}", index + 1)
+    let (title, created) =
+        unnamed_sources(session).map_or_else(|| recording(session), |sources| sources[index]);
+    let time = storage::recorded_at(created).map(|time| clock(time, false));
+    format!("{}  /  {}", joined(title, time), index + 1)
 }
 
-pub(super) fn run_label(run: &Run, index: usize) -> String {
-    let mut label = format!("Run {}", index + 1);
+/// The names of runs that stand side by side. They are as short as the open records allow, and no
+/// two runs read the same.
+pub(super) fn comparison_labels(
+    records: &[Record],
+    rows: &[Selection],
+    lang: Language,
+) -> Vec<String> {
+    let names = record_names(records, lang);
+    let place = |row: &Selection| {
+        let place = records.iter().position(|r| r.id == row.record);
+        place.expect("a compared record is open")
+    };
+    let places: Vec<_> = rows.iter().map(place).collect();
+    let run = |row: usize| &records[places[row]].data.runs[rows[row].run];
+
+    // A run that is not called like its record.
+    let own = |row: usize| {
+        if run(row).is_synthetic() {
+            return Some((synthetic_name(run(row)), ""));
+        }
+        let (title, created) = unnamed_sources(&records[places[row]].data)?[rows[row].run];
+        Some((title.to_owned(), created))
+    };
+    let own: Vec<_> = (0..rows.len()).map(own).collect();
+    let recordings: Vec<_> = own
+        .iter()
+        .zip(&places)
+        .map(|(own, &place)| match own {
+            Some((title, created)) => (title.as_str(), *created),
+            None => recording(&records[place].data),
+        })
+        // One that is only open can be mistaken for them, too.
+        .chain(records.iter().map(|r| recording(&r.data)))
+        .collect();
+    let times = times(&recordings);
+    let titles: Vec<_> = (0..rows.len())
+        .map(|row| {
+            let (title, _) = recordings[row];
+            let name = &names[places[row]];
+            if own[row].is_none() && name != title {
+                name.clone()
+            } else {
+                joined(title, times[row].as_ref())
+            }
+        })
+        .collect();
+
+    (0..rows.len())
+        .map(|row| {
+            let twins = (0..rows.len()).filter(|&i| i != row && titles[i] == titles[row]);
+            let (here, elsewhere): (Vec<_>, Vec<_>) =
+                twins.partition(|&i| places[i] == places[row]);
+            let record = own[row].is_some() && !elsewhere.is_empty();
+            let title = joined(&titles[row], record.then(|| &names[places[row]]));
+            if run(row).is_synthetic() && here.is_empty() {
+                title
+            } else {
+                format!("{title}  /  {}", rows[row].run + 1)
+            }
+        })
+        .collect()
+}
+
+/// What a picker shows for each run. In a combined record it also says which recording a run is
+/// from, as far as they differ.
+pub(super) fn run_labels(session: &Session) -> Vec<String> {
+    let mut origins = vec![None; session.runs.len()];
+    if let Some(sources) = sources(session) {
+        let one_title = same_title(&sources);
+        let times = times(&sources);
+        let origin = |(source, time): (&Recording<'_>, Option<String>)| {
+            if one_title {
+                time
+            } else {
+                Some(joined(source.0, time))
+            }
+        };
+        origins = sources.iter().zip(times).map(origin).collect();
+    }
+    let runs = session.runs.iter().zip(origins).enumerate();
+    runs.map(|(index, (run, origin))| run_label(run, index, origin))
+        .collect()
+}
+
+fn run_label(run: &Run, index: usize, origin: Option<String>) -> String {
+    let mut label = joined(&format!("Run {}", index + 1), origin);
     if run.is_synthetic() {
         label.push_str("  ·  Synthetic");
     }
@@ -133,12 +345,35 @@ pub(super) enum Job {
     Save(Id, PathBuf, Arc<Session>),
     SaveWithCue(Id, PathBuf, Arc<Session>),
     Export(Output, PathBuf, Arc<Session>, usize, Timing, bool),
-    Image(PathBuf, Arc<egui::ColorImage>),
+    Image(PathBuf, Arc<image::RgbaImage>),
     Machine,
     Cut(Arc<Session>, usize, Window, bool),
     Attach(Arc<Session>, usize, PathBuf, f64),
     Merge(Vec<(Arc<Session>, usize)>),
 }
+
+/// A file that could not be opened, apart from other failures so a batch can name all of its own.
+#[derive(Debug)]
+pub(super) struct Unopened {
+    pub path: PathBuf,
+    error: anyhow::Error,
+}
+
+impl Unopened {
+    /// The cause without the path, which the first words of the error repeat.
+    pub fn reason(&self) -> String {
+        let all: Vec<String> = self.error.chain().map(ToString::to_string).collect();
+        all[usize::from(all.len() > 1)..].join(": ")
+    }
+}
+
+impl std::fmt::Display for Unopened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.error)
+    }
+}
+
+impl std::error::Error for Unopened {}
 
 pub(super) enum Completed {
     Exchange(Box<super::exchange::Response>),
@@ -158,6 +393,13 @@ impl Job {
         match self {
             Self::Save(id, ..) | Self::SaveWithCue(id, ..) => Some(*id),
             Self::Measure(request) => Some(request.selection.record),
+            _ => None,
+        }
+    }
+
+    fn opens(&self) -> Option<(&Path, OpenMode)> {
+        match self {
+            Self::Open(path, _, mode) => Some((path, *mode)),
             _ => None,
         }
     }
@@ -223,11 +465,16 @@ impl Job {
                 Completed::Exported(path)
             }
             Self::Open(path, previous, mode) => {
-                let session = storage::open(&path)?;
-                ensure!(
-                    session.runs.iter().any(|r| !r.frames.is_empty()),
-                    "This file has no frame data"
-                );
+                let session = match storage::open(&path) {
+                    Ok(session) if session.runs.iter().any(|r| !r.frames.is_empty()) => session,
+                    other => {
+                        let error = other.err().unwrap_or_else(|| {
+                            anyhow::anyhow!("it has no frame data")
+                                .context(format!("Could not open {}", path.display()))
+                        });
+                        return Err(Unopened { path, error }.into());
+                    }
+                };
                 // Equality can walk millions of samples. Do it on this I/O worker.
                 let data = previous
                     .filter(|p| p.as_ref() == &session)
@@ -262,16 +509,18 @@ impl Job {
                     vec![edit::cut(run, range)?]
                 };
                 ensure!(!segments.is_empty(), "The selection removes the whole run");
-                let suffix = if inverse {
-                    "outside selection"
-                } else {
-                    "selection"
-                };
-                let mut edited = edit::extract(
+                let mut edited = edit::extract_parts(
                     &session,
                     segments.into_iter().map(|part| (run_index, part)).collect(),
                 );
-                edited.title = format!("{} · {suffix}", display_name(&edited));
+                // Two parts of one recording have its title and time. The range tells them apart.
+                let what = if inverse { "without " } else { "" };
+                edited.title = format!(
+                    "{} · {what}{:.1}–{:.1} s",
+                    display_name(&edited),
+                    range.start_s,
+                    range.end_s
+                );
                 Completed::Edited(edited)
             }
             Self::Attach(session, index, path, offset) => {
@@ -288,8 +537,8 @@ impl Job {
                     .iter()
                     .map(|(record, i)| (record.as_ref(), *i))
                     .collect();
-                let merged =
-                    edit::combine_selected(&refs, &format!("Comparison · {} runs", refs.len()))?;
+                let mut merged = edit::combine_selected(&refs, "")?;
+                merged.title = combined_title(&sources(&merged).unwrap_or_default());
                 Completed::Edited(merged)
             }
             Self::Export(kind, folder, session, index, timing, include_labels) => {
@@ -383,6 +632,16 @@ impl Jobs {
     pub fn measuring(&self, id: Id) -> bool {
         self.work.has_recording(id)
     }
+    /// Whether the same file is waiting to be read or being read for the same purpose.
+    pub fn opening(&self, path: &Path, mode: OpenMode) -> bool {
+        let running = self.work.running_open.as_ref();
+        running.is_some_and(|(open, how)| open == path && *how == mode)
+            || self
+                .work
+                .pending
+                .iter()
+                .any(|job| job.opens() == Some((path, mode)))
+    }
     pub fn editing(&self) -> bool {
         (self.work.running.is_some() && self.work.running_edit)
             || self.work.pending.iter().any(Job::creates_unsaved_copy)
@@ -403,6 +662,7 @@ struct Queue {
     pending: VecDeque<Job>,
     running_edit: bool,
     running_recording: Option<Id>,
+    running_open: Option<(PathBuf, OpenMode)>,
     running: Option<(&'static str, mpsc::Receiver<Result<Completed>>)>,
     failed: Option<anyhow::Error>,
 }
@@ -425,6 +685,7 @@ impl Queue {
         self.start_next();
         if let Some(error) = self.failed.take() {
             self.running_recording = None;
+            self.running_open = None;
             return Some(Err(error));
         }
         if let Some((_, rx)) = &self.running {
@@ -437,6 +698,7 @@ impl Queue {
             };
             self.running = None;
             self.running_recording = None;
+            self.running_open = None;
             self.start_next();
             return Some(result);
         }
@@ -450,6 +712,7 @@ impl Queue {
             let description = job.description();
             self.running_edit = job.creates_unsaved_copy();
             self.running_recording = job.recording_id();
+            self.running_open = job.opens().map(|(path, mode)| (path.to_owned(), mode));
             let (tx, rx) = mpsc::sync_channel(1);
             match std::thread::Builder::new()
                 .name("record I/O".into())
@@ -484,8 +747,12 @@ pub(super) struct Analysis {
     pub metrics: Option<crate::model::Metrics>,
     pub samples: Arc<analysis::Selection>,
     pub bins: Vec<(f64, f64, usize)>,
+    /// Intervals beyond the last bin.
+    pub slower: usize,
     pub diagnostics: diagnostics::Diagnostics,
     pub efficiency: Option<f64>,
+    /// The sensor whose power that is.
+    pub power_sensor: Option<String>,
     pub separated: bool,
     pub pattern: analysis::PresentationPattern,
     pub target: Option<Budget>,
@@ -556,14 +823,17 @@ impl Analysis {
                 metrics: old.metrics.clone(),
                 samples,
                 bins: old.bins.clone(),
+                slower: old.slower,
                 diagnostics: diagnostics::inspect(run, key.range, key.target),
                 efficiency: old.efficiency,
+                power_sensor: old.power_sensor.clone(),
                 separated: old.separated,
                 pattern: old.pattern,
                 target: Budget::measure(&durations, key.target),
             };
         }
         let metrics = analysis::analyze(run, key.timing, key.range);
+        let (bins, slower) = spread(&durations, metrics.as_ref());
         let efficiency = metrics.as_ref().and_then(|m| {
             crate::sensors::fps_per_10w(
                 run,
@@ -575,6 +845,9 @@ impl Analysis {
             key,
             metrics,
             efficiency,
+            power_sensor: efficiency
+                .and_then(|_| crate::sensors::gpu_power(run))
+                .map(|track| track.name.clone()),
             target: Budget::measure(&durations, key.target),
             separated: key.timing == Timing::Application && analysis::separates_application(run),
             pattern: previous
@@ -582,10 +855,30 @@ impl Analysis {
                 .map(|old| old.pattern)
                 .unwrap_or_else(|| analysis::presentation_pattern(run, key.range)),
             samples,
-            bins: analysis::histogram(&durations, 32),
+            bins,
+            slower,
             diagnostics: diagnostics::inspect(run, key.range, key.target),
         }
     }
+}
+
+/// The intervals in steps of one round length, and how many are longer than the last step. A single
+/// hitch would press all others into one bar.
+fn spread(
+    durations: &[f64],
+    metrics: Option<&crate::model::Metrics>,
+) -> (Vec<(f64, f64, usize)>, usize) {
+    let points: Vec<_> = durations
+        .iter()
+        .filter(|ms| **ms > 0.)
+        .map(|&ms| (0., ms))
+        .collect();
+    let Some(steps) = metrics.and_then(|metrics| export::Histogram::of(&points, metrics)) else {
+        return Default::default();
+    };
+    let bins = steps.bins.iter().enumerate();
+    let bins = bins.map(|(i, &count)| (steps.edge(i), steps.edge(i + 1), count));
+    (bins.collect(), steps.slower)
 }
 
 /// An explicitly labelled deterministic example. It never reads hardware and it
@@ -867,6 +1160,277 @@ mod tests {
         };
         assert_eq!(comparison_label(&record, 0), "Stock  /  1");
         assert_eq!(comparison_label(&record, 1), "Tuned  /  2");
+    }
+
+    fn record(id: Id, title: &str, created: &str) -> Record {
+        let mut data = (*source(created)).clone();
+        data.title = title.into();
+        open(id, data)
+    }
+
+    fn open(id: Id, data: Session) -> Record {
+        Record {
+            id,
+            data: Arc::new(data),
+            path: None,
+            example: false,
+            unsaved: true,
+            prior_version: false,
+        }
+    }
+
+    fn edited(job: Job) -> Session {
+        let Completed::Edited(session) = job.execute().unwrap() else {
+            panic!("expected an edit")
+        };
+        session
+    }
+
+    fn combined(records: &[&Record]) -> Session {
+        let runs = records.iter().map(|r| (r.data.clone(), 0)).collect();
+        edited(Job::Merge(runs))
+    }
+
+    /// The names of the first runs of some records.
+    fn compared(records: &[Record], rows: &[(Id, usize)]) -> Vec<String> {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|&(record, run)| Selection { record, run })
+            .collect();
+        comparison_labels(records, &rows, Language::English)
+    }
+
+    // Local times, so that the tests do not depend on the time zone.
+    const MONDAY: &str = "2026-11-02T18:05:12";
+    const TUESDAY: &str = "2026-11-03T18:05:12";
+
+    #[test]
+    fn two_recordings_of_one_game_have_labels_of_their_own() {
+        let record = |id, created: &str| {
+            let mut data = (*source(created)).clone();
+            data.title = "Game".into();
+            Record {
+                id,
+                data: Arc::new(data),
+                path: Some(format!("RustCapX-Game-{id}.json").into()),
+                example: false,
+                unsaved: false,
+                prior_version: false,
+            }
+        };
+        let before = record(2, "2026-11-01T18:00:00Z");
+        let after = record(3, "2026-11-02T18:00:00Z");
+        assert_ne!(comparison_label(&before, 0), comparison_label(&after, 0));
+        let records = [before, after];
+        let labels = compared(&records, &[(2, 0), (3, 0)]);
+        assert_ne!(labels[0], labels[1]);
+        let names = record_names(&records, Language::English);
+        assert_ne!(names[0], names[1]);
+    }
+
+    #[test]
+    fn a_record_name_is_as_short_as_the_open_records_allow() {
+        let names = |records: &[Record]| record_names(records, Language::English);
+        let mut records = vec![record(1, "Game", MONDAY), record(2, "Stock", MONDAY)];
+        assert_eq!(names(&records), ["Game", "Stock"]);
+
+        records.push(record(3, "Game", TUESDAY));
+        let monday = "Game  ·  2026-11-02 18:05";
+        let tuesday = "Game  ·  2026-11-03 18:05";
+        assert_eq!(names(&records), [monday, "Stock", tuesday]);
+
+        // A short run started within the same minute, and a copy of the first one.
+        records.push(record(4, "Game", "2026-11-02T18:05:47"));
+        records.push(record(5, "Game", MONDAY));
+        assert_eq!(
+            names(&records),
+            [
+                "Game  ·  2026-11-02 18:05:12",
+                "Stock",
+                tuesday,
+                "Game  ·  2026-11-02 18:05:47",
+                "Game  ·  2026-11-02 18:05:12 (2)",
+            ]
+        );
+    }
+
+    #[test]
+    fn copies_earlier_snapshots_and_undated_files_have_names_of_their_own() {
+        let names = |records: &[Record]| record_names(records, Language::English);
+        // The time of a copy says nothing. Its source can have fractions of a second.
+        let copy = record(2, "Game", "2026-11-02T18:05:12.345");
+        let mut records = vec![record(1, "Game", MONDAY), copy];
+        assert_eq!(names(&records), ["Game", "Game (2)"]);
+        records[0].prior_version = true;
+        assert_eq!(names(&records), ["Game  ·  Earlier snapshot", "Game"]);
+        let german = record_names(&records, Language::German);
+        assert_eq!(german, ["Game  ·  Früherer Stand", "Game"]);
+
+        let mut undated = [
+            record(1, "Game", ""),
+            record(2, "Game", "0001-01-01T00:00:00"),
+        ];
+        undated[0].path = Some("before.json".into());
+        undated[1].path = Some("after.json".into());
+        assert_eq!(
+            names(&undated),
+            ["Game  ·  before.json", "Game  ·  after.json"]
+        );
+        // A number never makes two names equal.
+        let taken = [
+            record(1, "Game", ""),
+            record(2, "Game", ""),
+            record(3, "Game (2)", ""),
+        ];
+        assert_eq!(names(&taken), ["Game", "Game (2)", "Game (2) (2)"]);
+    }
+
+    #[test]
+    fn a_combined_record_is_compared_under_the_name_somebody_gave_it() {
+        let runs = [
+            record(1, "Game", MONDAY),
+            record(2, "Game", TUESDAY),
+            record(3, "Game", "2026-11-04T09:00:00"),
+        ];
+        let mut stock = combined(&[&runs[0], &runs[1]]);
+        stock.title = "Stock".into();
+        let mut tuned = combined(&[&runs[1], &runs[2]]);
+        tuned.title = "Tuned".into();
+        let part = Window {
+            start_s: 0.2,
+            end_s: 0.6,
+        };
+        let cut = edited(Job::Cut(Arc::new(stock.clone()), 0, part, false));
+        let records = [open(4, stock), open(5, tuned), open(6, cut)];
+        assert_eq!(
+            compared(&records, &[(4, 0), (4, 1), (5, 0), (6, 0)]),
+            [
+                "Stock  /  1",
+                "Stock  /  2",
+                "Tuned  /  1",
+                "Game · 0.2–0.6 s  /  1"
+            ]
+        );
+    }
+
+    #[test]
+    fn runs_of_an_unnamed_combination_keep_the_name_and_time_of_their_recording() {
+        let before = record(1, "Game", MONDAY);
+        let after = record(2, "Game", TUESDAY);
+        let mut both = combined(&[&before, &after]);
+        assert_eq!(both.title, "Game · 2 runs");
+        let labels = [
+            "Game  ·  2026-11-02 18:05  /  1",
+            "Game  ·  2026-11-03 18:05  /  2",
+        ];
+        // The second title is the one that earlier versions wrote.
+        for title in ["Game · 2 runs", "Comparison · 2 runs", ""] {
+            both.title = title.into();
+            let records = [open(3, both.clone())];
+            assert_eq!(compared(&records, &[(3, 0), (3, 1)]), labels, "{title}");
+        }
+        let other = record(4, "Another game", MONDAY);
+        let mixed = combined(&[&before, &other]);
+        assert_eq!(mixed.title, "Comparison · 2 runs");
+        assert_eq!(
+            compared(&[open(5, mixed)], &[(5, 0), (5, 1)]),
+            ["Game  /  1", "Another game  /  2"]
+        );
+    }
+
+    #[test]
+    fn a_recording_and_its_copy_in_a_combination_read_differently() {
+        let stock = record(1, "Stock", MONDAY);
+        let tuned = record(2, "Tuned", TUESDAY);
+        let both = open(3, combined(&[&stock, &tuned]));
+        let records = [stock, tuned, both];
+        // Beside each other, the record tells them apart. On its own, it needs no more.
+        assert_eq!(compared(&records, &[(3, 0)]), ["Stock  /  1"]);
+        assert_eq!(
+            compared(&records, &[(1, 0), (3, 0), (3, 1)]),
+            [
+                "Stock  /  1",
+                "Stock  ·  Comparison · 2 runs  /  1",
+                "Tuned  /  2"
+            ]
+        );
+    }
+
+    #[test]
+    fn synthetic_runs_of_two_simulations_can_be_told_apart() {
+        let simulation = |id, rate| {
+            let trial = crate::pace_lab::Trial::new(rate, &[5., 8., 7.]).unwrap();
+            open(id, trial.comparison())
+        };
+        let records = [simulation(1, 90.), simulation(2, 120.)];
+        assert_eq!(
+            compared(&records[..1], &[(1, 0)]),
+            ["Simulated work only  ·  synthetic"]
+        );
+        let labels = compared(&records, &[(1, 0), (2, 0), (1, 1), (2, 1)]);
+        let different: HashSet<_> = labels.iter().collect();
+        assert_eq!(different.len(), 4, "{labels:?}");
+    }
+
+    #[test]
+    fn a_picker_says_which_recording_a_combined_run_is_from() {
+        let first = record(1, "Game", MONDAY);
+        let second = record(2, "Game", TUESDAY);
+        let third = record(3, "Tuned", TUESDAY);
+        assert_eq!(run_labels(&first.data), ["Run 1"]);
+        assert_eq!(
+            run_labels(&combined(&[&first, &second])),
+            ["Run 1  ·  2026-11-02 18:05", "Run 2  ·  2026-11-03 18:05"]
+        );
+        assert_eq!(
+            run_labels(&combined(&[&first, &third])),
+            ["Run 1  ·  Game", "Run 2  ·  Tuned"]
+        );
+    }
+
+    #[test]
+    fn the_parts_of_a_run_are_named_after_their_range() {
+        let run = record(1, "Game", MONDAY).data;
+        let part = |start_s, end_s, inverse| {
+            let range = Window { start_s, end_s };
+            edited(Job::Cut(run.clone(), 0, range, inverse)).title
+        };
+        assert_eq!(part(0., 0.5, false), "Game · 0.0–0.5 s");
+        assert_eq!(part(0.5, 1., false), "Game · 0.5–1.0 s");
+        assert_eq!(part(0.5, 1., true), "Game · without 0.5–1.0 s");
+    }
+
+    #[test]
+    fn one_long_hitch_leaves_the_distribution_readable() {
+        let analysis = |interval: fn(u32) -> f64| {
+            let frames = (0..7200).map(|i| Frame {
+                time_s: f64::from(i) / 120.,
+                present_ms: Some(if i == 3000 { 400. } else { interval(i) }),
+                ..Default::default()
+            });
+            let run = Run {
+                frames: frames.collect(),
+                ..Default::default()
+            };
+            let key = AnalysisKey {
+                selection: Selection { record: 1, run: 0 },
+                timing: Timing::Present,
+                range: None,
+                target: 120.,
+            };
+            Analysis::for_run(key, &run, None)
+        };
+        // From 7.4 to 9.2 ms in even steps.
+        let spread = analysis(|i| 7.4 + f64::from(i % 19) / 10.);
+        let filled = spread.bins.iter().filter(|bin| bin.2 > 0);
+        assert!(filled.clone().count() >= 15, "{:?}", spread.bins);
+        assert!(filled.clone().all(|bin| bin.2 < 1000), "{:?}", spread.bins);
+        assert_eq!(filled.map(|bin| bin.2).sum::<usize>(), 7199);
+        assert_eq!(spread.slower, 1);
+        // The P99 of a capped run is its shortest interval as well.
+        let capped = analysis(|_| 10.);
+        assert_eq!(capped.bins.iter().map(|bin| bin.2).max(), Some(7199));
+        assert_eq!(capped.slower, 1);
     }
 
     #[test]

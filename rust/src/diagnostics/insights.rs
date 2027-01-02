@@ -64,8 +64,7 @@ impl Diagnostics {
 
     fn timeline_gap(&self) -> Option<String> {
         let gap_ms = self.timeline_gap_ms?;
-        // Stamping a frame at its start or at its present moves each end by up to one interval.
-        if gap_ms.abs() <= 2.0 * self.slowest.first()?.present_ms {
+        if gap_ms.abs() <= self.timeline_slack_ms {
             return None;
         }
         Some(if gap_ms > 0.0 {

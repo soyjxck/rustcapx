@@ -151,7 +151,7 @@ fn changed_selection_closing_and_non_native_modes_cancel_before_polling() {
             2 => app.live.monitor_only = false,
             _ => {}
         }
-        app.detect_game(&egui::Context::default(), change == 3);
+        app.detect_game(change == 3);
         assert!(app.live.watch.is_none());
         assert!(!app.live.busy() && !app.jobs.busy());
     }
@@ -171,4 +171,26 @@ fn selection_rejects_relative_paths_shell_hosts_and_different_file_names() {
     ] {
         assert!(platform::Game::from_image(name, path.into()).is_none());
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_recording_from_an_automatic_monitor_keeps_the_ticked_sensors() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = Desktop::default();
+    (app.live, app.prefs) = native_monitor();
+    app.prefs.recordings = temp.path().to_owned();
+    app.prefs.delay_s = 60;
+    let plan = app.live.automatic_plan(&app.prefs, 314161).unwrap();
+    let mut stand_in = plan.clone();
+    stand_in.source = Source::Replay;
+    app.live.begin(stand_in).unwrap();
+    app.live.active.as_mut().unwrap().plan = plan;
+    app.record_monitor();
+    app.advance_capture();
+    let (_, plan) = app.live.countdown.as_ref().expect("the recording is armed");
+    let sensors = plan.sensors.expect("sensors are on");
+    assert!(sensors.system && sensors.hwinfo && sensors.logical_cpu);
+    assert!(plan.obs && plan.attach_system && plan.pid == 314161);
+    app.live.stop();
 }

@@ -1,7 +1,7 @@
 use super::*;
 
 // All grants below refer to inert test data. Only a replay backend is created.
-fn approved() -> (tempfile::TempDir, Live, Preferences) {
+fn approved_console() -> (tempfile::TempDir, Live, Preferences) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("PresentMon.exe");
     std::fs::write(&path, b"offline fixture").unwrap();
@@ -22,7 +22,7 @@ fn approved() -> (tempfile::TempDir, Live, Preferences) {
 }
 
 fn drained() -> (tempfile::TempDir, Live, Recording) {
-    let (dir, mut live, mut prefs) = approved();
+    let (dir, mut live, mut prefs) = approved_console();
     let plan = live.options(&prefs, 4711);
     prefs.source = Source::Replay;
     live.begin(live.plan(&prefs).unwrap()).unwrap();
@@ -46,7 +46,7 @@ fn silence() -> Result<Session> {
 
 #[test]
 fn the_selected_path_alone_never_authorizes_a_console_retry() {
-    let (dir, mut live, mut prefs) = approved();
+    let (dir, mut live, mut prefs) = approved_console();
     assert_eq!(live.options(&prefs, 4711).path, prefs.presentmon);
     live.monitor_only = false;
     let mut quick = live.options(&prefs, 4711);
@@ -99,7 +99,12 @@ fn timeout_alone_or_the_wrong_end_reason_cannot_restart_a_monitor() {
     done.plan.monitor_only = false;
     assert!(live.retry_plan(&done, &empty).is_none());
     done.plan.monitor_only = true;
-    live.handoff = Some((done.plan.clone(), Duration::ZERO));
+    live.handoff = Some(Handoff {
+        plan: done.plan.clone(),
+        delay: Duration::ZERO,
+        fallback: true,
+        repeat: None,
+    });
     assert!(live.retry_plan(&done, &empty).is_none());
     live.handoff = None;
     done.plan.duration = WAIT;
@@ -132,4 +137,83 @@ fn late_native_frames_prevent_launch_and_explain_the_short_run() {
             .any(|message| message.contains("final buffers"))
     );
     assert!(live.active.is_none());
+}
+
+/// The capture key was pressed before the monitor could try the approved console.
+fn handed_over(prefs: &Preferences, live: &mut Live, fallback: bool) {
+    let mut plan = live.options(prefs, 4711);
+    plan.monitor_only = false;
+    plan.path = None;
+    live.handoff = Some(Handoff {
+        plan,
+        delay: Duration::from_secs(60),
+        fallback,
+        repeat: None,
+    });
+}
+
+#[test]
+fn a_recording_behind_a_silent_monitor_takes_the_approved_console() {
+    for (silent, fallback, approved, expected) in [
+        (true, true, true, Source::PresentMon),
+        // Frames arrived, an automatic monitor never falls back, nothing was approved.
+        (false, true, true, Source::Native),
+        (true, false, true, Source::Native),
+        (true, true, false, Source::Native),
+    ] {
+        let (dir, mut live, mut prefs) = approved_console();
+        prefs.recordings = dir.path().to_owned();
+        if !approved {
+            live.native_retry = None;
+        }
+        handed_over(&prefs, &mut live, fallback);
+        live.start_handoff(&prefs, silent).unwrap();
+        let (_, plan) = live.countdown.as_ref().unwrap();
+        assert!(plan.source == expected && plan.saves() && plan.pid == 4711);
+        let console = expected == Source::PresentMon;
+        assert_eq!(plan.on_approval, console);
+        assert_eq!(plan.path, prefs.presentmon.filter(|_| console));
+        // Nobody allowed the console to trace input.
+        assert!(!console || !plan.pc_latency);
+        live.stop();
+    }
+}
+
+#[test]
+fn an_approved_console_is_checked_again_right_before_a_recording_starts_it() {
+    let (_dir, mut live, prefs) = approved_console();
+    let mut plan = live.options(&prefs, 4711);
+    plan.monitor_only = false;
+    live.record_with_approved_console(&mut plan, &prefs);
+    std::fs::write(plan.path.as_ref().unwrap(), b"another fixture").unwrap();
+    let error = live.begin(plan.clone()).unwrap_err();
+    assert!(format!("{error:#}").contains("changed"), "{error:#}");
+    assert!(live.native_retry.is_none() && live.active.is_none());
+    // Without the approval it does not start at all.
+    assert!(live.begin(plan).is_err() && live.active.is_none());
+}
+
+#[test]
+fn a_series_behind_a_silent_monitor_repeats_the_approved_console() {
+    let (dir, live, mut prefs) = approved_console();
+    prefs.recordings = dir.path().to_owned();
+    let mut app = Desktop::default();
+    (app.live, app.prefs) = (live, prefs);
+    app.series = crate::desktop::series::Series::automatic_example(false);
+    let mut plan = app.live.options(&app.prefs, std::process::id());
+    plan.monitor_only = false;
+    let repeat = app.repetitions_of(&plan, false).unwrap();
+    app.live.handoff = Some(Handoff {
+        plan,
+        delay: Duration::from_secs(60),
+        fallback: true,
+        repeat,
+    });
+    app.live.start_handoff(&app.prefs, true).unwrap();
+    app.advance_capture();
+    let (_, plan) = app.live.countdown.as_ref().expect("the first run is armed");
+    assert!(plan.source == Source::PresentMon && plan.on_approval);
+    let repeat = app.live.repeat.as_ref().unwrap();
+    repeat.check_start(plan).unwrap();
+    app.live.stop();
 }

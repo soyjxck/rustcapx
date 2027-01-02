@@ -11,16 +11,18 @@
 //! `Win32_Graphics_Gdi`, `Win32_UI_HiDpi`, `Win32_UI_WindowsAndMessaging`. On other systems, there
 //! is only the main monitor.
 
-use eframe::egui::{Context, Id, Vec2, vec2};
+use emath::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::cmp::Ordering::{Equal, Greater, Less};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long the monitors found last pass for the connected ones.
 pub(crate) const INTERVAL: Duration = Duration::from_secs(1);
 /// The top left corner of the main monitor.
-pub(super) const MAIN_CORNER: [i32; 2] = [0, 0];
+#[cfg(test)]
+const MAIN_CORNER: [i32; 2] = [0, 0];
 
 /// More bytes than a device path of Windows can have.
 const LONGEST_ID: usize = 512;
@@ -147,39 +149,44 @@ fn model(id: &str) -> Option<&str> {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Monitors {
     list: Arc<[Monitor]>,
-    /// When that was, in the time of egui. `None` if nobody has looked for them yet.
-    time: Option<f64>,
+    time: Option<Instant>,
+}
+
+// Both GPUI controls and the native window run on the same UI thread.
+thread_local! {
+    static CACHE: RefCell<Monitors> = RefCell::default();
 }
 
 impl Monitors {
     /// What is known already, without looking for any. Empty until someone does.
-    pub fn known(ctx: &Context) -> Self {
-        ctx.data(|data| data.get_temp(key())).unwrap_or_default()
+    pub fn known() -> Self {
+        CACHE.with_borrow(Clone::clone)
     }
 
     /// For the list in the editor.
-    pub fn look(ctx: &Context) -> Self {
-        Self::refreshed(ctx, |_| connected(ctx, &[]))
+    pub fn look() -> Self {
+        Self::refreshed(Instant::now(), |_| connected(&[]))
     }
 
     /// For the HUD. As long as every monitor stays where it is, this does not ask for their names.
     /// That takes Windows longer, and a game may be running.
-    pub fn watch(ctx: &Context) -> Self {
-        Self::refreshed(ctx, |known| connected(ctx, known))
+    pub fn watch() -> Self {
+        Self::refreshed(Instant::now(), connected)
     }
 
-    fn refreshed(ctx: &Context, search: impl FnOnce(&[Monitor]) -> Vec<Monitor>) -> Self {
-        let now = ctx.input(|i| i.time);
-        let known = Self::known(ctx);
-        let age = known.time.map(|time| now - time);
-        if age.is_some_and(|age| age < INTERVAL.as_secs_f64()) {
+    fn refreshed(now: Instant, search: impl FnOnce(&[Monitor]) -> Vec<Monitor>) -> Self {
+        let known = Self::known();
+        if known
+            .time
+            .is_some_and(|time| now.saturating_duration_since(time) < INTERVAL)
+        {
             return known;
         }
         let monitors = Self {
             list: search(&known.list).into(),
             time: Some(now),
         };
-        ctx.data_mut(|data| data.insert_temp(key(), monitors.clone()));
+        CACHE.with_borrow_mut(|cache| *cache = monitors.clone());
         monitors
     }
 
@@ -258,23 +265,19 @@ impl Monitors {
     }
 }
 
-fn key() -> Id {
-    Id::new("connected monitors")
-}
-
 /// The connected monitors. Those in `known` keep their names if nothing about the desktop changed.
 #[cfg(all(windows, not(test)))]
-fn connected(_: &Context, known: &[Monitor]) -> Vec<Monitor> {
+fn connected(known: &[Monitor]) -> Vec<Monitor> {
     native::connected(known)
 }
 
 #[cfg(test)]
-fn connected(ctx: &Context, _: &[Monitor]) -> Vec<Monitor> {
-    simulated::connected(ctx)
+fn connected(_: &[Monitor]) -> Vec<Monitor> {
+    simulated::connected()
 }
 
 #[cfg(not(any(windows, test)))]
-fn connected(_: &Context, _: &[Monitor]) -> Vec<Monitor> {
+fn connected(_: &[Monitor]) -> Vec<Monitor> {
     Vec::new()
 }
 
@@ -520,7 +523,7 @@ mod native {
 /// Monitors for tests, which never ask Windows for those of the PC they run on.
 #[cfg(test)]
 pub(crate) mod simulated {
-    use super::{Context, MAIN_CORNER, Monitor, Stage, key};
+    use super::{CACHE, MAIN_CORNER, Monitor, RefCell, Stage};
 
     /// A monitor of a model with this name. The one in the corner of the desktop is the main one.
     pub fn monitor(name: &str, corner: [i32; 2], size: [i32; 2], scale: f32) -> Monitor {
@@ -538,14 +541,18 @@ pub(crate) mod simulated {
         }
     }
 
-    /// Connects these monitors and disconnects all others.
-    pub fn connect(ctx: &Context, monitors: &[Monitor]) {
-        ctx.data_mut(|data| data.insert_temp(key(), monitors.to_vec()));
+    thread_local! {
+        static SCREENS: RefCell<Vec<Monitor>> = const { RefCell::new(Vec::new()) };
     }
 
-    pub fn connected(ctx: &Context) -> Vec<Monitor> {
-        let monitors = ctx.data(|data| data.get_temp::<Vec<Monitor>>(key()));
-        monitors.expect("nothing in this test may look for monitors")
+    /// Connects these monitors and disconnects all others.
+    pub fn connect(monitors: &[Monitor]) {
+        SCREENS.with_borrow_mut(|screens| *screens = monitors.to_vec());
+        CACHE.with_borrow_mut(|cache| *cache = Default::default());
+    }
+
+    pub fn connected() -> Vec<Monitor> {
+        SCREENS.with_borrow(Clone::clone)
     }
 }
 
@@ -553,7 +560,6 @@ pub(crate) mod simulated {
 mod tests {
     use super::simulated::{connect, monitor};
     use super::*;
-    use eframe::egui::RawInput;
 
     fn main_one() -> Monitor {
         monitor("Main", [0, 0], [2560, 1440], 1.0)
@@ -562,7 +568,7 @@ mod tests {
     fn found(monitors: &[Monitor]) -> Monitors {
         Monitors {
             list: monitors.into(),
-            time: Some(0.0),
+            time: Some(Instant::now()),
         }
     }
 
@@ -593,14 +599,6 @@ mod tests {
         twin.stage.corner = corner;
         twin.is_main = corner == MAIN_CORNER;
         twin
-    }
-
-    fn pass(ctx: &Context, seconds: f64, look: impl Fn(&Context)) {
-        let input = RawInput {
-            time: Some(seconds),
-            ..Default::default()
-        };
-        let _ = ctx.run(input, look);
     }
 
     #[test]
@@ -722,26 +720,36 @@ mod tests {
 
     #[test]
     fn monitors_are_looked_for_once_per_second_and_only_on_request() {
-        let ctx = Context::default();
-        // It would panic if it looked for any.
-        pass(&ctx, 5.0, |ctx| {
-            assert!(Monitors::known(ctx).list.is_empty());
-        });
-
         let other = monitor("Other", [2560, 0], [1920, 1080], 1.0);
-        connect(&ctx, &[main_one(), other]);
-        for look in [Monitors::look, Monitors::watch] {
-            pass(&ctx, 6.0, |ctx| assert_eq!(look(ctx).list.len(), 2));
-        }
-        connect(&ctx, &[main_one()]);
-        pass(&ctx, 6.9, |ctx| {
-            assert_eq!(Monitors::watch(ctx).list.len(), 2);
-        });
-        pass(&ctx, 7.1, |ctx| {
-            assert_eq!(Monitors::known(ctx).list.len(), 2);
-            assert_eq!(Monitors::watch(ctx).list.len(), 1);
-            assert_eq!(Monitors::known(ctx).list.len(), 1);
-        });
+        connect(&[main_one(), other]);
+        assert!(Monitors::known().list.is_empty());
+        assert_eq!(Monitors::look().list.len(), 2);
+        let start = Monitors::known().time.unwrap();
+        let before = start + Duration::from_millis(999);
+        let still_cached = Monitors::refreshed(before, |_| panic!("refreshed too soon"));
+        assert_eq!(still_cached.list.len(), 2);
+        assert_eq!(Monitors::known().list.len(), 2);
+        let refreshed = Monitors::refreshed(start + INTERVAL, |_| vec![main_one()]);
+        assert_eq!(refreshed.list.len(), 1);
+        assert_eq!(Monitors::known().list.len(), 1);
+        assert_eq!(Monitors::watch().list.len(), 1);
+    }
+
+    #[test]
+    fn the_target_returns_when_reconnected_without_switching_the_saved_choice() {
+        let other = monitor("Other", [-1920, 0], [1920, 1080], 1.25);
+        let choice = other.choice();
+        connect(&[main_one(), other.clone()]);
+        let monitors = Monitors::watch();
+        assert_eq!(monitors.home(Some(&choice)), Some(&other));
+        let start = monitors.time.unwrap();
+        let single = Monitors::refreshed(start + INTERVAL, |_| vec![main_one()]);
+        assert_eq!(single.home(Some(&choice)), Some(&main_one()));
+        assert!(single.lacks(&choice));
+        let both = Monitors::refreshed(start + INTERVAL * 2, connected);
+        assert_eq!(both.home(Some(&choice)), Some(&other));
+        assert_eq!(both.home(None), Some(&main_one()));
+        assert!(!both.lacks(&choice));
     }
 
     #[test]

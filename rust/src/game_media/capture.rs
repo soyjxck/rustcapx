@@ -42,6 +42,8 @@ use windows::{
 };
 
 const BUFFERS: i32 = 2;
+/// A game that keeps the graphics device busy only delays a frame. This long is a hang.
+const STALLED: Duration = Duration::from_secs(5);
 const RESIZED: &str = "The selected window changed size. Capture discarded.";
 
 pub(super) trait Source {
@@ -57,6 +59,8 @@ pub(super) struct Capture {
     pool: Closing<Direct3D11CaptureFramePool>,
     token: i64,
     arrived: Receiver<()>,
+    /// When the frame was copied that the graphics device has not handed over yet.
+    copied: Option<Instant>,
     gpu: Readback,
     target: Arc<Binding>,
     _apartment: Apartment,
@@ -117,6 +121,7 @@ impl Capture {
             pool,
             token,
             arrived,
+            copied: None,
             gpu,
             target,
             _apartment: apartment,
@@ -142,8 +147,29 @@ impl Source for Capture {
     }
 
     fn next(&mut self, wait: Duration, output: Size) -> Result<Option<Frame>> {
+        let copied = match self.copied {
+            Some(copied) => copied,
+            None => {
+                if !self.copy_newest(wait)? {
+                    return Ok(None);
+                }
+                *self.copied.insert(Instant::now())
+            }
+        };
+        // There is one staging texture. Under load the frames after this one are dropped
+        // until it has been read.
+        let frame = self.gpu.read(output, copied, wait)?;
+        if frame.is_some() {
+            self.copied = None;
+        }
+        Ok(frame)
+    }
+}
+
+impl Capture {
+    fn copy_newest(&self, wait: Duration) -> Result<bool> {
         match self.arrived.recv_timeout(wait) {
-            Err(RecvTimeoutError::Timeout) => return Ok(None),
+            Err(RecvTimeoutError::Timeout) => return Ok(false),
             Err(RecvTimeoutError::Disconnected) => bail!("The capture session ended."),
             Ok(()) => (),
         }
@@ -157,10 +183,11 @@ impl Source for Capture {
                 Err(e) => return Err(e.into()),
             }
         }
-        let Some(frame) = newest else { return Ok(None) };
+        let Some(frame) = newest else {
+            return Ok(false);
+        };
         self.gpu.copy(&frame)?;
-        drop(frame);
-        Ok(Some(self.gpu.read(output)?))
+        Ok(true)
     }
 }
 
@@ -215,6 +242,50 @@ impl D3d11 {
 fn resolves_capture_exports_without_creating_a_device() -> Result<()> {
     assert!(D3d11::load()?.create.is_some());
     Ok(())
+}
+
+/// Asks for a copied texture until it is ready or `wait` is over. Only a device that hands
+/// over nothing for seconds is an error.
+fn ready(
+    copied: Instant,
+    wait: Duration,
+    mut map: impl FnMut() -> windows::core::Result<()>,
+) -> Result<bool> {
+    let start = Instant::now();
+    loop {
+        match map() {
+            Ok(()) => return Ok(true),
+            Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
+                ensure!(
+                    copied.elapsed() < STALLED,
+                    "The graphics device did not return a frame in time."
+                );
+                if start.elapsed() >= wait {
+                    return Ok(false);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+#[test]
+fn a_busy_graphics_device_delays_a_frame_and_only_a_hang_ends_the_clip() {
+    use windows::core::Error;
+    let busy = || Err(Error::from_hresult(DXGI_ERROR_WAS_STILL_DRAWING));
+    let wait = Duration::from_millis(3);
+    let second = Instant::now() - Duration::from_secs(1);
+    assert!(!ready(second, wait, busy).unwrap());
+    assert!(ready(second, wait, || Ok(())).unwrap());
+    let mut polls = 0;
+    let soon = ready(Instant::now(), Duration::from_secs(60), || {
+        polls += 1;
+        if polls < 4 { busy() } else { Ok(()) }
+    });
+    assert!(soon.unwrap() && polls == 4);
+    assert!(ready(Instant::now() - STALLED, wait, busy).is_err());
+    assert!(ready(second, wait, || Err(Error::from_hresult(E_NOINTERFACE))).is_err());
 }
 
 struct Readback {
@@ -311,12 +382,11 @@ impl Readback {
         Ok(())
     }
 
-    fn read(&self, output: Size) -> Result<Frame> {
+    fn read(&self, output: Size, copied: Instant, wait: Duration) -> Result<Option<Frame>> {
         let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-        let start = Instant::now();
-        loop {
+        let mapped = ready(copied, wait, || {
             // SAFETY: only this worker maps the staging resource, always read-only.
-            let result = unsafe {
+            unsafe {
                 self.context.Map(
                     &self.texture,
                     0,
@@ -324,18 +394,10 @@ impl Readback {
                     D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
                     Some(&mut map),
                 )
-            };
-            match result {
-                Ok(()) => break,
-                Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
-                    ensure!(
-                        start.elapsed() < Duration::from_millis(200),
-                        "The graphics device did not return a frame in time."
-                    );
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                Err(e) => return Err(e.into()),
             }
+        })?;
+        if !mapped {
+            return Ok(None);
         }
         let _guard = Mapped(self);
         let pitch = map.RowPitch as usize;
@@ -354,6 +416,7 @@ impl Readback {
             assert!(y < self.size.height);
             unsafe { std::slice::from_raw_parts(map.pData.cast::<u8>().add(y * pitch), bytes) }
         })
+        .map(Some)
     }
 }
 

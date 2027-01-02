@@ -11,7 +11,8 @@
 //!   Intel PresentMon app.
 //! - **OCAT**, with the system details in the first row.
 //! - **FrameView**, with the sensor readings in every row.
-//! - **MangoHud**, including its hardware readings and optional system header.
+//! - **MangoHud**, including its hardware readings and optional system header. Versions 0.6.2 to
+//!   0.6.8 wrote the frame times in microseconds, which the frame rate beside them shows.
 //! - **SilkHz**, the frame pacer that became ButterCap. Its intervals lie between two releases of
 //!   the pacing wait, and the wait itself is a track of the run.
 //!
@@ -27,6 +28,10 @@
 //! - **Time** starts at 0 with the first frame of a run, for its frames and its readings alike. The
 //!   extra `time_origin_s` is the recorded time of that frame, which lines up the runs of a file.
 //!   The unit is that in the name of the column, unless the durations in the table contradict it.
+//!   PresentMon can also write ticks of the performance counter, which have no unit, and local
+//!   dates. Both are used if their steps are the durations in the table. Otherwise, and without a
+//!   time column, the times are the sum of these durations. Two displays of one present can
+//!   share a timestamp even on a clock whose frequency is unknown. Their interval counts once.
 //! - **Missing** values are `None`: empty cells, `NA` and the like, and a 0 where nothing can take
 //!   no time, as a present interval, the time until a frame is rendered or displayed and the PC
 //!   latency. A display interval of 0 is only missing for a dropped frame, since two frames can
@@ -46,12 +51,12 @@
 //! - **Errors** name the line. A value that is no number, a row that does not fit the header and
 //!   time that jumps back end the import. The one exception is a last line that breaks off. Empty
 //!   cells behind the last named column are the padding of a spreadsheet and fit every header.
-//! - **Warnings** in the session tell what else a reader of the numbers has to know. One about a
-//!   single run of several starts with its number, by which [`edit`](crate::edit) finds it, and
-//!   none names a stream. That goes for all that the rows of a run have wrong with them, so a run
-//!   that is kept or shared alone says nothing about the programs beside it. The metadata has the
-//!   system details by the names of a JSON record, and in `csv` the column behind every field and
-//!   the columns that were left out.
+//! - **Warnings** in the session tell what else a reader of the numbers has to know, such as time
+//!   that no present interval covers. One about a single run of several starts with its number, by
+//!   which [`edit`](crate::edit) finds it, and none names a stream. That goes for all that the rows
+//!   of a run have wrong with them, so a run that is kept or shared alone says nothing about the
+//!   programs beside it. The metadata has the system details by the names of a JSON record, and in
+//!   `csv` the column behind every field and the columns that were left out.
 
 mod order;
 mod presents;
@@ -64,13 +69,13 @@ pub use presents::RowReader;
 pub(crate) use row::DROPPED_UNKNOWN;
 pub use row::RowParser;
 
-use crate::model::{Run, Sample, Session, StreamId};
+use crate::model::{Frame, FrameKind, Run, Sample, Session, StreamId};
 use anyhow::{Context, Error, Result, anyhow, ensure};
 use chrono::NaiveDateTime;
 use csv::{Reader, ReaderBuilder, StringRecord};
 use encoding_rs::{UTF_8, WINDOWS_1252};
 use presents::{Precision, Presents};
-use row::{Layout, cell};
+use row::{Layout, TICKS_PER_S, cell};
 use sensors::{Readings, SensorColumn};
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
@@ -78,6 +83,7 @@ use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
+use std::ops::Range;
 
 /// How far a row may lie behind an earlier one. PresentMon writes a frame when it is complete, at
 /// most about two seconds after its present. Longer steps back are the start of another recording.
@@ -87,8 +93,16 @@ const LATEST_ROW_S: f64 = 5.0;
 const FEW_FRAMES: usize = 20;
 const MAX_FRAMES: usize = 3_000_000;
 const MAX_STREAMS: usize = 4096;
-const MAX_SENSOR_CELLS: usize = 8_000_000;
+/// The most sensor readings that are kept, which take about 600 MB. That is enough for hours of a
+/// FrameView log, since most of its rows repeat the readings of the row before.
+const MAX_SENSOR_CELLS: usize = 24_000_000;
 const MAX_COLUMNS: usize = 4096;
+/// More lines above a table than any program writes.
+const MAX_DETAILS: usize = 1000;
+/// How many resolutions of a run are told. Every row is compared with them.
+const MAX_RESOLUTIONS: usize = 16;
+/// The step of the performance counter on current systems and of the dates in a table (ms).
+const RAW_STEP_MS: f64 = 1e-4;
 
 /// The system details, by the names CapFrameX uses above its tables.
 type Details = BTreeMap<String, String>;
@@ -125,20 +139,48 @@ pub fn read<R: Read>(mut input: R) -> Result<Session> {
     );
 
     let (mut details, table) = details_above(&text);
-    let mut rows = Rows::new(&text, table);
+    let rows = frame_table(&text, table, &mut details)?;
+    let parser = RowParser::from_header(&rows.record)?;
+    // Whatever speaks against such a clock, the table can still be read without it.
+    if let Some(parser) = parser.with_raw_clock()
+        && let Ok(session) = frame_table(&text, table, &mut details)
+            .and_then(|rows| read_frames(rows, &parser, details.clone(), warnings.clone()))
+    {
+        return Ok(session);
+    }
+    read_frames(rows, &parser, details, warnings)
+}
+
+/// The table of frames, with its header as the current record. What stands above it goes into the
+/// details.
+fn frame_table<'file>(
+    text: &'file str,
+    table: usize,
+    details: &mut Details,
+) -> Result<Rows<'file>> {
+    let mut rows = Rows::new(text, table);
     ensure!(rows.advance()?, "The file has no table");
-    read_mangohud_details(&mut rows, &mut details)?;
+    read_mangohud_details(&mut rows, details)?;
     ensure!(
         rows.record.len() <= MAX_COLUMNS,
         "The frame log has more than {MAX_COLUMNS} columns"
     );
-    let parser = RowParser::from_header(&rows.record)?;
+    Ok(rows)
+}
+
+/// Reads the frames below the header.
+fn read_frames(
+    mut rows: Rows,
+    parser: &RowParser,
+    mut details: Details,
+    mut warnings: Vec<String>,
+) -> Result<Session> {
     let columns = if parser.layout() == Layout::MangoHud {
         sensors::mango_columns(parser.names())
     } else {
         sensors::columns(parser.names())
     };
-    let (mut streams, first, precision) = collect(&mut rows, &parser, &columns, &mut warnings)?;
+    let (mut streams, first, precision) = collect(&mut rows, parser, &columns, &mut warnings)?;
 
     for name in row::DETAILS {
         if let Some(text) = parser
@@ -152,19 +194,33 @@ pub fn read<R: Read>(mut input: R) -> Result<Session> {
         }
     }
 
-    let scale = clock_scale(&parser, &streams, &mut warnings);
-    if parser.counter().is_some() {
-        convert_counter(&mut streams);
+    if parser.layout() == Layout::MangoHud {
+        convert_frame_times(parser, &mut streams, &mut warnings);
     }
-    let present_unit_ms = present_unit_ms(&streams);
+    let raw_scale = if parser.has_raw_clock() {
+        let scale = raw_clock_scale(parser, &streams, &mut warnings);
+        Some(scale.context("The steps of the time column are not the durations in the table")?)
+    } else {
+        None
+    };
+    let scale = raw_scale.or_else(|| clock_scale(parser, &streams, &mut warnings));
+    if parser.counter().is_some() {
+        let is_usual = parser.has_tick_clock() && raw_scale == Some(1.0);
+        convert_counter(&mut streams, is_usual);
+    }
+    let present_unit_ms = match raw_scale {
+        Some(scale) => 1e3 * scale,
+        None => present_unit_ms(&streams),
+    };
+    let precision = raw_scale.is_none().then_some(precision);
     for stream in &mut streams {
         stream.settle(scale, precision, present_unit_ms)?;
     }
     streams.sort_by_key(|stream| Reverse(stream.run.frames.len()));
     if parser.layout() == Layout::SilkHz {
-        streams[0].read_pacing(&parser, &first, &mut warnings)?;
+        streams[0].read_pacing(parser, &first, &mut warnings)?;
     }
-    describe(&parser, &streams, &mut warnings);
+    describe(parser, &streams, &mut warnings);
 
     let loads = sensors::gpu_loads(&columns, streams.iter().map(|stream| &stream.readings));
     // The busiest card rendered the game. The first one wins a tie.
@@ -195,7 +251,7 @@ pub fn read<R: Read>(mut input: R) -> Result<Session> {
         );
     }
 
-    Ok(session(details, runs, &parser, &columns, warnings))
+    Ok(session(details, runs, parser, &columns, warnings))
 }
 
 /// The text of a file. A byte order mark decides, as PresentMon writes one.
@@ -232,6 +288,7 @@ fn details_above(text: &str) -> (Details, usize) {
         if let Some(entry) = content.strip_prefix("//") {
             if let Some((name, value)) = entry.split_once('=')
                 && !value.trim().is_empty()
+                && details.len() < MAX_DETAILS
             {
                 details.insert(name.trim().to_owned(), value.trim().to_owned());
             }
@@ -347,6 +404,8 @@ struct Stream {
     run: Run,
     readings: Readings,
     resolutions: Vec<String>,
+    /// There are more than [`MAX_RESOLUTIONS`].
+    has_more_resolutions: bool,
     /// The time from each frame to the next one, in a table without present intervals.
     cpu_frames: Vec<Option<f64>>,
     /// When each frame was presented, as it is written. Empty if the table does not say it.
@@ -362,6 +421,14 @@ struct Stream {
     is_restored: bool,
     /// How many of the present intervals that were worked out assume that no row is missing.
     unsure: usize,
+    /// How many rows are not later than the one before and have no clock to tell their time.
+    unplaced: usize,
+    /// Raw timestamp of the previous display if it has not already been paired.
+    unpaired_stamp: Option<f64>,
+    /// How many frame times and frame rates of MangoHud make a second in milliseconds, and how many
+    /// in microseconds.
+    in_ms: usize,
+    in_us: usize,
 }
 
 /// Splits the rows by stream. Also returns the first row, which can have the system details, and
@@ -374,12 +441,19 @@ fn collect(
 ) -> Result<(Vec<Stream>, StringRecord, Precision)> {
     let header = rows.record.clone();
     let resolution = parser.position("Resolution");
+    // Even if there were too few steps to establish its rate, a clock can identify one present.
+    let fallback_clock = parser.with_raw_clock().filter(RowParser::has_presents);
+    let rate = match parser.layout() {
+        Layout::MangoHud => parser.position("fps"),
+        _ => None,
+    };
     let mut first = None;
     let mut streams: Vec<Stream> = Vec::new();
     let mut places: HashMap<StreamId, usize> = HashMap::new();
     let mut readings: Vec<Option<f64>> = Vec::with_capacity(columns.len());
     let mut precision = Precision::default();
     let mut count = 0usize;
+    let mut cells = 0usize;
 
     while rows.advance()? {
         let aligned = parser.aligned(&rows.record);
@@ -400,10 +474,6 @@ fn collect(
         ensure!(
             count <= MAX_FRAMES,
             "More than {MAX_FRAMES} frames in one file. Split the recording before importing."
-        );
-        ensure!(
-            count.saturating_mul(columns.len() + parser.timings.len()) <= MAX_SENSOR_CELLS,
-            "More than {MAX_SENSOR_CELLS} sensor cells. Split the log before importing."
         );
         let decoded = parser.decode(row).map_err(|error| rows.error(&error))?;
         let mut frame = decoded.frame;
@@ -439,12 +509,17 @@ fn collect(
         if stream.run.runtime.is_empty() {
             stream.run.runtime = decoded.runtime;
         }
+        let shared = fallback_clock
+            .as_ref()
+            .is_some_and(|raw| stream.shares_present(raw.display_stamp(row), &frame));
         if parser.clock().is_none()
             && let Some(last) = stream.run.frames.last()
         {
             // A present interval reaches back to the frame before, a frame time on to the next one.
             let (interval_ms, lacks) = if parser.has_presents() {
-                (frame.present_ms, "has no present interval")
+                stream.unplaced += usize::from(decoded.is_not_later);
+                let none_ms = decoded.is_not_later.then_some(0.0);
+                (frame.present_ms.or(none_ms), "has no present interval")
             } else {
                 let frame_ms = stream.cpu_frames.last().copied().flatten();
                 (frame_ms, "follows a frame without a frame time")
@@ -456,7 +531,11 @@ fn collect(
                     rows.line()
                 )
             })?;
-            frame.time_s = last.time_s + interval_ms / 1e3;
+            frame.time_s = if shared {
+                last.time_s
+            } else {
+                last.time_s + interval_ms / 1e3
+            };
         }
         // These are event measurements. Preserve each row, even for two equal
         // latencies in a row or two frames with the same CPU start timestamp.
@@ -488,14 +567,33 @@ fn collect(
                 None
             }));
         }
+        cells += parser.timings.len();
         if !readings.is_empty() {
             let polled = parser.layout() == Layout::FrameView;
+            cells -= stream.readings.cells();
             stream.readings.push(frame.time_s, &readings, polled);
+            cells += stream.readings.cells();
         }
+        ensure!(
+            cells <= MAX_SENSOR_CELLS,
+            "More than {MAX_SENSOR_CELLS} sensor readings. Split the log before importing."
+        );
         if let Some(text) = resolution.and_then(|column| cell(row, column))
             && !stream.resolutions.iter().any(|known| known == text)
         {
-            stream.resolutions.push(text.to_owned());
+            if stream.resolutions.len() < MAX_RESOLUTIONS {
+                stream.resolutions.push(text.to_owned());
+            } else {
+                stream.has_more_resolutions = true;
+            }
+        }
+        if let Some(frame_ms) = frame.present_ms
+            && let Some(fps) = rate.and_then(|column| cell(row, column))
+            && let Ok(fps) = fps.parse::<f64>()
+        {
+            let second = frame_ms * fps;
+            stream.in_ms += usize::from((1e2..1e4).contains(&second));
+            stream.in_us += usize::from((1e5..1e7).contains(&second));
         }
         if !parser.has_presents() {
             stream.cpu_frames.push(decoded.cpu_frame_ms);
@@ -507,6 +605,102 @@ fn collect(
 
     let first = first.context("The table has no frames")?;
     Ok((streams, first, precision))
+}
+
+/// Brings the frame times of a MangoHud log to milliseconds.
+///
+/// Versions 0.6.2 to 0.6.8 wrote them in microseconds, and the header is the same. But a frame time
+/// and the frame rate beside it make a second. That rate is an average over some frames in most of
+/// these versions, so the rows vote on it.
+fn convert_frame_times(parser: &RowParser, streams: &mut [Stream], warnings: &mut Vec<String>) {
+    let Some(stream) = longest(streams) else {
+        return;
+    };
+    let has_rates = stream.in_ms + stream.in_us > 0;
+    if stream.in_us <= stream.in_ms && (has_rates || !stream.outlasts_its_clock()) {
+        return;
+    }
+    for stream in streams {
+        for frame in &mut stream.run.frames {
+            frame.present_ms = frame.present_ms.map(|us| us / 1e3);
+            if parser.clock().is_none() {
+                frame.time_s /= 1e3;
+            }
+        }
+        if parser.clock().is_none() {
+            for time_s in &mut stream.readings.times {
+                *time_s /= 1e3;
+            }
+        }
+    }
+    warnings.push(
+        "The frame times are in microseconds, as MangoHud 0.6.2 to 0.6.8 wrote them. They were \
+         divided by 1000."
+            .to_owned(),
+    );
+}
+
+/// By what to multiply the times of a clock without a unit of its own, so that its steps are the
+/// durations in the table. `None` if nothing makes them so.
+///
+/// Dates need no factor, and neither do ticks at 10 MHz. Older systems and a clock source that was
+/// set by hand have other rates, which the durations tell.
+fn raw_clock_scale(
+    parser: &RowParser,
+    streams: &[Stream],
+    warnings: &mut Vec<String>,
+) -> Option<f64> {
+    const SCALES: Range<f64> = 1e-3..10.0;
+    let stream = longest(streams)?;
+    let time_ms = |index: usize| {
+        let presented = stream.presented.get(index);
+        1e3 * presented.unwrap_or(&stream.run.frames[index].time_s)
+    };
+    // The step to each row, and how long it took. Rows of one present share its time, and PresentMon
+    // has no duration for a row that is late.
+    let steps = (1..stream.run.frames.len()).filter_map(|index| {
+        let step_ms = time_ms(index) - time_ms(index - 1);
+        let lasted_ms = stream.lasted_ms(index)?;
+        (step_ms > 0.0 && lasted_ms > 0.0).then_some((step_ms, lasted_ms))
+    });
+    let steps: Vec<(f64, f64)> = steps.collect();
+    let fitting = |scale: f64| {
+        let steps = steps.iter();
+        steps.filter(move |(step_ms, lasted_ms)| (step_ms * scale / lasted_ms - 1.0).abs() < 0.1)
+    };
+    let most = steps.len() / 2;
+    if fitting(1.0).count() > most.max(2) {
+        return Some(1.0);
+    }
+    if !parser.has_tick_clock() || steps.is_empty() {
+        return None;
+    }
+
+    let mut scales: Vec<f64> = steps.iter().map(|(step, lasted)| lasted / step).collect();
+    let (_, usual, _) = scales.select_nth_unstable_by(most, f64::total_cmp);
+    let usual = *usual;
+    if !SCALES.contains(&usual) || fitting(usual).count() <= most.max(FEW_FRAMES) {
+        return None;
+    }
+    let (ticked_ms, lasted_ms) =
+        fitting(usual).fold((0.0, 0.0), |sum, step| (sum.0 + step.0, sum.1 + step.1));
+    let scale = lasted_ms / ticked_ms;
+    let name = parser.clock()?;
+    warnings.push(format!(
+        "{name} does not tell how fast it ticks. By the {} it is {:.3} MHz.",
+        durations(parser),
+        TICKS_PER_S / scale / 1e6
+    ));
+    Some(scale)
+}
+
+/// What the table calls the durations of its frames.
+fn durations(parser: &RowParser) -> &'static str {
+    if parser.has_presents() {
+        "present intervals"
+    } else {
+        "frame times"
+    }
 }
 
 /// By what to multiply the recorded times. None if there are none.
@@ -526,14 +720,10 @@ fn clock_scale(parser: &RowParser, streams: &[Stream], warnings: &mut Vec<String
         .find(|scale| stream.is_in_step(|index| Some(frames[index].time_s * scale * 1e3)))
         .or_else(|| stream.outlasts_its_clock().then_some(1e3));
     if let Some(scale) = scale.filter(|scale| *scale != 1.0) {
-        let durations = if parser.has_presents() {
-            "present intervals"
-        } else {
-            "frame times"
-        };
         warnings.push(format!(
             "The times in {name} are not in the unit of its name. They were multiplied by {scale}, \
-             so that they agree with the {durations}."
+             so that they agree with the {}.",
+            durations(parser)
         ));
     }
     Some(scale.unwrap_or(1.0))
@@ -542,15 +732,19 @@ fn clock_scale(parser: &RowParser, streams: &[Stream], warnings: &mut Vec<String
 /// Turns the values of `QPCTime` into milliseconds or drops them if their unit is unknown.
 ///
 /// PresentMon 1 writes the ticks of the performance counter. Their frequency is 10 MHz on current
-/// systems and is not in the table.
-fn convert_counter(streams: &mut [Stream]) {
+/// systems and is not in the table. `is_usual` says that they are known to have it.
+fn convert_counter(streams: &mut [Stream], is_usual: bool) {
     let Some(stream) = longest(streams) else {
         return;
     };
     let frames = &stream.run.frames;
     let mut units = [1e4_f64, 1.0, 1e-3].into_iter();
-    let per_ms =
-        units.find(|per_ms| stream.is_in_step(|index| Some(frames[index].qpc_ms? / per_ms)));
+    let in_step = |per_ms: &f64| stream.is_in_step(|index| Some(frames[index].qpc_ms? / per_ms));
+    let per_ms = if is_usual {
+        units.next()
+    } else {
+        units.find(in_step)
+    };
     for stream in streams {
         for frame in &mut stream.run.frames {
             frame.qpc_ms = frame.qpc_ms.zip(per_ms).map(|(count, unit)| count / unit);
@@ -589,6 +783,29 @@ fn elapsed_s(from_s: f64, to_s: f64) -> f64 {
 }
 
 impl Stream {
+    /// PresentMon repeats the present interval on the driver's display of the same frame. The
+    /// two rows keep their own measurements. Only the reconstructed clock counts them together.
+    fn shares_present(&mut self, stamp: Option<f64>, frame: &Frame) -> bool {
+        let previous = std::mem::replace(&mut self.unpaired_stamp, stamp);
+        if stamp.is_none() || stamp != previous || frame.present_ms.is_none() {
+            return false;
+        }
+        let Some(last) = self.run.frames.last() else {
+            return false;
+        };
+        let pair = matches!(
+            (FrameKind::of(last), FrameKind::of(frame)),
+            (FrameKind::Generated, FrameKind::Application)
+                | (FrameKind::Application, FrameKind::Generated)
+        );
+        if pair && last.present_ms == frame.present_ms {
+            // A coarse clock may repeat this timestamp for the next present as well.
+            self.unpaired_stamp = None;
+            return true;
+        }
+        false
+    }
+
     /// Whether a clock runs in milliseconds, judged by the durations in the table. `clock_ms` has
     /// its time for every frame.
     ///
@@ -638,11 +855,12 @@ impl Stream {
 
     /// Puts frames and readings in order on a clock that starts with the first frame, and works out
     /// the present intervals that the table does not have. Without a scale there is no recorded
-    /// time to refer to. `present_unit_ms` is the unit of [`Self::presented`].
+    /// time to refer to, and a raw clock has no precision of its own. `present_unit_ms` is the unit
+    /// of [`Self::presented`].
     fn settle(
         &mut self,
         scale: Option<f64>,
-        precision: Precision,
+        precision: Option<Precision>,
         present_unit_ms: f64,
     ) -> Result<()> {
         let factor = scale.unwrap_or(1.0);
@@ -665,7 +883,8 @@ impl Stream {
             for (frame, cpu_frame_ms) in self.run.frames.iter_mut().zip(&self.cpu_frames) {
                 // The number as it is written, which is in milliseconds unless there is a factor.
                 let written = frame.time_s * 1e3 / factor;
-                let step_ms = precision.step(written) * factor;
+                let step_ms = precision.map_or(RAW_STEP_MS, |precision| precision.step(written));
+                let step_ms = step_ms * factor;
                 frame.present_ms = presents.next(frame, *cpu_frame_ms, step_ms);
             }
             self.unsure = presents.unsure;
@@ -704,8 +923,11 @@ impl Stream {
             extras.insert("time_origin_s".to_owned(), Value::from(origin_s));
         }
         if !self.resolutions.is_empty() {
-            let resolution = Value::from(self.resolutions.join(", "));
-            extras.insert("resolution".to_owned(), resolution);
+            let mut resolutions = self.resolutions.join(", ");
+            if self.has_more_resolutions {
+                resolutions += " and more";
+            }
+            extras.insert("resolution".to_owned(), Value::from(resolutions));
         }
         Ok(())
     }
@@ -761,13 +983,40 @@ impl Stream {
         (span_s, intervals.sum::<f64>() / 1e3)
     }
 
-    fn finish(self, columns: &[SensorColumn], primary: Option<u32>) -> Run {
+    /// The stretches of the recording that no present interval covers, each with its start and its
+    /// length in seconds.
+    ///
+    /// An interval reaches back to the present before, so a long frame is none. PresentMon leaves
+    /// them: it forgets a swap chain that stopped presenting for some seconds, and counts the next
+    /// present from nothing.
+    fn holes(&self) -> Vec<(f64, f64)> {
+        // Rows with one time belong together. They are those of one present or within a step of a
+        // coarse clock.
+        let rows = self.run.frames.chunk_by(|a, b| a.time_s == b.time_s);
+        let times: Vec<(f64, f64)> = rows
+            .map(|rows| {
+                let intervals = rows.iter().filter_map(|frame| frame.present_ms);
+                (rows[0].time_s, intervals.sum::<f64>() / 1e3)
+            })
+            .collect();
+        let (span_s, _) = self.durations();
+        // Some recorders only take a frame now and then.
+        let slack_s = 0.1 + 4.0 * span_s / times.len() as f64;
+        let steps = times.windows(2).map(|pair| {
+            // The time of a frame can be that of its present or the start of the CPU work before it.
+            let covered_s = pair[0].1.max(pair[1].1);
+            (pair[0].0, pair[1].0 - pair[0].0 - covered_s)
+        });
+        steps.filter(|(_, hole_s)| *hole_s > slack_s).collect()
+    }
+
+    fn finish(mut self, columns: &[SensorColumn], primary: Option<u32>) -> Run {
         let mut run = self.run;
         let timings = std::mem::take(&mut run.sensors);
         run.sensors = columns
             .iter()
             .enumerate()
-            .filter_map(|(index, column)| column.track(self.readings.samples(index), primary))
+            .filter_map(|(index, column)| column.track(self.readings.take(index), primary))
             .chain(timings)
             .collect();
         run
@@ -862,14 +1111,15 @@ fn describe(parser: &RowParser, streams: &[Stream], warnings: &mut Vec<String>) 
                 stream.unsure
             ));
         }
-        let (span_s, intervals_s) = stream.durations();
-        let differ = (span_s - intervals_s).abs() > 0.1 * span_s.max(intervals_s);
-        let can_differ = has_intervals || parser.has_presents();
-        if differ && can_differ && frames.len() >= FEW_FRAMES {
+        if stream.unplaced > 0 {
             notes.push(format!(
-                "Time and present intervals do not agree, as after a long pause or with missing \
-                 rows: {span_s:.1} s with {intervals_s:.1} s of intervals."
+                "Rows with a present interval of 0: {}. Nothing tells their time, so they have that \
+                 of the row before.",
+                stream.unplaced
             ));
+        }
+        if (has_intervals || parser.has_presents()) && frames.len() >= FEW_FRAMES {
+            notes.extend(describe_differences(stream));
         }
         warnings.extend(notes.into_iter().map(|note| {
             if streams.len() > 1 {
@@ -879,6 +1129,34 @@ fn describe(parser: &RowParser, streams: &[Stream], warnings: &mut Vec<String>) 
             }
         }));
     }
+}
+
+/// What to tell if the clock and the present intervals do not fit together.
+fn describe_differences(stream: &Stream) -> Option<String> {
+    const DIFFERENT: &str =
+        "Time and present intervals do not agree, as after a long pause or with missing rows:";
+    let (span_s, intervals_s) = stream.durations();
+    if (span_s - intervals_s).abs() > 0.1 * span_s.max(intervals_s) {
+        return Some(format!(
+            "{DIFFERENT} {span_s:.1} s with {intervals_s:.1} s of intervals."
+        ));
+    }
+    // In a long recording a freeze is a small part of the whole.
+    let holes = stream.holes();
+    let &(start_s, longest_s) = holes.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let all_s: f64 = holes.iter().map(|(_, hole_s)| hole_s).sum();
+    Some(if holes.len() == 1 {
+        format!(
+            "{DIFFERENT} no interval covers the {all_s:.1} s after {start_s:.1} s. The results leave \
+             them out."
+        )
+    } else {
+        format!(
+            "{DIFFERENT} no interval covers {all_s:.1} s in {} places, the longest with \
+             {longest_s:.1} s after {start_s:.1} s. The results leave them out.",
+            holes.len()
+        )
+    })
 }
 
 /// The names of some columns, or of the first ones if there are many.

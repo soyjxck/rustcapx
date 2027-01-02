@@ -14,7 +14,7 @@ use super::{SETUP, SOURCES, distinct, newest, setup};
 use crate::model::{Metadata, Run, Session};
 use crate::session_json::{PARALLEL_GROUP, PARALLEL_STREAMS, parallel_groups, parallel_primary};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 /// The devices of a record, by their names in the list of sources.
@@ -22,6 +22,11 @@ const DEVICES: [&str; 2] = ["cpu", "gpu"];
 
 /// Larger numbers in a list of sources make no sense, and sums of them could overflow.
 const MAX_NUMBER: usize = u32::MAX as usize;
+
+/// How many lists of sources may lie inside each other. Each takes three levels of JSON, of which
+/// CapFrameX reads 64. Somebody who adds a recording to the same group every day would be there after
+/// three weeks.
+const MAX_NESTED: usize = 8;
 
 /// What a session says about itself, without its runs and the warnings.
 #[derive(Clone)]
@@ -105,7 +110,7 @@ impl Record {
         let [cpu, gpu] = self.devices;
         let mut metadata = self.metadata;
         if !self.sources.is_empty() {
-            metadata.insert(SOURCES.to_owned(), write_sources(self.sources));
+            metadata.insert(SOURCES.to_owned(), source_list(self.sources));
         }
         Session {
             title: self.title,
@@ -324,6 +329,93 @@ impl Source {
         record.sources.push(alone(place, own));
         alone(0, record)
     }
+
+    /// Adds the records that the runs come from, through all groups on the way. They take over the
+    /// devices and the setup that somebody entered for such a group. `recording` is what the lists
+    /// so far say about the runs, and `opened` how many lists there were.
+    fn unfold(self, recording: Numbered, opened: &mut usize, records: &mut Vec<(Self, Numbered)>) {
+        let Record {
+            devices,
+            metadata,
+            sources,
+            ..
+        } = &self.record;
+        if sources.is_empty() {
+            records.push((self, recording));
+            return;
+        }
+        let is_entered = |device: &usize| devices[*device] != names(sources, *device).join(" / ");
+        let entered: Vec<usize> = (0..DEVICES.len()).filter(is_entered).collect();
+        let setup = SETUP.into_iter().filter_map(|name| {
+            let value = metadata.get(name)?;
+            (shared(sources, name) != Some(value)).then(|| (name.to_owned(), value.clone()))
+        });
+        let setup: Metadata = setup.collect();
+
+        *opened += 1;
+        let list = *opened;
+        let own = self.source_first_run..self.source_first_run + self.run_count;
+        let mut end = own.start;
+        for mut source in self.record.sources {
+            // A file can claim anything. A run has one source, which is the first that claims it.
+            let runs = source.runs();
+            let taken = runs.start.max(end)..runs.end.min(own.end);
+            if taken.is_empty() {
+                continue;
+            }
+            end = taken.end;
+            source.first_run = self.first_run + (taken.start - own.start);
+            source.source_first_run += taken.start - runs.start;
+            source.run_count = taken.len();
+            for &device in &entered {
+                source
+                    .record
+                    .rename_device(device, &self.record.devices[device]);
+            }
+            source.record.metadata.extend(setup.clone());
+            let number = source.recording.map(|number| (list, number));
+            source.unfold(recording.or(number), opened, records);
+        }
+    }
+}
+
+/// A recording by the list that numbers it and its [`PARALLEL_GROUP`] there.
+type Numbered = Option<(usize, usize)>;
+
+/// Keeps so many lists of sources inside each other. In the last one, every group gives its place to
+/// the records it took its runs from.
+///
+/// The comment of the group around it still has all that was said about it, so only its title and
+/// date are gone.
+fn shorten(mut sources: Vec<Source>, lists: usize) -> Vec<Source> {
+    if lists > 1 {
+        for source in &mut sources {
+            let inner = std::mem::take(&mut source.record.sources);
+            source.record.sources = shorten(inner, lists - 1);
+        }
+        return sources;
+    }
+    if sources
+        .iter()
+        .all(|source| source.record.sources.is_empty())
+    {
+        return sources;
+    }
+
+    let mut records: Vec<(Source, Numbered)> = Vec::new();
+    let mut opened = 0;
+    for source in sources {
+        let recording = source.recording.map(|number| (0, number));
+        source.unfold(recording, &mut opened, &mut records);
+    }
+    // Every list numbered its recordings from 0.
+    let mut numbers: HashMap<(usize, usize), usize> = HashMap::new();
+    let renumbered = records.into_iter().map(|(mut source, recording)| {
+        let next = numbers.len();
+        source.recording = recording.map(|recording| *numbers.entry(recording).or_insert(next));
+        source
+    });
+    renumbered.collect()
 }
 
 /// The part of some runs that lies in a range, counted as if the range began at `start`.
@@ -502,7 +594,32 @@ fn read_sources(rows: &Value, runs: usize, devices: &[String; 2]) -> Vec<Source>
     sources
 }
 
-/// The list as [`SOURCES`] describes it.
+/// Shortens the list of a session that was saved without a limit for it. CapFrameX may not open such
+/// a file, but it opens the next one that is made from it.
+pub(crate) fn shorten_sources(session: &mut Session) {
+    let Some(rows) = session.metadata.get(SOURCES) else {
+        return;
+    };
+    if nested_lists(rows) > MAX_NESTED {
+        let devices = [session.cpu.clone(), session.gpu.clone()];
+        let sources = read_sources(rows, session.runs.len(), &devices);
+        let list = source_list(sources);
+        session.metadata.insert(SOURCES.to_owned(), list);
+    }
+}
+
+/// How many lists of sources lie inside each other, with this one.
+fn nested_lists(rows: &Value) -> usize {
+    let rows = rows.as_array().into_iter().flatten();
+    let inner = rows.map(|row| row["metadata"].get(SOURCES).map_or(0, nested_lists));
+    1 + inner.max().unwrap_or(0)
+}
+
+/// The list as [`SOURCES`] describes it, with at most [`MAX_NESTED`] of them inside each other.
+fn source_list(sources: Vec<Source>) -> Value {
+    write_sources(shorten(sources, MAX_NESTED))
+}
+
 fn write_sources(sources: Vec<Source>) -> Value {
     let rows = sources.into_iter().map(|source| {
         let mut record = source.record;
@@ -581,8 +698,17 @@ fn selected(session: &Session, original: &[usize]) -> Session {
 
 /// The title of the record that a run was recorded in, looked up in the [`SOURCES`] of a session
 /// through all nested groups. A record without a title leaves it to the group around it.
-pub(crate) fn source_title(mut sources: Option<&Value>, mut index: u64) -> Option<&str> {
-    let mut title = None;
+pub(crate) fn source_title(sources: Option<&Value>, index: u64) -> Option<&str> {
+    source_text(sources, index, "title")
+}
+
+/// Any text about that record, such as its `created`, looked up in the same way.
+pub(crate) fn source_text<'a>(
+    mut sources: Option<&'a Value>,
+    mut index: u64,
+    name: &str,
+) -> Option<&'a str> {
+    let mut text = None;
     while let Some(rows) = sources.and_then(Value::as_array) {
         let found = rows.iter().find_map(|row| {
             let within = index.checked_sub(row["first_run"].as_u64()?)?;
@@ -591,13 +717,13 @@ pub(crate) fn source_title(mut sources: Option<&Value>, mut index: u64) -> Optio
         let Some((row, within)) = found else {
             break;
         };
-        let own = row["title"].as_str();
-        title = own.filter(|own| !own.trim().is_empty()).or(title);
+        let own = row[name].as_str();
+        text = own.filter(|own| !own.trim().is_empty()).or(text);
         let first = row["source_first_run"].as_u64().unwrap_or(0);
         index = first.saturating_add(within);
         sources = row["metadata"].get(SOURCES);
     }
-    title
+    text
 }
 
 /// The comment field in the desktop editor applies to this copy. When the
@@ -608,8 +734,9 @@ pub(crate) fn set_comment(session: &mut Session, comment: String) {
         session.comment = comment;
         let sources = Record::of(session, true).sources;
         if !sources.is_empty() {
-            let sources = write_sources(sources);
-            session.metadata.insert(SOURCES.into(), sources);
+            session
+                .metadata
+                .insert(SOURCES.into(), source_list(sources));
         }
     }
 }
@@ -1159,6 +1286,135 @@ mod tests {
             }
             assert_ne!(source_title(odd.metadata.get(SOURCES), 1), Some(""));
         }
+    }
+
+    #[test]
+    fn a_group_that_grows_by_one_record_at_a_time_forgets_none() {
+        // Each merge makes a group of the last one. Somebody names the cards of an early one.
+        let day = |number: u32| marked(&format!("Day{number}"), 1 + number % 28, 1);
+        let mut group = combine(&[&day(0), &day(1)], "Group 1").unwrap();
+        for number in 2..40 {
+            let title = format!("Group {number}");
+            group = combine(&[&group, &day(number)], &title).unwrap();
+            if number == 4 {
+                group.gpu = "Test bench".into();
+                group.metadata.insert("OS".into(), json!("Windows 12"));
+            }
+            assert!(nested_lists(&group.metadata[SOURCES]) <= MAX_NESTED);
+            if number % 13 == 0 {
+                saved(&group);
+            }
+        }
+        assert_eq!(nested_lists(&group.metadata[SOURCES]), MAX_NESTED);
+        for number in 0..40 {
+            let (own, run) = (day(number), number as usize);
+            assert_eq!(
+                source_title(group.metadata.get(SOURCES), u64::from(number)),
+                Some(own.title.as_str())
+            );
+            let part = take(&group, &[run]);
+            assert_eq!(part.title, own.title);
+            assert_eq!((&part.created, &part.cpu), (&own.created, &own.cpu));
+            assert!(part.comment.contains(&own.comment), "{}", part.comment);
+            assert_eq!(
+                part.metadata["GPUDriverVersion"],
+                own.metadata["GPUDriverVersion"]
+            );
+            // What was entered for a group counts for its runs, also when that group is gone.
+            let (gpu, system) = match number {
+                0..=4 => ("Test bench", "Windows 12"),
+                _ => (own.gpu.as_str(), "Windows 11"),
+            };
+            assert_eq!(
+                (part.gpu.as_str(), &part.metadata["OS"]),
+                (gpu, &json!(system))
+            );
+        }
+        // The titles of the groups that made room are still in the comment.
+        assert!(
+            group.comment.contains("Runs 1-2: Group 1"),
+            "{}",
+            group.comment
+        );
+    }
+
+    #[test]
+    fn streams_stay_together_when_their_groups_make_room() {
+        let capture = |name: &str, day: u32, runs: u32| {
+            let mut session = marked(name, day, runs);
+            let entry = json!({ "source": "PresentMon", "pid": 7 });
+            session.metadata.insert("capture".into(), entry);
+            session
+        };
+        // Every second capture is split, so that only a number says what ran side by side.
+        let mut group = capture("First", 1, 2);
+        let mut expected = vec![Some(0), Some(0)];
+        for number in 1..30_usize {
+            let next = capture(&format!("Next{number}"), 2, 3);
+            let picks: &[usize] = if number % 2 == 0 { &[0, 1, 2] } else { &[2, 0] };
+            let old = (0..group.runs.len()).map(|run| (&group, run));
+            let new = picks.iter().map(|&run| (&next, run));
+            let selected: Vec<_> = old.chain(new).collect();
+            group = combine_selected(&selected, &format!("Group {number}")).unwrap();
+            expected.extend(picks.iter().map(|_| Some(number)));
+        }
+        assert_eq!(nested_lists(&group.metadata[SOURCES]), MAX_NESTED);
+        assert_eq!(parallel_groups(&group), expected);
+    }
+
+    #[test]
+    fn a_list_from_before_the_limit_is_shortened() {
+        // As an earlier version wrote it, with a run that no source of the inner lists has and one
+        // that two of them claim.
+        let leaf = |name: &str, first_run: usize, run_count: usize| {
+            json!({
+                "first_run": first_run, "source_first_run": 0, "run_count": run_count,
+                "title": name, "comment": "", "created": "", "cpu": name, "gpu": "",
+                "metadata": { "Hash": name },
+            })
+        };
+        let mut list = json!([
+            leaf("A", 0, 2),
+            leaf("B", 1, 2),
+            leaf("C", 4, u32::MAX as usize)
+        ]);
+        for _ in 0..40 {
+            list = json!([{
+                "first_run": 0, "source_first_run": 0, "run_count": 6,
+                "title": "Group", "comment": "", "created": "", "cpu": "A / B / C", "gpu": "",
+                "metadata": { SOURCES: list },
+            }]);
+        }
+        let mut session = Session {
+            runs: vec![Run::default(); 6],
+            ..Session::default()
+        };
+        session.metadata.insert(SOURCES.into(), list);
+        shorten_sources(&mut session);
+        assert_eq!(nested_lists(&session.metadata[SOURCES]), MAX_NESTED);
+        let mut rows = &session.metadata[SOURCES];
+        for _ in 1..MAX_NESTED {
+            rows = &rows[0]["metadata"][SOURCES];
+        }
+        let rows = rows.as_array().unwrap().iter();
+        let places = rows.map(|row| {
+            let number = |name: &str| row[name].as_u64().unwrap();
+            (
+                row["title"].as_str().unwrap(),
+                number("first_run"),
+                number("run_count"),
+            )
+        });
+        assert_eq!(
+            places.collect::<Vec<_>>(),
+            [("A", 0, 2), ("B", 2, 1), ("C", 4, 2)]
+        );
+
+        // A shorter one stays as it is, whatever it has.
+        let odd = json!([{ "first_run": 0, "run_count": 1, "future": 7 }, null]);
+        session.metadata.insert(SOURCES.into(), odd.clone());
+        shorten_sources(&mut session);
+        assert_eq!(session.metadata[SOURCES], odd);
     }
 
     #[cfg(feature = "desktop")]

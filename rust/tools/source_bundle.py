@@ -20,12 +20,37 @@ ROOT = Path(__file__).resolve().parents[2]
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 MANIFEST = "SOURCE-FILES.sha256"  # The only file of a bundle that is not in the checkout.
 
+# A Git tag alone is mutable. Pin Cargo's full source IDs and the exact crates
+# allowed from each repository independently of the files under verification.
+GPUI_URL = "https://github.com/soyjxck/gpui"
+GPUI_TAG = "v0.3.0-hibiki.1"
+GPUI_SOURCE = f"git+{GPUI_URL}?tag={GPUI_TAG}#dde808e1b48e916968a8e87d6299a87b57ff9852"
+ASYNC_TASK_REV = "e91a66cfe9fbdbebe189d86a30d7957cececdc71"
+GIT_PACKAGES = {
+    (name, "0.3.0"): GPUI_SOURCE for name in """
+        gpui gpui-macros gpui_bench_metrics gpui_derive_refineable gpui_http_client
+        gpui_platform_windows gpui_refineable gpui_renderer_d3d11 gpui_scheduler
+        gpui_shared_string gpui_sum_tree gpui_util
+    """.split()
+}
+GIT_PACKAGES["async-task", "4.8.0"] = (
+    f"git+https://github.com/Veykril/async-task?rev={ASYNC_TASK_REV}#{ASYNC_TASK_REV}")
+# Cargo locks this one for an optional feature of GPUI, but nothing compiles it or needs its notices.
+UNUSED_GIT_PACKAGES = {("gpui_bench_metrics", "0.3.0")}
+# The programs need the two packages themselves. The tests also need their test-support.
+WINDOWS = ("target", "cfg(windows)")
+GPUI_DECLARATIONS = {
+    ("dependencies", "gpui"), (*WINDOWS, "dependencies", "gpui_platform_windows"),
+    ("dev-dependencies", "gpui"), (*WINDOWS, "dev-dependencies", "gpui_platform_windows"),
+}
+
 # Upstream licenses are independent of the checked-out or bundled hash manifest.
 # The project MIT text stays in LICENSE. The Windows ZIP carries the following
-# two texts in THIRD-PARTY-LICENSES.txt, preserving the installer's file list.
+# texts in THIRD-PARTY-LICENSES.txt, preserving the installer's file list.
 PORTABLE_NOTICES = {
     "rust/notices/capframex-NOTICE.txt": "872f7b833925fe63ffb1dde5a7749177d6e19893f8b1e079500f53209908b936",
     "rust/notices/presentmon-LICENSE.txt": "c2e703c5d769cf989d3189b668370b39b52c6e99a96f6b7501295ed1231e2cd6",
+    "rust/notices/RustBurner-MIT.txt": "93421730df6784d0976ff3d8eda0bfcc5fbe924c4320ad79f250153f4c1d9bd1",
 }
 PROJECT_LICENSES = {
     "LICENSE": "e2f1ea2dc7dc666cac54bf486c24ee363c2472a1b3341041f9f6680213836f12",
@@ -34,8 +59,8 @@ PROJECT_LICENSES = {
 }
 
 SCREENSHOTS = {
-    "docs/media/analysis-dark.png": "3aa3235b33d431b71db5005ba9a4663ab8ab27ab33fa9a52044d27ac75860985",
-    "docs/media/analysis-light.png": "31a66bb1348d5b9f0d808f1bd149372ac5b452a8232e5ec1bca8b2f146e0274a",
+    "docs/media/analysis-dark.png": "9750f9c3dc43713fc11ceb0f1bc737990d06f7d670642fb8767a615a13bfe12a",
+    "docs/media/analysis-light.png": "221ab37213306e46c65b8374b715785b89dc41f968f950b266f56190dd1bb973",
 }
 WEB_FONTS = {
     "docs/site/HostGrotesk-Text.woff2": "d7d7d707402eb4ca5e407ffd885e8f61f211331aa620d93ae00a7de3782252b4",
@@ -56,8 +81,8 @@ TOOLCHAIN = "rust-toolchain.toml"  # Optional.
 # Only the desktop and web fonts and two reviewed sample renders may be binary.
 FONTS = {
     **WEB_FONTS,
-    "rust/fonts/HostGrotesk-Text.ttf": "e2bb8cf7f7177fd64fc2149ffd7740840e552a7d0290e825d5103dd2ce1004d9",
-    "rust/fonts/HostGrotesk-Semibold.ttf": "4b935e982eb327aedf779451e823b4262fd150f8bbb7a150c073c666eb051cc1",
+    "rust/fonts/HostGrotesk-Text.ttf": "38c3a1aec9af58c8e7342adc7a2bfc29245b36fd89d75c1183794a91e3f47643",
+    "rust/fonts/HostGrotesk-Semibold.ttf": "f9eaead6992e77627b003f76fa70de5ef3ccc34dc0b57ec6635453c9e551288a",
 }
 
 # These original inputs make the public build independent of upstream recordings
@@ -85,7 +110,7 @@ RUST_FILE = re.compile(r"""
 REQUIRED = ROOT_FILES | FIXTURE_FILES | {MANIFEST} | set(FONTS) | set(PROJECT_LICENSES) | {f"rust/{name}" for name in (
     "fonts/OFL-HostGrotesk.txt",
     "Cargo.toml", "build.rs", "package.ps1", "README.md", "PACKAGING.md", "SOURCE_BUNDLE.md",
-    "src/lib.rs", "src/main.rs", "src/rustcapx_cli.rs", "src/rustcapx_mcp.rs",
+    "src/lib.rs", "src/main.rs", "src/rustcapx_cli.rs", "src/rustcapx_mcp.rs", "src/mark.svg",
     "host-sdk/include/rustcapx_host.h", "vulkan-pacer/rustcapx_vulkan_pacer.json",
     "notices/manifest.json", "notices/windows.json", "notices/gnullvm.json",
     "notices/llvm-mingw-NOTICE.txt", "windows/application.manifest",
@@ -94,7 +119,7 @@ REQUIRED = ROOT_FILES | FIXTURE_FILES | {MANIFEST} | set(FONTS) | set(PROJECT_LI
     "src/desktop/updates/windows.rs", "src/desktop/updates/fetch.ps1", "src/desktop/updates/verify.ps1",
     "tools/test_update_fetch.ps1", "tools/test_update_verification.ps1", "tools/test_readme.py",
     "tools/sign_update.ps1",
-    "tools/stage_eframe.py", "tools/signing_readiness.ps1")}
+    "tools/windows_build.py", "tools/review_licenses.py", "tools/verify_package.py", "tools/signing_readiness.ps1")}
 
 
 def require(condition, message):
@@ -211,17 +236,55 @@ def packages(files):
     return {package_id(files, name) for name in files if name.endswith("/Cargo.toml")}
 
 
-def check_packages(files):
-    """Every crate has to come from crates.io or from the bundle, in the version of Cargo.lock."""
-    locked = set()
+def git_declarations(table, path):
+    """Find Git sources even under target, workspace, patch or renamed dependency tables."""
+    if "git" in table:
+        yield path, table
+    for key, value in table.items():
+        if isinstance(value, dict):
+            yield from git_declarations(value, (*path, key))
+
+
+def check_packages(files, *, require_gpui=False):
+    """Check local packages, registry checksums and the two explicitly pinned Git sources."""
+    locked, git, registry = set(), set(), set()
+    direct = set()
     for name in files:
-        if name.endswith("Cargo.lock"):
-            for package in load_toml(files, name)["package"]:
-                if "source" not in package:
-                    locked.add((package["name"], package["version"]))
-                else:
-                    require(package["source"] == CRATES_IO and "checksum" in package,
-                            f"{name}: {package['name']} does not come from crates.io")
+        if name.endswith("Cargo.toml"):
+            data = load_toml(files, name)
+            if name == "rust/Cargo.toml" and "desktop" in data.get("features", {}):
+                require_gpui = True
+            require(not ({"patch", "replace"} & data.keys()), f"{name}: unexpected dependency override")
+            for path, dep in git_declarations(data, ()):
+                require(name == "rust/Cargo.toml" and path in GPUI_DECLARATIONS
+                        and dep["git"] == GPUI_URL and dep.get("tag") == GPUI_TAG
+                        and not ({"branch", "rev", "path", "package", "registry", "workspace"} & dep.keys()),
+                        f"{name}: unexpected Git dependency or GPUI tag")
+                direct.add(path)
+        if not name.endswith("Cargo.lock"):
+            continue
+        data = load_toml(files, name)
+        require(not data.get("patch"), f"{name}: unexpected dependency override")
+        for package in data["package"]:
+            key = package["name"], package["version"]
+            if "source" not in package:
+                locked.add(key)
+            elif package["source"] == CRATES_IO:
+                checksum = package.get("checksum")
+                # blocking and gpui_scheduler use different async-task sources at the same version.
+                require(isinstance(checksum, str) and re.fullmatch(r"[a-f0-9]{64}", checksum)
+                        and (key not in GIT_PACKAGES or key == ("async-task", "4.8.0"))
+                        and (name, key) not in registry,
+                        f"{name}: unexpected registry package or checksum for {key[0]}")
+                registry.add((name, key))
+            else:
+                require(name == "Cargo.lock" and key in GIT_PACKAGES and key not in git
+                        and package["source"] == GIT_PACKAGES[key] and "checksum" not in package,
+                        f"{name}: unexpected source for {key[0]}")
+                git.add(key)
+    if require_gpui or direct or git:
+        require(direct == GPUI_DECLARATIONS and git == GIT_PACKAGES.keys(),
+                "Incomplete GPUI dependency declarations or Git pins in Cargo.lock")
     differing = packages(files) ^ locked
     require(not differing, "These packages are in Cargo.lock or in the bundle, but not in both. An "
             f"outdated Cargo.lock needs a cargo build first:{listing(map(' '.join, differing))}")
@@ -275,20 +338,27 @@ def path_pattern(folder):
     return re.compile(start + parts + r"(?![\w-])", re.IGNORECASE)
 
 
+# The folder of a user on any PC. On a CI runner nothing else would notice a path of the maintainer.
+# Examples may use Jane or another invented name of this list, or a placeholder such as <user>.
+USER_FOLDER = re.compile(r"""
+    (?: \b[a-z]: | (?<![\w.:/\\-]) (?:/[a-z])? ) [\\/]+ (?:users|home) [\\/]+
+    (?! (?:jane|example|somebody|public|default)\b | [<{%$*\[] ) [^\\/\s"'`<>|]+
+    """, re.IGNORECASE | re.VERBOSE)
+
+
 def check_private(files, folders):
-    """Refuse a text with the path of a folder on this PC, which mostly names its user."""
-    for folder in folders:
-        if len(folder.parts) < 3:  # C:\RustCapX or /root name nobody.
+    """Refuse a text with the path of a folder on this PC or of a user, which mostly names a person."""
+    # C:\RustCapX or /root name nobody.
+    paths = [(path_pattern(folder), "a path of this PC") for folder in folders if len(folder.parts) >= 3]
+    for name, data in files.items():
+        if (digest := FONTS.get(name) or SCREENSHOTS.get(name)) and sha(data) == digest:
             continue
-        pattern = path_pattern(folder)
-        for name, data in files.items():
-            if (digest := FONTS.get(name) or SCREENSHOTS.get(name)) and sha(data) == digest:
-                continue
-            text = data.decode("utf-8")
+        text = data.decode("utf-8")
+        for pattern, kind in (*paths, (USER_FOLDER, "the folder of a user")):
             found = pattern.search(text)
             if found:
                 line = text.count("\n", 0, found.start()) + 1
-                raise ValueError(f"{name}, line {line}, contains a path of this PC: {found[0]}")
+                raise ValueError(f"{name}, line {line}, contains {kind}: {found[0]}")
 
 
 # --- ZIP ----------------------------------------------------------------------------------------
@@ -397,7 +467,7 @@ def main():
     try:
         path = args.verify.resolve() if args.verify else create(ROOT)
         files = verify(path)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, KeyError, TypeError) as error:
         sys.exit(f"source_bundle.py: {error}")
     print(f"Verified {len(files)} files: {', '.join(sorted(map(' '.join, packages(files))))}")
     if path.is_file():

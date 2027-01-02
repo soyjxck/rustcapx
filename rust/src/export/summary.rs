@@ -7,9 +7,11 @@
 
 use super::labels::Labels;
 use super::plot::{self, Point};
+use super::{LABELS, LEFT_OUT};
+use crate::analysis::PresentationPattern;
 use crate::model::{Frame, Metadata, Metrics, Run, Sample, SensorTrack, Session, Timing, Window};
 use crate::{analysis, edit, sensors};
-use chrono::{Datelike, NaiveDate};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -34,7 +36,11 @@ const SYSTEM: [(&str, &[&str]); 4] = [
 ];
 
 pub(super) struct Summary {
+    /// Whether the texts of the record are in it, see [`Self::remove_labels`].
+    pub has_labels: bool,
     pub title: String,
+    /// The day of a combined record is that of its newest run, and its devices are those of all
+    /// runs. Every run has its own.
     pub captured: Option<NaiveDate>,
     pub cpu: Option<String>,
     pub gpu: Option<String>,
@@ -55,6 +61,9 @@ pub(super) struct RunSummary {
     pub application: Option<String>,
     /// Title of the record that a combined one took the run from.
     pub source: Option<String>,
+    pub captured: Option<NaiveDate>,
+    pub cpu: Option<String>,
+    pub gpu: Option<String>,
     pub runtime: Option<String>,
     /// Whether the app made the run up as an example.
     pub synthetic: bool,
@@ -76,11 +85,18 @@ pub(super) struct RunSummary {
     pub dropped: Option<usize>,
     /// Presents per burst, if they come in bursts and the present timing shows that.
     pub burst: Option<f64>,
+    /// Frames labelled as generated, `None` without any label. A 0 does not prove that the program
+    /// rendered all of them: for DLSS, recorders report none.
+    pub generated: Option<usize>,
+    /// All signs of frame generation in the record. They are numbers and name nobody.
+    pub pattern: PresentationPattern,
     /// Application timing was asked for, but no label tells generated frames from others.
     pub unlabelled: bool,
     pub present_modes: Vec<Kind>,
     pub frame_types: Vec<Kind>,
     pub fps_per_10w: Option<f64>,
+    /// The place of the sensor whose power that is.
+    pub power_sensor: Option<usize>,
     pub readings: Vec<Reading>,
     pub sensors: Vec<Sensor>,
 }
@@ -161,6 +177,7 @@ impl Summary {
     /// Free-form labels can identify a recording even after paths are removed.
     /// Restrict the remaining text to fixed labels, counters and common units.
     pub fn remove_labels(&mut self) {
+        self.has_labels = false;
         self.title = "Frame analysis".into();
         self.cpu = None;
         self.gpu = None;
@@ -169,6 +186,9 @@ impl Summary {
         for run in &mut self.runs {
             run.application = None;
             run.source = None;
+            run.captured = None;
+            run.cpu = None;
+            run.gpu = None;
             run.runtime = None;
             run.present_modes.clear();
             run.frame_types.clear();
@@ -210,17 +230,27 @@ impl Summary {
         }
     }
 
+    /// What the record can have and a file made from this does not.
+    pub fn left_out(&self) -> impl Iterator<Item = &'static str> {
+        let labels: &[&str] = if self.has_labels { &[] } else { &LABELS };
+        labels.iter().chain(&LEFT_OUT).copied()
+    }
+
     pub fn new(session: &Session, timing: Timing) -> Self {
         let labels = Labels::new(session);
         let runs: Vec<RunSummary> = session
             .runs
             .iter()
+            .zip(edit::origins(session))
             .enumerate()
-            .map(|(index, run)| RunSummary {
+            .map(|(index, (run, origin))| RunSummary {
                 number: index + 1,
                 position: index + 1,
                 source: edit::source_title(session.metadata.get(edit::SOURCES), index as u64)
                     .and_then(|title| labels.clean(title)),
+                captured: day(&origin.created, &Local),
+                cpu: labels.clean(&origin.cpu),
+                gpu: labels.clean(&origin.gpu),
                 ..RunSummary::new(run, timing, &labels)
             })
             .collect();
@@ -229,8 +259,9 @@ impl Summary {
             .or_else(|| runs.iter().find_map(|run| run.application.clone()))
             .unwrap_or_else(|| "Untitled capture".to_owned());
         Self {
+            has_labels: true,
             title,
-            captured: day(&session.created),
+            captured: day(&session.created, &Local),
             cpu: labels.clean(&session.cpu),
             gpu: labels.clean(&session.gpu),
             system: system(&session.metadata, &labels),
@@ -277,12 +308,17 @@ impl RunSummary {
         let out_of_order = run.frames.windows(2);
         let out_of_order = out_of_order.filter(|pair| pair[1].time_s < pair[0].time_s);
         let effective = analysis::effective_timing(run, timing);
+        let pattern = analysis::presentation_pattern(run, None);
+        let frame_types = kinds(run, labels, |frame| frame.frame_type.as_deref());
         Self {
             number: 1,
             position: 1,
             timing: effective,
             application: labels.clean(&run.id.application),
             source: None,
+            captured: None,
+            cpu: None,
+            gpu: None,
             runtime: labels.clean(&run.runtime),
             synthetic: run.is_synthetic(),
             edits: edit::history(run).len(),
@@ -291,18 +327,25 @@ impl RunSummary {
             fps_per_10w: metrics
                 .as_ref()
                 .and_then(|metrics| sensors::fps_per_10w(run, span, metrics.avg_fps)),
+            power_sensor: sensors::gpu_power(run).and_then(|power| {
+                run.sensors
+                    .iter()
+                    .position(|track| std::ptr::eq(track, power))
+            }),
             metrics,
             gaps: plot::gaps(&intervals),
             burst: match effective {
-                Timing::Present => burst(run),
+                Timing::Present => pattern.estimated_presents_per_burst,
                 Timing::Display | Timing::Application => None,
             },
+            generated: (!frame_types.is_empty()).then_some(pattern.generated_labels),
+            pattern,
             intervals,
             out_of_order: out_of_order.count(),
             dropped: is_known.then(|| dropped.count()),
             unlabelled: effective != timing,
             present_modes: kinds(run, labels, |frame| frame.present_mode.as_deref()),
-            frame_types: kinds(run, labels, |frame| frame.frame_type.as_deref()),
+            frame_types,
             readings: CHANNELS
                 .iter()
                 .filter_map(|channel| channel.read(run))
@@ -313,6 +356,12 @@ impl RunSummary {
                 .map(|track| Sensor::new(track, span, labels))
                 .collect(),
         }
+    }
+
+    /// The name of the sensor behind `fps_per_10w`. None without that figure.
+    pub fn power_sensor(&self) -> Option<&str> {
+        self.fps_per_10w?;
+        Some(&self.sensors[self.power_sensor?].name)
     }
 
     /// What tells the run from the others for a reader: the record it came from, else its program.
@@ -467,15 +516,6 @@ fn span(run: &Run) -> Option<Window> {
     (span.end_s > span.start_s).then_some(span)
 }
 
-fn burst(run: &Run) -> Option<f64> {
-    let present_ms: Vec<f64> = run
-        .frames
-        .iter()
-        .filter_map(|frame| frame.present_ms)
-        .collect();
-    analysis::burst_hint(&present_ms)
-}
-
 /// Counts the labels of the frames, the most frequent first. Recorders have several ways to write
 /// that there is none.
 fn kinds<'a>(
@@ -539,21 +579,31 @@ fn system(metadata: &Metadata, labels: &Labels) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// The day of a timestamp like `2026-12-30T01:33:00+01:00`.
+/// The day of a timestamp like `2026-12-30T01:33:00+01:00`, as the calendar showed it where the
+/// record was made.
+///
+/// CapFrameX stores the time in UTC, which ends in Z, and shows the local one. So that has the day
+/// it is in `zone`.
 ///
 /// The time of day and the time zone say more about a person than about a result. Text that is no
 /// date could be anything. .NET stores a date that was never set as the year 1.
-fn day(created: &str) -> Option<NaiveDate> {
+fn day(created: &str, zone: &impl TimeZone) -> Option<NaiveDate> {
     let created = created.trim();
     let date = NaiveDate::parse_from_str(created.get(..10)?, "%Y-%m-%d").ok()?;
     let is_complete = matches!(created[10..].chars().next(), None | Some('T' | 't' | ' '));
-    (is_complete && date.year() >= 1970).then_some(date)
+    if !is_complete || date.year() < 1970 {
+        return None;
+    }
+    let moment = DateTime::parse_from_rfc3339(created).ok();
+    let moment = moment.filter(|_| created.ends_with(['Z', 'z']));
+    Some(moment.map_or(date, |moment| moment.with_timezone(zone).date_naive()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::diagnostics;
+    use chrono::{FixedOffset, Utc};
     use serde_json::json;
 
     fn frames(count: usize) -> Vec<Frame> {
@@ -578,7 +628,8 @@ mod tests {
             " 2026-12-30 01:33:00 ",
             "2026-12-30",
         ] {
-            assert_eq!(day(text).unwrap().to_string(), "2026-12-30", "{text}");
+            let day = day(text, &Utc).unwrap();
+            assert_eq!(day.to_string(), "2026-12-30", "{text}");
         }
         for text in [
             "",
@@ -589,7 +640,26 @@ mod tests {
             "0001-01-01T00:00:00",
             "日本語日本語",
         ] {
-            assert_eq!(day(text), None, "{text}");
+            assert_eq!(day(text, &Utc), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_time_in_utc_has_the_day_of_the_local_calendar() {
+        let hours = |hours: i32| FixedOffset::east_opt(3600 * hours).unwrap();
+        let (los_angeles, berlin) = (hours(-8), hours(1));
+        let day = |text: &str, zone: &FixedOffset| day(text, zone).unwrap().to_string();
+        // Six in the evening of the day before, and half past midnight of the next one.
+        assert_eq!(day("2026-12-30T02:00:00Z", &los_angeles), "2026-12-29");
+        assert_eq!(day("2026-12-29T23:30:00.1234567Z", &berlin), "2026-12-30");
+        // These already say what the calendar showed, wherever the record is exported.
+        for text in [
+            "2026-12-30T02:00:00+01:00",
+            "2026-12-30T02:00:00+00:00",
+            "2026-12-30T02:00:00",
+            "2026-12-30",
+        ] {
+            assert_eq!(day(text, &los_angeles), "2026-12-30", "{text}");
         }
     }
 

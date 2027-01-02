@@ -1,5 +1,5 @@
 //! The arithmetic behind the charts: axes, ticks, number formats and the reduction of a long
-//! recording to what a screen can show. Nothing in here needs an egui context.
+//! recording to what a screen can show. Nothing in here needs a UI context.
 
 /// Seconds and a value. A value that is not finite marks a gap.
 pub(super) type Sample = (f64, f64);
@@ -9,7 +9,7 @@ const HEADROOM: f64 = 0.08;
 
 /// Maps a range of values onto a stretch of the screen and back.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Axis {
+pub(crate) struct Axis {
     pub(super) min: f64,
     pub(super) max: f64,
     from: f32,
@@ -29,13 +29,13 @@ impl Axis {
         Self { min, max, from, to }
     }
 
-    pub(super) fn position(&self, value: f64) -> f32 {
+    pub(crate) fn position(&self, value: f64) -> f32 {
         let share = (value - self.min) / (self.max - self.min);
         (f64::from(self.from) + share * f64::from(self.to - self.from)) as f32
     }
 
     /// The value at `position`. Beyond either end it is the value of that end.
-    pub(super) fn value(&self, position: f32) -> f64 {
+    pub(crate) fn value(&self, position: f32) -> f64 {
         let length = f64::from(self.to - self.from);
         if length == 0.0 {
             return self.min;
@@ -124,10 +124,17 @@ impl Bucket {
 /// The result is one line per stretch without a gap. A gap that ends in the column it began in
 /// would not show and does not split the line, which bounds the result by the number of columns
 /// even when every other sample is missing.
-pub(super) fn decimate(
+pub(super) fn decimate(samples: &[Sample], span: Sample, columns: usize) -> Vec<Vec<Sample>> {
+    decimate_with_gaps(samples, span, columns, |_| false)
+}
+
+/// Frame selections store the breaks separately from the valid points.
+/// Keep these out of the chart path without copying all the raw intervals.
+pub(super) fn decimate_with_gaps(
     samples: &[Sample],
     (start, end): (f64, f64),
     columns: usize,
+    gap_before: impl Fn(usize) -> bool,
 ) -> Vec<Vec<Sample>> {
     let columns = columns.max(1);
     let per_second = if end > start {
@@ -145,6 +152,7 @@ pub(super) fn decimate(
             gap = true;
             continue;
         }
+        gap |= gap_before(index);
         let pick = Pick { index, sample };
         let column = (((sample.0 - start) * per_second) as usize).min(columns - 1);
         match open.as_mut() {

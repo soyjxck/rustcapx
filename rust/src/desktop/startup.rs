@@ -1,9 +1,10 @@
 //! Native host. A headless Desktop used in tests never performs shutdown I/O.
 use super::{
-    Desktop,
+    Desktop, crash,
+    picker::Picker,
     records::{Completed, Job, OpenMode},
-    theme::app_icon,
 };
+use crate::platform::Owner;
 use std::{
     path::PathBuf,
     sync::Arc,
@@ -58,79 +59,245 @@ impl Launch {
     }
 }
 
-fn options(opaque: bool) -> eframe::NativeOptions {
-    eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_app_id("RustCapX")
-            // The native Windows HUD owns its bitmap. Asking for transparent OpenGL
-            // on the root would reject drivers that can show the desktop just fine.
-            .with_transparent(!cfg!(windows) && !opaque)
-            .with_title("RustCapX")
-            .with_inner_size([1300., 852.])
-            .with_min_inner_size([940., 640.])
-            .with_icon(app_icon()),
-        ..Default::default()
-    }
-}
+use gpui::{
+    App, AppAccessError, AppContext as _, Bounds, Context, Entity, IntoElement, Render,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
+};
+use gpui_platform_windows::WindowsPlatform;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{cell::RefCell, rc::Rc};
 
-pub fn launch(mut paths: Vec<PathBuf>) -> eframe::Result {
+/// When a task looks again that found the app borrowed.
+pub(super) const RETRY: Duration = Duration::from_millis(60);
+
+/// Runs the desktop until its window closes. A panic of the app comes back to the caller, after
+/// the recording and the files have been finished. `report` gets one that cannot, and the process
+/// ends with it.
+pub fn launch(
+    mut paths: Vec<PathBuf>,
+    report: fn(&(dyn std::any::Any + Send)),
+) -> anyhow::Result<()> {
     let launch = Launch::parse(&mut paths);
-    eframe::run_native(
-        "RustCapX",
-        options(launch.opaque),
-        Box::new(move |_creation| {
-            let mut desktop = Desktop::with_paths(paths, launch.mode);
-            launch.apply(&mut desktop);
-            #[cfg(windows)]
-            {
-                desktop.updates.activate();
-                if !launch.replay && !desktop.opaque {
-                    desktop.restore_game_key(&_creation.egui_ctx);
-                }
-            }
-            Ok(Box::new(Host(desktop)))
-        }),
-    )
-}
-
-struct Host(Desktop);
-
-impl eframe::App for Host {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        #[cfg(windows)]
-        if self.0.drive_updates(ctx) {
-            return;
+    let platform = WindowsPlatform::new(false)?;
+    crash::install_hook(report);
+    run(platform, move |window, cx| {
+        let mut desktop = Desktop::with_paths(paths, launch.mode);
+        desktop.shutdown_on_drop = true;
+        desktop.file_dialog = Picker::native(native(window).map(Owner::new));
+        launch.apply(&mut desktop);
+        desktop.updates.activate();
+        if !launch.replay && !desktop.opaque {
+            desktop.restore_game_key();
         }
-        self.0.draw(ctx);
-    }
+        desktop.connect(window, cx);
+        desktop
+    })
+}
 
-    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        // Only the portable viewport implementation shares this clear color with its HUD.
-        [
-            0.,
-            0.,
-            0.,
-            if cfg!(windows) || self.0.opaque {
-                1.
-            } else {
-                0.
-            },
-        ]
+fn run(
+    platform: WindowsPlatform,
+    build: impl FnOnce(&mut Window, &mut Context<Desktop>) -> Desktop + 'static,
+) -> anyhow::Result<()> {
+    let watch = crash::Watch::start();
+    let failure = Rc::new(RefCell::new(None));
+    let exit = failure.clone();
+    gpui::Application::with_platform(Rc::new(platform)).run(move |cx| {
+        super::shell::install(cx);
+        let display = cx
+            .primary_display()
+            .map(|display| display.bounds().size)
+            .unwrap_or(size(px(1366.), px(960.)));
+        let width = (f32::from(display.width) - 48.).clamp(740., 1300.);
+        let height = (f32::from(display.height) - 104.).clamp(440., 852.);
+        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(width.min(940.)), px(height.min(640.)))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("RustCapX".into()),
+                ..Default::default()
+            }),
+            app_id: Some("RustCapX".into()),
+            ..Default::default()
+        };
+        let opening = cx.open_window(options, move |window, cx| {
+            let desktop = cx.new(|cx| crash::guard(|| build(window, cx)).unwrap_or_default());
+            keep_for_rescue(&desktop, cx);
+            desktop
+        });
+        cx.spawn(async move |cx| match opening.await {
+            Ok(handle) => cx.update(|cx| {
+                let root = handle.window_id();
+                cx.on_window_closed(move |cx, id| {
+                    if id == root {
+                        cx.quit();
+                    }
+                })
+                .detach();
+                // A desktop that was never built has no loop to end the app.
+                if crash::failed() {
+                    cx.quit();
+                }
+            }),
+            Err(error) => {
+                exit.replace(Some(error));
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+    });
+    watch.finish();
+    failure.take().map_or(Ok(()), Err)
+}
+
+/// If a panic is about to end the process, dropping the desktop still saves what it can.
+pub(super) fn keep_for_rescue(desktop: &Entity<Desktop>, cx: &mut App) {
+    let (app, desktop) = (cx.to_async(), desktop.clone());
+    crash::on_last_chance(move || {
+        let _ = app.try_update(|cx| {
+            desktop.update(cx, |desktop, _| drop(std::mem::take(desktop)));
+        });
+    });
+    // On every other exit the desktop goes with its window.
+    cx.on_app_quit(|_| {
+        crash::forget_rescue();
+        std::future::ready(())
+    })
+    .detach();
+}
+
+/// The handle of the window. A simulated one has none.
+fn native(window: &Window) -> Option<isize> {
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(raw) => Some(raw.hwnd.get()),
+        _ => None,
     }
 }
 
-impl Drop for Host {
+fn minimized(window: &Window) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+    // SAFETY: borrowed from this live GPUI window on its owning UI thread.
+    native(window).is_some_and(|window| unsafe { IsIconic(window as _) } != 0)
+}
+
+impl Render for Desktop {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crash::guard(|| {
+            self.note_drawn(cx.background_executor().now());
+            self.draw(window, cx).into_any_element()
+        })
+        .unwrap_or_else(|| div().into_any_element())
+    }
+}
+
+impl Desktop {
+    pub(super) fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            view.update(cx, |app, cx| {
+                crash::guard(|| app.close_requested(window, cx))
+            })
+            .is_ok_and(|leaves| leaves == Some(true))
+        });
+        cx.observe_window_activation(window, |_, _, cx| cx.notify())
+            .detach();
+        // The independent timer keeps hotkeys, capture and saves alive even
+        // when the compositor stops asking for frames for a minimized window.
+        cx.spawn_in(window, async move |view, cx| {
+            while !crash::failed() {
+                let turn = cx.update(|window, cx| {
+                    view.update(cx, |app, cx| crash::guard(|| app.pump(window, cx)))
+                });
+                let delay = match turn {
+                    Ok(Ok(Some(Some(delay)))) => delay,
+                    // A message loop inside an update delivers the turn too early. The app is
+                    // busy then, not gone.
+                    Err(error)
+                        if matches!(
+                            error.downcast_ref(),
+                            Some(AppAccessError::Borrowed { .. })
+                        ) =>
+                    {
+                        RETRY
+                    }
+                    _ => break,
+                };
+                cx.background_executor().timer(delay).await;
+            }
+            while crash::failed()
+                && matches!(
+                    cx.try_update(|cx| cx.quit()),
+                    Err(AppAccessError::Borrowed { .. })
+                )
+            {
+                cx.background_executor().timer(RETRY).await;
+            }
+        })
+        .detach();
+    }
+
+    /// The user or Windows wants the window closed. Returns whether it can go now.
+    fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // An open dialog belongs to the window. `pump` goes on with this once it is gone.
+        if self.file_dialog.delay_close(cx.background_executor().now()) {
+            return false;
+        }
+        self.live.minimized = false;
+        if self.tick(true) {
+            self.close_companion(cx);
+            return true;
+        }
+        window.activate_window();
+        cx.notify();
+        false
+    }
+
+    /// One turn of the loop. Returns the time until the next one, or nothing once the window goes.
+    fn pump(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Duration> {
+        let now = cx.background_executor().now();
+        self.live.minimized = minimized(window) && !self.modal() && self.screenshot.is_none();
+        let leaves = if self.file_dialog.resume_close(now) {
+            self.close_requested(window, cx)
+        } else {
+            self.tick(false)
+        };
+        if leaves {
+            self.close_companion(cx);
+            window.remove_window();
+            return None;
+        }
+        self.update_companion(cx);
+        let in_use = window.is_window_active();
+        self.update_hud(in_use);
+        self.expire_screenshot();
+        if !self.live.minimized && self.redraw_due(in_use, now) {
+            cx.notify();
+        }
+        let active = self.live.needs_repaint() || self.jobs.busy() || self.media_busy();
+        Some(Duration::from_millis(
+            if active || self.hotkeys.is_some() || self.overlay_key.is_some() {
+                60
+            } else {
+                180
+            },
+        ))
+    }
+}
+
+impl Drop for Desktop {
     fn drop(&mut self) {
-        // The graphics backend can fail after a capture starts, without a final
-        // UI pass. A second panic here during unwinding would abort the process.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            settle(&mut self.0, Instant::now() + Duration::from_secs(12));
-        }));
+        if self.shutdown_on_drop {
+            crash::forget_rescue();
+            // Do not abort the process if shutdown itself fails during unwinding.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                settle(self, Instant::now() + Duration::from_secs(12));
+            }));
+        }
     }
 }
 
 fn settle(app: &mut Desktop, deadline: Instant) {
-    #[cfg(windows)]
+    app.file_dialog.cancel(Instant::now());
     app.game_media.abort();
     app.hotkeys = None;
     app.overlay_key = None;
@@ -174,10 +341,12 @@ fn settle(app: &mut Desktop, deadline: Instant) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::picker::tests::{App, User, broken};
     use crate::desktop::settings::Source;
     use crate::model::{Frame, Run, Session};
-    use crate::platform::Action;
+    use crate::platform::{Action, Pick};
     use crate::storage;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     #[test]
     fn opaque_mode_is_explicit_and_compatible_with_portable_profiles() {
@@ -188,12 +357,8 @@ mod tests {
         }
         let mut paths = vec![PathBuf::from("run.csv"), PathBuf::from("--opaque")];
         assert!(!Launch::parse(&mut paths).opaque);
-        assert_eq!(options(false).viewport.transparent, Some(!cfg!(windows)));
-        assert_eq!(options(true).viewport.transparent, Some(false));
-        let mut app = Desktop {
-            opaque: true,
-            ..Desktop::default()
-        };
+        let mut app = Desktop::default();
+        app.opaque = true;
         app.global_action(Action::Overlay, false);
         assert!(!app.live.hud);
     }
@@ -372,7 +537,8 @@ mod tests {
             if writing {
                 app.save(id);
             }
-            drop(Host(app));
+            app.shutdown_on_drop = true;
+            drop(app);
             assert_eq!(storage::list(folder.path()).unwrap().len(), count);
         }
     }
@@ -390,8 +556,172 @@ mod tests {
                 app.prefs.source = Source::Replay;
                 app.toggle_capture();
             }
-            drop(Host(app));
+            app.shutdown_on_drop = true;
+            drop(app);
         }
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_loop_runs_a_session_to_its_end_and_acknowledges_a_saved_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = App::new(User::default());
+        let edit = app.change(|app, _| {
+            app.prefs.recordings = folder.path().to_owned();
+            app.prefs.source = Source::Replay;
+            app.prefs.duration_s = 1;
+            app.prefs.delay_s = 0;
+            app.toggle_capture();
+            assert!(app.live.busy());
+            let edit = app.insert(unsaved_edit(), None, true, false);
+            app.save(edit);
+            edit
+        });
+        app.wait(|app| !app.live.busy() && !app.jobs.busy());
+        assert_eq!(storage::list(folder.path()).unwrap().len(), 1);
+        app.change(|app, _| {
+            assert_eq!(
+                app.records.len(),
+                3,
+                "with the built-in example and its replay"
+            );
+            assert!(!app.find(edit).unwrap().unsaved);
+            app.notice.as_mut().unwrap().created -= Duration::from_secs(10);
+        });
+        app.turn();
+        assert!(app.read(|app| app.notice.is_none()));
+    }
+
+    /// Once, a file dialog ran its message loop inside the click that opened it. Whatever does
+    /// so again delivers the next turn while the app is borrowed.
+    #[test]
+    fn the_loop_outlives_a_message_loop_inside_an_update() {
+        let mut app = App::new(User::default());
+        let driver = app.test.driver().clone();
+        for nested in [false, true] {
+            app.change(|app, _| {
+                if nested {
+                    driver.advance_clock(Duration::from_secs(1));
+                }
+                app.inform("old");
+                app.notice.as_mut().unwrap().created -= Duration::from_secs(10);
+            });
+            app.turn();
+            assert!(app.read(|app| app.notice.is_none()), "nested: {nested}");
+        }
+    }
+
+    #[test]
+    fn the_window_closes_at_once_or_after_the_answer_of_the_prompt() {
+        let app = App::new(User::default());
+        assert!(app.view.simulate_close(), "there is nothing to lose");
+
+        let mut app = App::new(User::default());
+        app.change(|app, _| app.records[0].unsaved = true);
+        assert!(!app.view.simulate_close());
+        app.turn();
+        assert!(app.open() && app.read(|app| app.confirm_close));
+        app.change(|app, _| app.allow_close = true);
+        app.turn();
+        assert!(!app.open());
+    }
+
+    fn unsaved_edit() -> Session {
+        Session {
+            title: "An edit".into(),
+            runs: vec![Run {
+                frames: vec![Frame::default()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// What is left of it must be a file in `folder`.
+    fn with_unsaved_edit(app: &mut Desktop, folder: &std::path::Path) {
+        app.prefs.recordings = folder.to_owned();
+        app.recover_edits = true;
+        app.shutdown_on_drop = true;
+        app.insert(unsaved_edit(), None, true, false);
+    }
+
+    /// Nothing the app does leaves it with such a selection, and everything that needs the
+    /// selected record panics.
+    fn lose_the_selection(app: &mut Desktop) {
+        app.current.record = 99;
+    }
+
+    /// The result of a job for the next turn of the loop, which then needs the selected record.
+    fn finish_a_read(app: &mut Desktop) {
+        let read = Completed::Opened("empty.json".into(), Arc::default(), OpenMode::Compare);
+        app.jobs.hold_save(1).send(Ok(read)).unwrap();
+    }
+
+    #[test]
+    fn a_panic_anywhere_in_the_app_ends_it_after_its_work_is_saved() {
+        type Cause = fn(&mut App);
+        let causes: [(&str, Cause); 4] = [
+            ("the loop", |app| {
+                app.change(|app, _| {
+                    lose_the_selection(app);
+                    finish_a_read(app);
+                });
+                app.turn();
+            }),
+            ("drawing", |app| {
+                app.change(|app, cx| {
+                    lose_the_selection(app);
+                    cx.notify();
+                });
+                app.test.run_until_parked_with_frame();
+            }),
+            ("a key", |app| {
+                app.change(|app, _| app.file_dialog = broken());
+                app.view.simulate_keystrokes("ctrl-o");
+            }),
+            ("a task", |app| {
+                app.change(|app, cx| app.pick(Pick::Data, cx, |_, _| panic!("a defect")));
+                app.user.answers(Ok(Some("run.csv".into())));
+                app.turn();
+            }),
+        ];
+        for (name, cause) in causes {
+            let folder = tempfile::tempdir().unwrap();
+            let watch = crash::Watch::start();
+            let mut app = App::new(User::default());
+            app.change(|app, _| with_unsaved_edit(app, folder.path()));
+            cause(&mut app);
+            assert!(crash::failed(), "{name}");
+            app.turn();
+            assert!(!app.open(), "{name}");
+            let saved = storage::list(folder.path()).unwrap();
+            assert_eq!(saved.len(), 1, "{name}");
+            drop(app);
+            // `main` gets the panic and shows it.
+            assert!(catch_unwind(AssertUnwindSafe(|| watch.finish())).is_err());
+        }
+    }
+
+    /// What the panic hook does when GPUI itself has failed.
+    #[test]
+    fn the_last_chance_saves_the_work_and_every_other_exit_gives_it_up() {
+        for fails in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let mut app = App::new(User::default());
+            app.change(|app, _| with_unsaved_edit(app, folder.path()));
+            if fails {
+                crash::tests::last_chance();
+                assert!(app.open(), "the process ends right after it");
+            } else {
+                // As when the user signs out.
+                app.test.quit();
+                app.test.run_until_parked();
+                assert!(!app.open());
+            }
+            let saved = storage::list(folder.path()).unwrap().len();
+            assert_eq!(saved, 1, "fails: {fails}");
+            crash::tests::last_chance();
+            assert_eq!(storage::list(folder.path()).unwrap().len(), 1);
+        }
     }
 }

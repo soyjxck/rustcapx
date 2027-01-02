@@ -1,5 +1,6 @@
 //! The GPUs of any make, as Windows itself counts their work and their memory. It stands in for
 //! [`gpu`](super::gpu) on a PC where no card answers NVML, such as one with an AMD or Intel GPU.
+//! Where one does, it has the GPUs beside those of NVIDIA.
 //!
 //! Windows has both counters since Windows 10 1709, for drivers of WDDM 2.0 and later:
 //!
@@ -8,7 +9,8 @@
 //!   because they take turns on it. Engines never are: they work at the same time, some of them on
 //!   the same cores, so their sum means nothing. Each track is the busiest engine of its class.
 //!   Only 3D counts as graphics load. Compute, copy and video come from the same counter array
-//!   and can be busy independently. Unknown classes are ignored.
+//!   and can be busy independently. Unknown classes are ignored. AMD has one engine that decodes as
+//!   well as encodes, so that one has a class of its own.
 //! - **The memory** is `\GPU Adapter Memory(*)\Dedicated Usage`, what is in use of the memory that
 //!   only the GPU has. That is the one on a card. A GPU inside the processor has what the firmware
 //!   sets aside for it, which can be nothing. The RAM that such a GPU shares with the processor is
@@ -24,30 +26,48 @@
 //!   second read that has it, so the load can be too low for one sample while a program starts or
 //!   ends.
 //! - Windows tells adapters apart by their LUID, a number that is valid until the PC or the driver
-//!   starts again. It tells neither maker nor model, so keys begin with `/gpu-windows/`. Linked
-//!   cards are parts of one adapter, and each part has tracks of its own.
+//!   starts again. The counters tell neither maker nor model, so keys begin with `/gpu-windows/`. An
+//!   `i` before the LUID marks the graphics of a processor, as in the keys of HWiNFO. Linked cards
+//!   are parts of one adapter, and each part has tracks of its own.
 //! - Not every adapter is a GPU: the software renderer of Windows has engines for 3D that do
 //!   nothing, and a neural processor (NPU) has none for 3D. So an adapter gets its tracks as soon
 //!   as it has a 3D engine and either any engine works or dedicated memory is in use. A program that
 //!   does render in software makes its renderer look like one more GPU.
+//! - Of several GPUs that are found at once, cards come before the graphics of a processor and those
+//!   with more memory before others. LUIDs have another order after every start of the PC.
 
-use super::{Cause, GB, Log, Source, gpu_name, is_in_time, track};
-use crate::model::SensorTrack;
-use std::collections::BTreeMap;
+use super::{Cause, GB, Log, Source, device_name, gpu_name, is_in_time, track};
+use crate::{model::SensorTrack, system_info::gpus::Gpu};
+use std::{cmp::Reverse, collections::BTreeMap};
 
 /// More GPUs than any PC has. One whose driver starts again during the recording gets another LUID
 /// and counts as another GPU, because nobody can tell that it is the same.
 const MAX_GPUS: usize = 32;
 
-/// PDH engine suffix and display name. The index is also the stable /load/ index.
-const ENGINE_CLASSES: [(&str, &str); 6] = [
-    ("3D", "3D"),
-    ("Compute", "Compute"),
-    ("Copy", "Copy"),
-    ("VideoDecode", "Video Decode"),
-    ("VideoEncode", "Video Encode"),
-    ("VideoProcessing", "Video Processing"),
+/// What drivers call the engines of a class, and its display name. The index is also the stable
+/// /load/ index.
+const ENGINE_CLASSES: [(&[&str], &str); 7] = [
+    (&["3D"], "3D"),
+    (&["Compute", "High Priority Compute"], "Compute"),
+    (&["Copy"], "Copy"),
+    (&["VideoDecode"], "Video Decode"),
+    (&["VideoEncode"], "Video Encode"),
+    (&["VideoProcessing"], "Video Processing"),
+    (&["Video Codec"], "Video Codec"),
 ];
+
+/// The class of an engine. Other drivers number theirs as in `Compute_0`, and AMD's also has spaces
+/// in the names: `Compute 1`, `Video Decode 1`.
+fn engine_class(kind: &str) -> Option<usize> {
+    fn letters(name: &str) -> impl Iterator<Item = u8> {
+        let letters = name.bytes().filter(|letter| !matches!(letter, b' ' | b'_'));
+        letters.map(|letter| letter.to_ascii_lowercase())
+    }
+    let kind = kind.trim_end_matches(|letter: char| letter.is_ascii_digit());
+    ENGINE_CLASSES
+        .iter()
+        .position(|(names, _)| names.iter().any(|name| letters(name).eq(letters(kind))))
+}
 
 /// The two counters. A read covers all processes and GPUs at once, and only the name of a value
 /// tells what it is about.
@@ -66,6 +86,12 @@ pub(super) trait Counters {
     /// Reads the dedicated memory in use and hands over the bytes of every GPU with its name. There
     /// are none if Windows does not answer.
     fn memory(&mut self, each: impl FnMut(&str, f64));
+
+    /// What Windows knows about the GPUs apart from the counters. There are none if it does not
+    /// tell.
+    fn gpus(&self) -> Vec<Gpu> {
+        Vec::new()
+    }
 }
 
 /// A GPU, or something else that Windows treats like one.
@@ -119,25 +145,11 @@ impl Work {
         if !prefix.eq_ignore_ascii_case("_engtype_") {
             return None;
         }
-        // Some drivers use Compute_0, Compute_1, etc. The engine number
-        // still distinguishes them when processes on one engine are added.
-        let kind = match kind.split_once('_') {
-            Some((base, index))
-                if base.eq_ignore_ascii_case("Compute")
-                    && !index.is_empty()
-                    && index.bytes().all(|b| b.is_ascii_digit()) =>
-            {
-                base
-            }
-            _ => kind,
-        };
-        let class = ENGINE_CLASSES
-            .iter()
-            .position(|(label, _)| kind.eq_ignore_ascii_case(label))?;
+        // Engines of one class still have different numbers when the processes on each are added.
         let engine = Engine {
             adapter,
             number,
-            class,
+            class: engine_class(kind)?,
         };
         Some(Self { engine, process })
     }
@@ -157,6 +169,10 @@ fn take_number<'a>(name: &'a str, label: &str, radix: u32) -> Option<(u32, &'a s
 /// All GPUs that were in use during the recording.
 pub(super) struct Adapters<C: Counters> {
     counters: C,
+    /// Whether NVML reads the cards of NVIDIA, which must not show up twice.
+    beside_nvml: bool,
+    /// What Windows knows about them, by LUID. None is an adapter that it does not list as a GPU.
+    gpus: BTreeMap<u64, Option<Gpu>>,
     /// The last answer about the engines, which is where the time of the next loads begins. None if
     /// nobody knows when that was.
     before: Option<Answer<C::Busy>>,
@@ -172,6 +188,8 @@ struct Answer<B> {
 struct Card {
     adapter: Adapter,
     tracks: usize,
+    /// Its place among the devices of the log.
+    device: usize,
     /// Whether dedicated memory was ever in use. Until then 0 is no reading, because Windows also
     /// reports it for a GPU without such memory.
     has_memory: bool,
@@ -191,8 +209,18 @@ impl<C: Counters> Adapters<C> {
     pub fn new(counters: C) -> Self {
         Self {
             counters,
+            beside_nvml: false,
+            gpus: BTreeMap::new(),
             before: None,
             cards: Vec::new(),
+        }
+    }
+
+    /// The same without the cards of NVIDIA.
+    pub fn beside_nvml(counters: C) -> Self {
+        Self {
+            beside_nvml: true,
+            ..Self::new(counters)
         }
     }
 
@@ -270,18 +298,45 @@ impl<C: Counters> Adapters<C> {
         });
     }
 
-    /// Gives a GPU its tracks if it has none yet.
-    fn add(&mut self, log: &Log, adapter: Adapter) {
-        let is_known = self.cards.iter().any(|card| card.adapter == adapter);
-        if is_known || self.cards.len() >= MAX_GPUS {
-            return;
+    /// What Windows knows about an adapter. Only one that has come since is worth another question.
+    fn gpu(&mut self, luid: u64) -> Option<&Gpu> {
+        if !self.gpus.contains_key(&luid) {
+            let gpus = self.counters.gpus();
+            self.gpus
+                .extend(gpus.into_iter().map(|gpu| (gpu.luid, Some(gpu))));
         }
-        let tracks = log.add(sensors(self.cards.len(), adapter));
-        self.cards.push(Card {
-            adapter,
-            tracks,
-            has_memory: false,
-        });
+        self.gpus.entry(luid).or_default().as_ref()
+    }
+
+    /// Gives the GPUs among these adapters their tracks if they have none yet.
+    fn add(&mut self, log: &Log, adapters: impl Iterator<Item = Adapter>) {
+        let mut new = Vec::new();
+        for adapter in adapters {
+            if self.cards.iter().any(|card| card.adapter == adapter) {
+                continue;
+            }
+            let beside_nvml = self.beside_nvml;
+            let gpu = self.gpu(adapter.luid);
+            // Nobody may take a card of NVIDIA for another GPU, so its maker has to be known.
+            if beside_nvml && gpu.is_none_or(|gpu| gpu.vendor == 0 || gpu.is_nvidia()) {
+                continue;
+            }
+            let (integrated, memory) = gpu.map_or((false, 0), |gpu| (gpu.integrated, gpu.memory));
+            new.push((integrated, Reverse(memory), adapter));
+        }
+        new.sort_unstable();
+        for (integrated, _, adapter) in new {
+            if self.cards.len() >= MAX_GPUS {
+                return;
+            }
+            let number = log.next_gpu();
+            self.cards.push(Card {
+                adapter,
+                tracks: log.add(sensors(number, adapter, integrated)),
+                device: log.add_device(device_name(number)),
+                has_memory: false,
+            });
+        }
     }
 }
 
@@ -297,15 +352,14 @@ impl<C: Counters> Source for Adapters<C> {
         self.read_memory(&mut readings);
         let memory_s = log.now();
 
-        for (&adapter, reading) in &readings {
+        let used = readings.iter().filter(|(_, reading)| {
             // Without an answer about the engines, the memory in use has to be enough.
             let can_be_gpu = reading.has_3d || !knows_engines;
             let is_in_use = reading.loads.iter().flatten().any(|&load| load > 0.0)
                 || reading.memory_gb > Some(0.0);
-            if can_be_gpu && is_in_use {
-                self.add(log, adapter);
-            }
-        }
+            can_be_gpu && is_in_use
+        });
+        self.add(log, used.map(|(&adapter, _)| adapter));
         let mut has_values = false;
         for card in &mut self.cards {
             let reading = readings.get(&card.adapter).copied().unwrap_or_default();
@@ -322,26 +376,40 @@ impl<C: Counters> Source for Adapters<C> {
             has_values |= reading.loads.iter().any(Option::is_some) || memory_gb.is_some();
         }
 
-        // Without a GPU nothing was written, so nothing tells yet why there are no values.
+        // Windows lists a GPU as long as it is there, also while nothing uses it.
+        let is_listed = |card: &Card| readings.contains_key(&card.adapter);
         if has_values {
+            let silence = |card: &Card| (!is_listed(card)).then_some(Cause::Failed);
+            log.hear(
+                began_s,
+                self.cards.iter().map(|card| (card.device, silence(card))),
+            );
             return;
         }
+        // Without a GPU nothing was written, so nothing tells yet why there are no values.
         if !knows_engines {
             log.blame(Cause::Failed);
         } else if self.before.is_none() {
             log.blame(Cause::Late);
         } else if since_s.is_some() {
             // The first answer alone cannot tell this, because a load takes two.
-            log.blame(Cause::NoGpu);
+            if self.beside_nvml && self.cards.iter().all(is_listed) {
+                // The graphics of a processor have nothing to do beside a card that drives the
+                // displays. Nobody misses their readings.
+                log.excuse();
+            } else {
+                log.blame(Cause::NoGpu);
+            }
         }
     }
 }
 
 /// The engine classes followed by dedicated memory. Unanswered tracks stay hidden.
-fn sensors(number: usize, adapter: Adapter) -> impl Iterator<Item = SensorTrack> {
+fn sensors(number: usize, adapter: Adapter, integrated: bool) -> impl Iterator<Item = SensorTrack> {
     let Adapter { luid, part } = adapter;
     let (high, low) = (luid >> 32, luid & 0xffff_ffff);
-    let device = format!("/gpu-windows/luid_0x{high:08x}_0x{low:08x}_phys_{part}");
+    let mark = if integrated { "i" } else { "" };
+    let device = format!("/gpu-windows/{mark}luid_0x{high:08x}_0x{low:08x}_phys_{part}");
     let gpu = gpu_name(number);
     let memory = track(
         format!("{device}/data/0"),

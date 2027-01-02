@@ -423,6 +423,186 @@ fn a_part_of_a_run_is_called_one() {
     assert_eq!(document(&session, Timing::Present)["runs"][0]["edits"], 1);
 }
 
+/// The part of a report about one of its runs.
+#[track_caller]
+fn section(html: &str, run: usize) -> &str {
+    let start = format!("<section id=\"run-{run}\"");
+    let (_, rest) = html.split_once(&start).expect("a section for the run");
+    rest.split("<section").next().unwrap()
+}
+
+/// The cells of a summary table in one of its columns.
+#[track_caller]
+fn cells(table: &[u8], title: &str) -> Vec<String> {
+    let mut reader = csv::Reader::from_reader(table);
+    let mut titles = reader.headers().unwrap().iter();
+    let column = titles.position(|found| found == title);
+    let column = column.unwrap_or_else(|| panic!("no column {title}"));
+    let rows = reader.records().map(|row| row.unwrap());
+    rows.map(|row| row[column].to_owned()).collect()
+}
+
+#[test]
+fn every_run_of_a_combined_record_has_its_own_date_and_devices() {
+    let part = |created: &str, cpu: &str, gpu: &str| {
+        let mut part = record();
+        part.runs.truncate(1);
+        part.created = created.into();
+        part.cpu = cpu.into();
+        part.gpu = gpu.into();
+        part
+    };
+    let old = part("2026-03-02T18:00:00+01:00", "Ryzen 7 5800X3D", "RTX 3080");
+    let new = part("2026-12-30T18:00:00+01:00", "Ryzen 7 9800X3D", "RTX 5080");
+    let both = edit::combine(&[&old, &new], "Upgrade").unwrap();
+
+    let table = summary_csv(&both, Timing::Present).unwrap();
+    assert_eq!(cells(&table, "Captured"), ["2026-03-02", "2026-12-30"]);
+    assert_eq!(cells(&table, "CPU"), [&*old.cpu, &*new.cpu]);
+    assert_eq!(cells(&table, "GPU"), [&*old.gpu, &*new.gpu]);
+
+    // The record as a whole keeps the date of its newest run and the names of all devices.
+    let document = document(&both, Timing::Present);
+    assert_eq!(document["captured_on"], "2026-12-30");
+    assert_eq!(document["gpu"], "RTX 3080 / RTX 5080");
+    for (run, day, source) in [(0, "2026-03-02", &old), (1, "2026-12-30", &new)] {
+        let run = &document["runs"][run];
+        assert_eq!(run["captured_on"], day);
+        assert_eq!(
+            (&run["cpu"], &run["gpu"]),
+            (&json!(source.cpu), &json!(source.gpu))
+        );
+    }
+
+    let page = html(&both, Timing::Present).unwrap();
+    assert_well_formed(&page);
+    assert!(page.contains("<dd>2 March 2026 to 30 December 2026</dd>"));
+    let first = section(&page, 1);
+    for part in ["<dd>2 March 2026</dd>", "Ryzen 7 5800X3D", "RTX 3080"] {
+        assert!(first.contains(part), "no {part} in {first}");
+    }
+    assert!(!first.contains("RTX 5080") && !first.contains("9800X3D"));
+    // What all runs share is said once.
+    let page = html(&record(), Timing::Present).unwrap();
+    assert!(!section(&page, 1).contains("<dt>Graphics card</dt>"));
+    assert!(!section(&page, 1).contains("<dt>Captured</dt>"));
+
+    // Without labels nothing of it is left, not even that the runs differ.
+    for format in [ReportFormat::Html, ReportFormat::Csv, ReportFormat::Json] {
+        let file = text(report(&both, Timing::Present, format, false).unwrap());
+        for label in ["2026-", "March", "Ryzen", "RTX", "Upgrade", "<dt>Captured"] {
+            assert!(!file.contains(label), "{label} in {file}");
+        }
+    }
+}
+
+#[test]
+fn a_file_without_labels_still_says_that_frames_were_generated() {
+    let mut session = record();
+    for (index, frame) in session.runs[1].frames.iter_mut().enumerate() {
+        let label = ["Application", "AMD FSR-FG"][index % 2];
+        frame.frame_type = Some(label.into());
+    }
+    let export =
+        |session: &Session, timing, format| report(session, timing, format, false).unwrap();
+    for timing in TIMINGS {
+        let page = text(export(&session, timing, ReportFormat::Html));
+        let run = section(&page, 2);
+        assert!(
+            run.contains("Labelled as generated: 600 of 1,200 frames (50.0%)."),
+            "{run}"
+        );
+        assert!(!page.contains("FSR-FG"));
+        assert!(!section(&page, 1).contains("abelled as generated"));
+        // The comparison is what most readers look at.
+        let warned = page.contains("Signs of frame generation in run 2.");
+        assert_eq!(warned, timing != Timing::Application, "{timing:?}");
+
+        let table = export(&session, timing, ReportFormat::Csv);
+        assert_eq!(cells(&table, "Frames labelled as generated"), ["0", "600"]);
+        let file: Value =
+            serde_json::from_slice(&export(&session, timing, ReportFormat::Json)).unwrap();
+        assert!(file["runs"][0]["presentation_pattern"].is_null());
+        assert_eq!(
+            file["runs"][1]["presentation_pattern"]["generated_labels"],
+            600
+        );
+    }
+
+    // No label says it here, but the presents do, and the log of another run.
+    session.runs.truncate(1);
+    session.runs.push(session.runs[0].clone());
+    for (index, frame) in session.runs[0].frames.iter_mut().enumerate() {
+        frame.present_ms = Some(if index % 2 == 0 { 15.8 } else { 0.2 });
+    }
+    session.runs[1].sensors.push(SensorTrack {
+        key: "framegenmultiplier".into(),
+        unit: "x".into(),
+        samples: vec![Sample {
+            time_s: 1.0,
+            value: Some(4.0),
+        }],
+        ..SensorTrack::default()
+    });
+    for timing in [Timing::Present, Timing::Display] {
+        let page = text(export(&session, timing, ReportFormat::Html));
+        assert!(section(&page, 1).contains("bursts of about 2.0, as with frame generation"));
+        assert!(section(&page, 2).contains("up to 4.0× frame generation"));
+        assert!(page.contains("Signs of frame generation in runs 1, 2."));
+        let table = export(&session, timing, ReportFormat::Csv);
+        assert_eq!(cells(&table, "Presents per burst"), ["2", ""]);
+        assert_eq!(cells(&table, "Reported frame generation (x)"), ["", "4"]);
+    }
+
+    // A record without labels does not say that there were none.
+    for frame in &mut session.runs[0].frames {
+        frame.frame_type = None;
+    }
+    let table = export(&session, Timing::Present, ReportFormat::Csv);
+    assert_eq!(cells(&table, "Frames labelled as generated"), ["", "0"]);
+}
+
+#[test]
+fn a_run_without_results_does_not_claim_that_nothing_is_missing() {
+    let mut session = record();
+    for frame in &mut session.runs[0].frames {
+        frame.display_ms = None;
+        frame.dropped = None;
+    }
+    session.runs[1].frames.clear();
+    let page = html(&session, Timing::Display).unwrap();
+    assert!(section(&page, 1).contains("1,200 frames without a valid time between display"));
+    assert!(section(&page, 2).contains("The run has no frames."));
+    assert!(!page.contains("No missing intervals"));
+}
+
+#[test]
+fn a_file_says_whether_its_labels_were_left_out() {
+    let session = record();
+    for labels in [false, true] {
+        let export = |format| report(&session, Timing::Present, format, labels).unwrap();
+        let page = text(export(ReportFormat::Html));
+        assert_well_formed(&page);
+        assert_eq!(page.contains("devices and sensors are shown"), labels);
+        assert_eq!(page.contains("This one was made without them"), !labels);
+
+        let file: Value = serde_json::from_slice(&export(ReportFormat::Json)).unwrap();
+        assert_eq!(file["labels_included"], labels);
+        assert_eq!(file["gpu"].is_null(), !labels);
+        let left_out = file["left_out"].as_array().unwrap();
+        for (items, are_listed) in [(&LABELS[..], !labels), (&LEFT_OUT[..], true)] {
+            for item in items {
+                assert_eq!(left_out.contains(&json!(item)), are_listed, "{item}");
+                assert_eq!(
+                    page.contains(&format!("<li>{item}</li>")),
+                    are_listed,
+                    "{item}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn records_with_next_to_nothing_can_be_exported() {
     let frame = |time_s, present_ms| Frame {

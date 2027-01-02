@@ -18,6 +18,9 @@ const BYTE_ORDER_MARK: [u8; 3] = [0xEF, 0xBB, 0xBF];
 const NOTICE_TITLE: &str = "RawExportNotice";
 const NOTICE: &str = "Raw frame data with the program name, process ID and swap chain address. \
                       Share a summary export instead.";
+/// Goes with the notice if the run has measurements that the table has no column for.
+const NO_TRACKS: &str = " Sensors and further latencies, such as click to photon, are only in the \
+                         sensor export.";
 
 struct SummaryColumn {
     title: &'static str,
@@ -25,7 +28,7 @@ struct SummaryColumn {
 }
 
 /// One row describes one run. The results come first, and the columns are the same in every file,
-/// so rows of several files can stand below each other.
+/// so rows of several files can stand below each other. A new column therefore goes to the end.
 const SUMMARY_COLUMNS: &[SummaryColumn] = &[
     SummaryColumn {
         title: "Run",
@@ -161,23 +164,35 @@ const SUMMARY_COLUMNS: &[SummaryColumn] = &[
     },
     SummaryColumn {
         title: "Captured",
-        cell: |summary, _| {
-            summary
-                .captured
-                .map_or_else(String::new, |day| day.to_string())
-        },
+        cell: |_, run| run.captured.map_or_else(String::new, |day| day.to_string()),
     },
     SummaryColumn {
         title: "CPU",
-        cell: |summary, _| label(summary.cpu.as_deref()),
+        cell: |_, run| label(run.cpu.as_deref()),
     },
     SummaryColumn {
         title: "GPU",
-        cell: |summary, _| label(summary.gpu.as_deref()),
+        cell: |_, run| label(run.gpu.as_deref()),
     },
     SummaryColumn {
         title: "Synthetic",
         cell: |_, run| run.synthetic.to_string(),
+    },
+    SummaryColumn {
+        title: "GPU power sensor",
+        cell: |_, run| label(run.power_sensor()),
+    },
+    SummaryColumn {
+        title: "Frames labelled as generated",
+        cell: |_, run| counted(run.generated),
+    },
+    SummaryColumn {
+        title: "Reported frame generation (x)",
+        cell: |_, run| number(run.pattern.peak_reported_multiplier),
+    },
+    SummaryColumn {
+        title: "Presents per burst",
+        cell: |_, run| number(run.pattern.estimated_presents_per_burst),
     },
 ];
 
@@ -307,6 +322,10 @@ pub(super) fn frames(run: &Run) -> Result<Vec<u8>> {
     let marker = has_unknown.then_some(&DROPPED_UNKNOWN);
     let columns: Vec<&FrameColumn> = FRAME_COLUMNS.iter().chain(marker).collect();
 
+    let mut samples = run.sensors.iter().flat_map(|track| &track.samples);
+    let has_readings = samples.any(|sample| sample.value.is_some());
+    let notice = [NOTICE, if has_readings { NO_TRACKS } else { "" }].concat();
+
     let mut table = table(Vec::with_capacity(512 + 192 * run.frames.len()));
     let titles = columns.iter().map(|column| column.title);
     table.write_record(titles.chain([NOTICE_TITLE]))?;
@@ -314,7 +333,7 @@ pub(super) fn frames(run: &Run) -> Result<Vec<u8>> {
         for column in &columns {
             table.write_field((column.cell)(run, frame).as_bytes())?;
         }
-        table.write_field(if index == 0 { NOTICE } else { "" })?;
+        table.write_field(if index == 0 { &notice } else { "" })?;
         // Ends the row.
         table.write_record(None::<&[u8]>)?;
     }
@@ -331,20 +350,38 @@ fn finish(table: Writer<Vec<u8>>) -> Result<Vec<u8>> {
     table.into_inner().context("Could not finish the table")
 }
 
-/// Text for a cell.
+/// Text for a cell, on one line.
 ///
 /// A spreadsheet runs a cell that starts like a formula, also one from a CSV file, and a record can
 /// come from anybody. An apostrophe in front keeps it text. The wide forms of the signs count too,
 /// since some versions of Excel take them for the usual ones.
-fn text(value: &str) -> Cow<'_, str> {
-    let start = value.trim_start_matches(|character: char| {
-        character.is_whitespace() || character.is_control() || character == '\u{feff}'
-    });
-    if start.starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠']) {
-        Cow::Owned(format!("'{value}"))
+///
+/// Excel splits a CSV file at the list separator of Windows. That is a semicolon in German, French
+/// or Spanish, and then the text behind one is a cell of its own, whatever stands around it.
+pub(crate) fn text(value: &str) -> Cow<'_, str> {
+    // Tabs and line breaks also start a cell. No name needs them.
+    let line = if value.contains(char::is_control) {
+        Cow::Owned(value.replace(char::is_control, " "))
     } else {
         Cow::Borrowed(value)
+    };
+    if !line.split(';').any(is_formula) {
+        return line;
     }
+    let cells = line.split(';').map(|cell| {
+        let mark = if is_formula(cell) { "'" } else { "" };
+        [mark, cell].concat()
+    });
+    Cow::Owned(cells.collect::<Vec<_>>().join(";"))
+}
+
+/// Whether a spreadsheet can take a cell for a formula. What it skips at the start does not count,
+/// and a quotation mark there can be one around the cell.
+fn is_formula(cell: &str) -> bool {
+    let start = cell.trim_start_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '"' | '\u{feff}')
+    });
+    start.starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠'])
 }
 
 fn label(value: Option<&str>) -> String {
@@ -444,7 +481,7 @@ mod tests {
         second.frames.clear();
         let session = Session {
             title: "Über game".into(),
-            created: "2026-12-30T01:33:00Z".into(),
+            created: "2026-12-30T01:33:00+01:00".into(),
             runs: vec![game(), second],
             ..Session::default()
         };
@@ -468,6 +505,8 @@ mod tests {
         assert_eq!(first("Absolute animation error mean (ms)"), "0.25");
         assert_eq!(first("CPU busy mean (ms)"), "");
         assert_eq!(first("Captured"), "2026-12-30");
+        assert_eq!(first("Frames labelled as generated"), "0");
+        assert_eq!(first("Presents per burst"), "");
         // A run without frames has no results, which is something else than results of 0.
         let second = |title: &str| cell(&titles, &rows[1], title);
         assert_eq!(second("Recorded frames"), "0");
@@ -500,7 +539,9 @@ mod tests {
             "＝1+1",
             "－1",
         ] {
-            assert_eq!(text(formula), format!("'{formula}"));
+            // A tab would start another cell.
+            let line = formula.replace('\t', " ");
+            assert_eq!(text(formula), format!("'{line}"));
             let mut run = game();
             run.id.application = formula.into();
             run.id.swap_chain = formula.into();
@@ -547,6 +588,46 @@ mod tests {
     }
 
     #[test]
+    fn no_text_becomes_a_formula_where_a_semicolon_separates_the_cells() {
+        for (value, expected) in [
+            ("Harbor;=1+2;stock", "Harbor;'=1+2;stock"),
+            ("a; \u{feff}+1;-2", "a;' \u{feff}+1;'-2"),
+            // Behind a quotation mark the cell begins again.
+            ("a;\"=1+2", "a;'\"=1+2"),
+            ("a\r\n=1+1", "a  =1+1"),
+            ("a\n;＠SUM(A1)", "a ;'＠SUM(A1)"),
+            ("Harbor; stock = 60-75 FPS", "Harbor; stock = 60-75 FPS"),
+        ] {
+            assert_eq!(text(value), expected);
+        }
+
+        let formulas = "Harbor;=1+2;\"=3+4;\t=5+6\n;=7+8";
+        let mut run = game();
+        run.id.application = formulas.into();
+        run.frames[0].present_mode = Some(formulas.into());
+        let session = Session {
+            title: formulas.into(),
+            cpu: formulas.into(),
+            gpu: formulas.into(),
+            runs: vec![run],
+            ..Session::default()
+        };
+        let summary = summary(&Summary::new(&session, Timing::Present)).unwrap();
+        for table in [summary, frames(&session.runs[0]).unwrap()] {
+            // As with the list separator of a German Windows.
+            let mut reader = csv::ReaderBuilder::new()
+                .delimiter(b';')
+                .flexible(true)
+                .from_reader(&table[..]);
+            let rows = reader.records().collect::<csv::Result<Vec<_>>>().unwrap();
+            assert!(rows[0].len() > 4);
+            for cell in rows.iter().flatten() {
+                assert!(!is_formula(cell), "{cell}");
+            }
+        }
+    }
+
+    #[test]
     fn a_raw_export_says_what_it_is() {
         let bytes = frames(&game()).unwrap();
         assert!(bytes.starts_with(b"Application,ProcessID,SwapChainAddress,"));
@@ -554,6 +635,20 @@ mod tests {
         assert_eq!(titles.iter().next_back(), Some(NOTICE_TITLE));
         assert_eq!(cell(&titles, &rows[0], NOTICE_TITLE), NOTICE);
         assert_eq!(cell(&titles, &rows[1], NOTICE_TITLE), "");
+
+        // A latency that came with every frame is no field of it, so the table says where it is.
+        let mut measured = game();
+        measured.sensors = vec![SensorTrack {
+            name: "Click to photon".into(),
+            samples: vec![Sample {
+                time_s: 0.0,
+                value: Some(41.5),
+            }],
+            ..SensorTrack::default()
+        }];
+        let (titles, rows) = read(&frames(&measured).unwrap());
+        let notice = cell(&titles, &rows[0], NOTICE_TITLE);
+        assert!(notice.starts_with(NOTICE) && notice.contains("sensor export"));
 
         let (titles, rows) = read(&frames(&Run::default()).unwrap());
         assert_eq!(titles.iter().next_back(), Some(NOTICE_TITLE));

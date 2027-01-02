@@ -1,19 +1,13 @@
-//! Paints what egui draws on the CPU: no window, no GPU and no threads of its own.
-//!
-//! Pixels are computed as in egui's own backends (`egui_glow`, `egui-wgpu`): texture and vertex
-//! colors are multiplied and blended in gamma space with premultiplied alpha, clip rectangles are
-//! rounded to whole pixels, and a triangle covers the pixel centers inside it by the top-left rule.
-//! Textures that ask for mipmaps shrink with them, as in `egui_glow`. Only dithering is left out.
-//!
-//! [`HostHud`](super::host::HostHud) paints the HUD with it, and the example `desktop_preview` the
-//! pages of the app.
+//! Rasterize clipped HUD meshes on the CPU. Texture and vertex colors are
+//! multiplied and blended in gamma space with premultiplied alpha. Clip
+//! rectangles round to whole pixels. Triangles use the top-left fill rule.
 #![forbid(unsafe_code)]
 
+use super::paint::Frame;
 use anyhow::{Context as _, Result, bail, ensure};
-use eframe::egui::epaint::{ImageDelta, Primitive, Vertex};
-use eframe::egui::{
-    Color32, ColorImage, Context, FullOutput, ImageData, Mesh, Rect, TextureFilter, TextureId,
-    TextureOptions, TextureWrapMode,
+use epaint::textures::{TextureFilter, TextureOptions, TextureWrapMode};
+use epaint::{
+    Color32, ColorImage, ImageData, ImageDelta, Mesh, Primitive, Rect, TextureId, Vertex,
 };
 use std::collections::HashMap;
 use std::ops::Range;
@@ -26,9 +20,15 @@ const SUBPIXELS: i64 = 256;
 /// 1e7, where the edge tests would overflow.
 const GUARD_BAND: f32 = 1e6;
 
-/// Paints frames of one egui context into a picture, whose memory it keeps.
+/// How many times over a frame may cover its picture, so that no design can keep the thread busy for
+/// long. Ordinary ones stay below five.
+const MAX_LAYERS: usize = 16;
+/// A smaller picture takes next to no time, however often it is covered.
+const SMALL_PICTURE: usize = 256 * 256;
+
+/// Paints frames of one epaint context into a picture, whose memory it keeps.
 ///
-/// egui only tells what changed in its textures since the frame before. So every frame of the
+/// epaint only tells what changed in its textures since the frame before. So every frame of the
 /// context has to pass through here, painted or skipped, and after an error both start over.
 #[derive(Default)]
 pub struct Renderer {
@@ -39,19 +39,13 @@ pub struct Renderer {
 impl Renderer {
     /// Paints a frame onto `size` pixels of `background`.
     ///
-    /// Fails if the frame holds a paint callback, which needs a GPU, or if its textures do not
-    /// follow from the frames before.
-    pub fn paint(
-        &mut self,
-        ctx: &Context,
-        output: FullOutput,
-        size: [u32; 2],
-        background: Color32,
-    ) -> Result<()> {
+    /// Fails if the frame holds a paint callback, which needs a GPU, if it covers the picture too
+    /// often, or if its textures do not follow from the frames before.
+    pub fn paint(&mut self, output: Frame, size: [u32; 2], background: Color32) -> Result<()> {
         self.load(output.textures_delta.set)?;
         self.canvas.clear(size, background);
         let scale = output.pixels_per_point;
-        for clipped in ctx.tessellate(output.shapes, scale) {
+        for clipped in output.primitives {
             let Primitive::Mesh(mesh) = clipped.primitive else {
                 bail!("the frame holds a paint callback, which needs a GPU");
             };
@@ -60,13 +54,17 @@ impl Renderer {
                 .get(&mesh.texture_id)
                 .with_context(|| format!("texture {:?} was never loaded", mesh.texture_id))?;
             self.canvas.paint(&mesh, texture, clipped.clip_rect, scale);
+            ensure!(
+                self.canvas.room > 0,
+                "The overlay covers itself too many times to draw it live"
+            );
         }
         self.free(&output.textures_delta.free);
         Ok(())
     }
 
     /// Takes over the textures of a frame that is not painted. The picture stays as it is.
-    pub fn skip(&mut self, output: FullOutput) -> Result<()> {
+    pub fn skip(&mut self, output: Frame) -> Result<()> {
         self.load(output.textures_delta.set)?;
         self.free(&output.textures_delta.free);
         Ok(())
@@ -76,6 +74,14 @@ impl Renderer {
     /// premultiplied: none is larger than its alpha.
     pub fn pixels(&self) -> &[[u8; 4]] {
         &self.canvas.pixels
+    }
+
+    /// How many times over the last frame covered its picture.
+    #[cfg(test)]
+    pub(super) fn layers(&self) -> f64 {
+        let pixels = self.canvas.pixels.len();
+        let covered = MAX_LAYERS * pixels.max(SMALL_PICTURE) - self.canvas.room;
+        covered as f64 / pixels as f64
     }
 
     /// Stores new images and patches of known ones, such as new glyphs in the font atlas.
@@ -359,6 +365,8 @@ struct Canvas {
     size: [u32; 2],
     /// Row by row from the top.
     pixels: Vec<[u8; 4]>,
+    /// How many pixels the frame may still cover. Nothing is drawn without any.
+    room: usize,
 }
 
 impl Canvas {
@@ -368,6 +376,7 @@ impl Canvas {
         self.size = size;
         self.pixels.clear();
         self.pixels.resize(width * height, background.to_array());
+        self.room = MAX_LAYERS * (width * height).max(SMALL_PICTURE);
     }
 
     /// Draws the part of `mesh` inside `clip`, both in points, at `scale` pixels per point.
@@ -383,6 +392,9 @@ impl Canvas {
         let columns = pixels(clip.min.x, clip.max.x, self.size[0]);
         let rows = pixels(clip.min.y, clip.max.y, self.size[1]);
         for triangle in mesh.triangles() {
+            if self.room == 0 {
+                return;
+            }
             let corners = triangle.map(|i| Corner::new(&mesh.vertices[i as usize], texture, scale));
             self.fill(corners, texture, &columns, &rows);
         }
@@ -402,7 +414,7 @@ impl Canvas {
             return;
         }
         if area < 0 {
-            // egui emits both windings.
+            // epaint emits both windings.
             std::mem::swap(&mut b, &mut c);
             area = -area;
         }
@@ -464,11 +476,13 @@ impl Canvas {
             _ => None,
         };
 
+        let mut covered = 0;
         spans(
             [a.position, b.position, c.position],
             columns,
             rows,
             |y, span| {
+                covered += (span.end - span.start) as usize;
                 let row = y as usize * self.size[0] as usize;
                 let pixels = &mut self.pixels[row + span.start as usize..row + span.end as usize];
                 match solid {
@@ -493,6 +507,7 @@ impl Canvas {
                 }
             },
         );
+        self.room = self.room.saturating_sub(covered);
     }
 }
 
@@ -600,7 +615,7 @@ fn halves(size: usize) -> Vec<Coverage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{PaintCallback, Pos2, RawInput, pos2, vec2};
+    use epaint::{PaintCallback, Pos2, pos2, vec2};
 
     fn canvas(size: [u32; 2], background: Color32) -> Canvas {
         let mut canvas = Canvas::default();
@@ -655,7 +670,7 @@ mod tests {
         Rect::from_min_max(pos2(left, top), pos2(right, bottom))
     }
 
-    /// Paints a mesh that has no texture, for which egui takes a white texel.
+    /// Paints a mesh that has no texture, for which epaint takes a white texel.
     fn paint(canvas: &mut Canvas, mesh: &Mesh, clip: Rect) {
         let white = texture(&[[255; 4]], TextureOptions::LINEAR);
         canvas.paint(mesh, &white, clip, 1.0);
@@ -1020,15 +1035,15 @@ mod tests {
 
     #[test]
     fn a_frame_that_needs_a_gpu_is_an_error() {
-        let ctx = Context::default();
-        let output = ctx.run(RawInput::default(), |ctx| {
-            ctx.debug_painter().add(PaintCallback {
+        let board = crate::overlay::paint::Artboard::default();
+        let output = board.draw(1., Rect::EVERYTHING, |p| {
+            p.add(PaintCallback {
                 rect: area(0.0, 0.0, 4.0, 4.0),
                 callback: Arc::new(()),
             });
         });
         let mut renderer = Renderer::default();
-        let result = renderer.paint(&ctx, output, [4, 4], Color32::TRANSPARENT);
+        let result = renderer.paint(output, [4, 4], Color32::TRANSPARENT);
         assert!(result.is_err());
     }
 }

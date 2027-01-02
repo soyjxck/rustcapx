@@ -140,7 +140,7 @@ fn pre_start_readings_and_monitor_only_are_never_saved() {
         };
         let mut c = Client::default();
         log.update(parse(&mut c, frame(10000), 10200, 0.1), 0.1);
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "hud")]
         assert!(!log.latest().is_empty());
         log.update(parse(&mut c, frame(10500), 10600, 0.5), 0.5);
         let (tracks, _) = log.finish();
@@ -193,7 +193,7 @@ fn bounded_history_discards_the_oldest_sample() {
     assert_eq!(series.samples.front().unwrap().time_s, 2.);
 }
 
-#[cfg(all(windows, feature = "desktop"))]
+#[cfg(all(windows, feature = "hud"))]
 #[test]
 fn a_cooperating_fullscreen_host_gets_only_fresh_hardware_fields() {
     assert!(HudFeed::new(32).is_err());

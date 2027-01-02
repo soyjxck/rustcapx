@@ -49,6 +49,7 @@ def inspect(folder, preparing=False, *, manifest_sha256=None):
     """Reconstruct the manifest from verified inputs. Never follow names from a manifest."""
     require(source.is_folder(folder), "Expected a candidate folder")
     files = source.collect(ROOT)
+    package.check_notice_sources(files["Cargo.lock"].decode())
     name = source.bundle_name(files).removesuffix("-source")
     portable = folder / f"{name}-x64-unsigned-preview.zip"
     bundle = folder / f"{name}-source.zip"
@@ -92,6 +93,7 @@ def new_folder(prefix):
 
 def prepare(portable):
     files = source.collect(ROOT)
+    package.check_notice_sources(files["Cargo.lock"].decode())
     name = source.bundle_name(files)
     require(portable.name == name.removesuffix("-source") + "-x64-unsigned-preview.zip",
             "Expected the unsigned preview ZIP for the current version")

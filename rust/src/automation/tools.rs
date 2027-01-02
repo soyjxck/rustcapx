@@ -64,8 +64,8 @@ pub const TOOLS: &[Tool] = &[
             are the average, the 1% and the 0.1% percentile of the frame rate; low1_fps and \
             low01_fps are the averages of the slowest 1% and 0.1% of the frames. mean_ms, p99_ms, \
             p999_ms, min_ms, max_ms and stddev_ms describe the frame times. stutter_count is the \
-            number of frames far above the moving average before them, stutter_ms the time they \
-            took and stutter_pct its share of the whole time.",
+            number of frames far above the moving average up to and including them, stutter_ms \
+            the time they took and stutter_pct its share of the whole time.",
         properties: || run_properties(json!({ "timing": timing_property() })),
         required: &["session"],
         answer: analyze_run,
@@ -111,9 +111,12 @@ pub const TOOLS: &[Tool] = &[
             the first frame and after the last one only count if a range reaches there. A row \
             holds the number of the sensor in its run, its name, kind and unit, the counts of \
             valid and missing samples, the lowest reading, the average over time, the reading not \
-            exceeded for 95% of the time and the highest one. A name, kind or unit is null if the \
-            capture has none or if it holds more than common hardware terms, which could identify \
-            the PC. Pass next_offset as offset to get the rows that follow; it is null at the end.",
+            exceeded for 95% of the time and the highest one. coverage is the part of that time for \
+            which readings hold, from 0 to 1, and longest_gap_s the longest time without one in \
+            seconds: a sensor can stop early although none of its samples is missing. A name, kind \
+            or unit is null if the capture has none or if it holds more than common hardware terms, \
+            which could identify the PC. Pass next_offset as offset to get the rows that follow; it \
+            is null at the end.",
         properties: || {
             let kinds: Vec<&str> = KINDS.split_whitespace().collect();
             page_properties(run_properties(json!({
@@ -468,14 +471,14 @@ fn page_properties(mut properties: Value) -> Value {
 fn start_property() -> Value {
     json!({
         "type": "number",
-        "description": "Start of the part in seconds, the start of the run if left out",
+        "description": "Start of the part in seconds, the first frame of the run if left out",
     })
 }
 
 fn end_property() -> Value {
     json!({
         "type": "number",
-        "description": "End of the part in seconds, the end of the run if left out",
+        "description": "End of the part in seconds, the last frame of the run if left out",
     })
 }
 
@@ -524,6 +527,9 @@ struct Selection<'a> {
     number: RunNumber,
     session: &'a Session,
     run: &'a Run,
+    /// The part in the times that replies give.
+    range: Option<Window>,
+    /// The recorded times that belong to it.
     window: Option<Window>,
 }
 
@@ -556,12 +562,13 @@ impl<'a> Selection<'a> {
                 session.runs.len()
             )
         })?;
-        let window = window(run, arguments)?;
+        let range = range(run, arguments)?;
         Ok(Self {
             number,
             session,
             run,
-            window,
+            range,
+            window: range.map(recorded),
         })
     }
 
@@ -571,7 +578,7 @@ impl<'a> Selection<'a> {
             "session": self.number.session,
             "run": self.number.run,
             "synthetic": self.run.is_synthetic(),
-            "range": self.window,
+            "range": self.range,
         })
     }
 
@@ -640,29 +647,42 @@ fn numbered<T>(items: &[T], number: usize) -> Option<&T> {
     items.get(number.checked_sub(1)?)
 }
 
-/// The part of a run that `start_s` and `end_s` select. An end left out takes in every frame and
-/// every sensor sample on that side.
-fn window(run: &Run, arguments: &Arguments) -> Result<Option<Window>, String> {
+/// The part of a run that `start_s` and `end_s` select. An end left out is that of the run as
+/// rustcapx_list_sessions gives it. A sensor log can go on before the frames and after them, and
+/// that only counts if a call names a time there.
+fn range(run: &Run, arguments: &Arguments) -> Result<Option<Window>, String> {
     let start_s = argument::<f64>(arguments, "start_s")?;
     let end_s = argument::<f64>(arguments, "end_s")?;
     if start_s.is_none() && end_s.is_none() {
         return Ok(None);
     }
-    let frames = run.frames.iter().map(|frame| frame.time_s);
     let samples = run.sensors.iter().flat_map(|track| &track.samples);
-    let times = frames.chain(samples.map(|sample| sample.time_s));
-    let (first, last) = extent(times).unwrap_or_default();
-    let window = Window {
+    // Without frames there is nothing but the log.
+    let (first, last) = extent(run.frames.iter().map(|frame| frame.time_s))
+        .or_else(|| extent(samples.map(|sample| sample.time_s)))
+        .map_or((0.0, 0.0), |(first, last)| (tenths(first), tenths(last)));
+    let range = Window {
         start_s: start_s.unwrap_or(first),
         end_s: end_s.unwrap_or(last),
     };
-    if window.start_s > window.end_s {
+    if range.start_s > range.end_s {
         return Err(format!(
             "The range from {} to {} s is empty, the run lasts from {first} to {last} s",
-            window.start_s, window.end_s
+            range.start_s, range.end_s
         ));
     }
-    Ok(Some(window))
+    Ok(Some(range))
+}
+
+/// The recorded times that belong to a range. A client takes its bounds from replies, which round
+/// every time. So the frame behind a bound can lie half a step before or after it. The thousandth
+/// of a millisecond on top makes up for the rounding of the numbers themselves.
+fn recorded(range: Window) -> Window {
+    const HALF_A_STEP_S: f64 = 0.000_051;
+    Window {
+        start_s: range.start_s - HALF_A_STEP_S,
+        end_s: range.end_s + HALF_A_STEP_S,
+    }
 }
 
 /// The first and the last of some times.
@@ -906,13 +926,26 @@ fn sensor_summary(sessions: &[Session], arguments: &Arguments) -> Result<Value, 
         .collect();
     let mut answer = selection.describe();
     answer["sensors"] = json!(tracks.len());
-    answer["columns"] = json!([
-        "sensor", "name", "kind", "unit", "valid", "missing", "min", "mean", "p95", "max"
-    ]);
+    answer["columns"] = json!(SENSOR_COLUMNS);
     answer["rows"] = Value::Array(rows);
     answer["next_offset"] = json!(next_offset);
     Ok(answer)
 }
+
+const SENSOR_COLUMNS: [&str; 12] = [
+    "sensor",
+    "name",
+    "kind",
+    "unit",
+    "valid",
+    "missing",
+    "min",
+    "mean",
+    "p95",
+    "max",
+    "coverage",
+    "longest_gap_s",
+];
 
 fn sensor_row(number: usize, track: &SensorTrack, window: Option<Window>) -> Value {
     let mut row = vec![
@@ -925,16 +958,13 @@ fn sensor_row(number: usize, track: &SensorTrack, window: Option<Window>) -> Val
         Some(summary) => {
             row.extend([json!(summary.valid), json!(summary.missing)]);
             row.extend([summary.min, summary.mean, summary.p95, summary.max].map(reading));
+            row.extend([summary.coverage, summary.longest_gap_s].map(reading));
         }
         // Without a valid sample there is nothing to report, not even how many are missing.
-        None => row.extend([
-            json!(0),
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-        ]),
+        None => {
+            row.push(json!(0));
+            row.resize(SENSOR_COLUMNS.len(), Value::Null);
+        }
     }
     Value::Array(row)
 }
@@ -987,18 +1017,27 @@ fn measures(metrics: &Metrics) -> [(&'static str, f64); 13] {
     ]
 }
 
-/// A measured value to a thousandth.
+/// A measured value to a thousandth. What JSON cannot express, such as infinity, becomes null.
 fn reading(value: f64) -> Value {
-    rounded(value, 1000.0)
+    json!(rounded(value, 1000.0))
+}
+
+/// Whether a duration is as long as a client asks for, which may have the number from a [`reading`].
+fn reaches(ms: f64, least_ms: f64) -> bool {
+    ms >= least_ms - 0.000_501
 }
 
 /// A time to a tenth of a millisecond, since generated frames follow each other that closely.
 fn instant(time_s: f64) -> Value {
+    json!(tenths(time_s))
+}
+
+/// Seconds to a tenth of a millisecond. [`recorded`] allows for how far that moves a time.
+fn tenths(time_s: f64) -> f64 {
     rounded(time_s, 10_000.0)
 }
 
-/// Rounds to a fraction of one. What JSON cannot express, such as infinity, becomes null. Adding
-/// zero turns a negative zero into a plain one.
-fn rounded(value: f64, fractions: f64) -> Value {
-    json!((value * fractions).round() / fractions + 0.0)
+/// Rounds to a fraction of one. Adding zero turns a negative zero into a plain one.
+fn rounded(value: f64, fractions: f64) -> f64 {
+    (value * fractions).round() / fractions + 0.0
 }

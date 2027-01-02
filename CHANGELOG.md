@@ -1,10 +1,21 @@
 # RustCapX changelog
 
-## Unreleased
+## 0.6.0 — [Windows x64 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0)
 
+[Download this beta manually](README.md#get-started), including when upgrading from 0.5.1. The Windows executables are unsigned. Verify the ZIP with its detached project signature (`.zip.sig`) as described on the release page.
+
+- Move the Windows desktop to [RustBurner’s GPUI fork](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1) and Direct3D 11. Try the [Harbor flythrough walkthrough](README.md#try-it-without-a-game) in either theme.
 - Use the RustCapX desktop logo on the website, in exported HTML reports and on the CLI and MCP executables.
+- Keep the floating game HUD in its own click-through window. The desktop renderer change leaves the capture backends and recording formats in place.
+- Keep the desktop responsive after a file picker closes. Restore keyboard zoom, make focus visible while scrolling and confirm unsaved settings on exit.
+- Preserve completed captures after a failed write. Report gaps in native and imported recordings and keep separate streams apart in merged exports.
+- Calculate 1% and 0.1% low averages from the slowest intervals by rank. On capped runs, ties at the percentile boundary previously pulled ordinary frames into the average.
+- Make the host SDK build independently and include the required cache information when optional MCP tools are enabled.
+- Verify dependencies and license notices against the [Windows inventory](rust/REDISTRIBUTION.md) when building the [portable ZIP with MSVC](rust/PACKAGING.md#build-the-zip).
 
 ## 0.5.1 — [Windows x64 beta](https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1)
+
+This release uses egui and OpenGL.
 
 - Keep the close prompt open when a game screenshot or video fails on the same frame as a close request, so the error stays visible.
 - Separate the MIT license from historical CapFrameX notices and verify the attribution files when packaging. Include PresentMon credits in the desktop package and Vulkan header notices in the developer kit.

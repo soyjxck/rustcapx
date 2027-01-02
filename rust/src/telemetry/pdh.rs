@@ -15,6 +15,7 @@ use super::{
     native::{function, system_library},
     system::IdleTime,
 };
+use crate::system_info::gpus::{self, Gpu};
 use libloading::os::windows::Library;
 use std::{
     ptr::{self, null, null_mut},
@@ -327,6 +328,10 @@ impl Counters for GpuCounters {
                 each(name, bytes);
             }
         });
+    }
+
+    fn gpus(&self) -> Vec<Gpu> {
+        gpus::list()
     }
 }
 

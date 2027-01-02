@@ -1,12 +1,10 @@
-//! Paints the widgets of a template with egui shapes.
+//! Paints the widgets of a template with epaint shapes.
 
 use std::sync::Arc;
 
-use egui::emath::GuiRounding as _;
-use egui::{
-    Align, Color32, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2,
-    vec2,
-};
+use crate::overlay::paint::Painter;
+use emath::{Align, GuiRounding as _};
+use epaint::{Color32, FontId, Galley, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 use super::chart;
 use super::design::LabelPosition;
@@ -66,7 +64,7 @@ pub(super) fn items(painter: &Painter, origin: Pos2, scale: f32, items: &[Item],
 
 /// What a widget is painted with. Lengths of a design are multiplied with `scale` for the screen.
 pub(super) struct Brush<'a> {
-    pub painter: Painter,
+    pub painter: Painter<'a>,
     pub scale: f32,
     pub live: &'a Live<'a>,
 }
@@ -305,7 +303,7 @@ impl Brush<'_> {
         // between two that touch.
         let place = place.round_to_pixels(self.painter.pixels_per_point());
         if place.is_positive()
-            && let Some(texture) = image.picture.texture(self.painter.ctx())
+            && let Some(texture) = image.picture.texture(&self.painter)
         {
             self.painter.image(texture, place, part, image.tint);
         }

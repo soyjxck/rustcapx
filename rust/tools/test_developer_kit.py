@@ -1,9 +1,13 @@
 """Metadata-only tests. Fixtures are byte tables with no machine code or entry point."""
+import json
 import struct
 import unittest
+from unittest import mock
+
+import verify_package
 
 import developer_kit as kit
-from source_bundle import PORTABLE_NOTICES
+from source_bundle import CRATES_IO, GIT_PACKAGES, PORTABLE_NOTICES
 
 
 def headers(exports, library=b"kernel32.dll"):
@@ -30,6 +34,26 @@ def headers(exports, library=b"kernel32.dll"):
 
 
 class PeChecks(unittest.TestCase):
+    def test_host_uses_only_the_software_hud(self):
+        def artifact(name, features, kind="lib"):
+            return json.dumps({"reason": "compiler-artifact", "target": {"name": name, "kind": [kind]},
+                               "features": features, "fresh": True})
+
+        host = artifact("rustcapx_host", ["hud"], "cdylib") + "\n"
+        core = artifact("rustcapx", ["hud"])
+        hud = host + core
+        self.assertEqual(kit.sdk_artifacts(hud), [json.loads(host), json.loads(core)])
+        for output in (host, core, host + artifact("rustcapx", []), host + artifact("rustcapx", ["desktop", "hud"]),
+                       hud + "\n" + artifact("gpui_platform_windows", ["d3d11"])):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                kit.sdk_artifacts(output)
+
+    def test_desktop_git_notices_do_not_cover_the_same_sdk_registry_crate(self):
+        key = "async-task", "4.8.0"
+        row = {"name": key[0], "version": key[1], "source": GIT_PACKAGES[key], "license files": "LICENSE"}
+        self.assertEqual(kit.covered_registry_crates([row]), set())
+        self.assertEqual(kit.covered_registry_crates([row, row | {"source": CRATES_IO}]), {key})
+
     def test_sample_must_have_waited_long_enough_to_pace_every_interval(self):
         timing = (b"rustcapx_host 0.2.0\r\n12 intervals with a limit of 60.00 frames per second:\r\n"
                   b"16.667 ms on average, 4.100 ms of it waiting\r\n")
@@ -104,8 +128,16 @@ class PeChecks(unittest.TestCase):
                  "DEPENDENCIES.tsv": b"name\tversion\tlicense files\n"}
         with self.assertRaises(ValueError):
             kit.check_notices(files)
+        files["DEPENDENCIES.tsv"] = (b"name\tversion\tlicense files\tsource\n"
+                                     b"ash\t0.38\tLICENSE\tgit+https://example.org/ash#unreviewed\n")
+        with self.assertRaisesRegex(ValueError, "Unapproved source"):
+            kit.check_notices(files)
+        files["DEPENDENCIES.tsv"] = b"name\tversion\tlicense files\n"
         files["notices/ash-0.38/LICENSE"] = b"license text"
         kit.check_notices(files)
+        with mock.patch.object(verify_package, "windows_inventory", return_value={}):
+            with self.assertRaisesRegex(ValueError, "GPUI packaging is blocked"):
+                kit.check_notices(files | {"Cargo.lock": (kit.ROOT / "Cargo.lock").read_bytes()})
         files["SDK-DEPENDENCIES.tsv"] += b"other\t1\tMIT\n"
         with self.assertRaises(ValueError):
             kit.check_notices(files)

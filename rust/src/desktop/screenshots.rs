@@ -1,7 +1,10 @@
-//! Export only the root app viewport. No desktop, game or other-window capture API.
+//! Export only the app's own main window, never the desktop, a game or another window.
+mod picture;
+
 use super::{Desktop, records::Job};
 use anyhow::{Result, ensure};
-use egui::{ColorImage, Context, Event, UserData, ViewportCommand, ViewportId};
+use gpui::{Context, Window};
+use image::RgbaImage;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -26,70 +29,86 @@ impl Desktop {
         self.notice = None;
     }
 
-    pub(super) fn poll_screenshot(&mut self, ctx: &Context) {
-        let Some(req) = &mut self.screenshot else {
+    pub(super) fn expire_screenshot(&mut self) {
+        let Some(req) = &self.screenshot else {
             return;
         };
         if req.selection != self.current || req.page != self.page {
             self.screenshot = None;
             self.inform("Screenshot cancelled because the workspace changed.");
-            return;
-        }
-        if !req.sent {
-            // Wait for the export modal to disappear before capturing the next rendered frame.
-            ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::new(req.started)));
-            req.sent = true;
-        } else if let Some(image) = ctx.input(|i| {
-            i.events.iter().find_map(|event| {
-                if let Event::Screenshot {
-                    viewport_id: ViewportId::ROOT,
-                    user_data,
-                    image,
-                } = event
-                    && user_data.data.as_ref()?.downcast_ref::<Instant>() == Some(&req.started)
-                {
-                    Some(image.clone())
-                } else {
-                    None
-                }
-            })
-        }) {
-            self.jobs.push(Job::Image(req.path.clone(), image));
-            self.screenshot = None;
-            return;
         } else if req.started.elapsed() > Duration::from_secs(5) {
             self.screenshot = None;
             self.fail(anyhow::anyhow!(
                 "The window renderer did not return a screenshot"
             ));
+        }
+    }
+
+    pub(super) fn schedule_screenshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.expire_screenshot();
+        if self.modal() {
             return;
         }
-        ctx.request_repaint_after(Duration::from_millis(50));
+        let Some(req) = &mut self.screenshot else {
+            return;
+        };
+        if req.sent {
+            return;
+        }
+        req.sent = true;
+        let started = req.started;
+        // Wait until this frame without the export dialog has been painted.
+        cx.on_next_frame(window, move |app, window, cx| {
+            app.expire_screenshot();
+            if app
+                .screenshot
+                .as_ref()
+                .is_some_and(|r| r.started == started)
+            {
+                let req = app.screenshot.take().unwrap();
+                match picture::take(window) {
+                    Ok(image) => app.jobs.push(Job::Image(req.path, image.into())),
+                    Err(e) => app.fail(e.context("Could not export this RustCapX view")),
+                }
+                cx.notify();
+            }
+        });
     }
 }
 
-pub(super) fn encode(image: &ColorImage) -> Result<Vec<u8>> {
-    let [width, height] = image.size;
+fn check_size(width: u32, height: u32) -> Result<()> {
     ensure!(
-        width > 0
-            && height > 0
-            && width.checked_mul(height) == Some(image.pixels.len())
-            && image.pixels.len() <= 40_000_000,
+        width > 0 && height > 0 && u64::from(width) * u64::from(height) <= 40_000_000,
         "Unsupported screenshot dimensions"
     );
+    Ok(())
+}
+
+#[cfg(any(test, feature = "preview"))]
+fn rgba(frame: gpui::BgraImage) -> Result<RgbaImage> {
+    let width = u32::from(frame.size().width);
+    let height = u32::from(frame.size().height);
+    check_size(width, height)?;
+    RgbaImage::from_raw_bgra(width, height, frame.into_bytes())
+        .ok_or_else(|| anyhow::anyhow!("Invalid screenshot buffer"))
+}
+
+pub(super) fn encode(image: &RgbaImage) -> Result<Vec<u8>> {
+    let (width, height) = image.dimensions();
+    check_size(width, height)?;
     let mut bytes = Vec::new();
     {
-        let mut encoder = png::Encoder::new(&mut bytes, width as u32, height as u32);
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header()?;
         let mut stream = writer.stream_writer()?;
         use std::io::Write;
-        let mut row = Vec::with_capacity(width * 3);
-        for line in image.pixels.chunks_exact(width) {
+        let mut row = Vec::with_capacity(width as usize * 3);
+        for line in image.rows() {
             row.clear();
             for pixel in line {
-                row.extend_from_slice(&pixel.to_array()[..3]);
+                row.extend_from_slice(&pixel.0[..3]);
             }
             stream.write_all(&row)?;
         }
@@ -99,6 +118,65 @@ pub(super) fn encode(image: &ColorImage) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Offline renderer for the preview command. Never connects live desktop services.
+#[cfg(feature = "preview")]
+pub struct Preview {
+    cx: gpui::TestAppContext,
+    window: gpui::AnyWindowHandle,
+}
+#[cfg(feature = "preview")]
+impl Preview {
+    pub fn new([width, height]: [u32; 2]) -> Result<Self> {
+        use gpui::{AppContext as _, px};
+        ensure!(
+            (1..=3840).contains(&width) && (1..=2160).contains(&height),
+            "Invalid preview size"
+        );
+        let cx = gpui::TestAppContext::builder()
+            .with_seed(0)
+            .with_text_system(gpui_platform_windows::text_system()?)
+            .with_renderer_factory(|| {
+                Ok(Some(Box::new(
+                    gpui_platform_windows::D3D11HeadlessRenderer::new()?,
+                )))
+            })
+            .build();
+        cx.update(super::shell::install);
+        let viewport = gpui::size(px(width as f32), px(height as f32));
+        let window = cx
+            .open_headless_window(viewport, |_, cx| cx.new(|_| gpui::Empty))?
+            .into();
+        cx.platform()
+            .window(window)
+            .ok_or_else(|| anyhow::anyhow!("Preview window closed"))?
+            .simulate_scale_factor_change(1.);
+        Ok(Self { cx, window })
+    }
+    pub fn render(&mut self, mut app: Desktop) -> Result<RgbaImage> {
+        // Documentation previews never expose the current Windows account.
+        app.prefs.recordings = PathBuf::from(r"Documents\RustCapX\Recordings");
+        app.profile.file = PathBuf::from(r"RustCapX\preferences.json");
+        use gpui::AppContext as _;
+        self.cx.update_window(self.window, |_, window, cx| {
+            window.replace_root(cx, |_, _| app);
+            window.draw(cx);
+        })?;
+        self.cx.run_until_parked_with_frame();
+        self.cx.update_window(self.window, |_, window, cx| {
+            window.refresh();
+            window.draw(cx);
+        })?;
+        self.cx.run_until_parked_with_frame();
+        rgba(self.cx.capture_screenshot(self.window)?)
+    }
+}
+#[cfg(feature = "preview")]
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.cx.quit();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,13 +184,13 @@ mod tests {
 
     #[test]
     fn rgb_export_matches_the_requested_viewport() {
-        let colors = [
-            egui::Color32::RED,
-            egui::Color32::GREEN,
-            egui::Color32::BLUE,
-            egui::Color32::BLACK,
-        ];
-        let img = ColorImage::new([2, 2], colors.to_vec());
+        let frame = gpui::BgraImage::from_bgra(
+            2,
+            2,
+            vec![0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255],
+        )
+        .unwrap();
+        let img = rgba(frame).unwrap();
         let bytes = encode(&img).unwrap();
         let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
         let mut buf = [0u8; 12];
@@ -126,22 +204,16 @@ mod tests {
         let mut app = Desktop::default();
         app.request_screenshot("offline".into());
         app.page = crate::desktop::Page::Settings;
-        app.poll_screenshot(&Context::default());
+        app.expire_screenshot();
         assert!(app.screenshot.is_none() && !app.jobs.busy());
     }
-
     #[test]
-    fn screenshot_request_waits_for_root_viewport_and_never_reads_the_desktop() {
+    fn screenshot_request_times_out_without_any_desktop_fallback() {
         let mut app = Desktop::default();
-        let ctx = Context::default();
-        app.request_screenshot(app.prefs.recordings.join("Exports"));
-        let output = ctx.run(egui::RawInput::default(), |ctx| app.poll_screenshot(ctx));
-        assert!(
-            output.viewport_output[&ViewportId::ROOT]
-                .commands
-                .iter()
-                .any(|cmd| matches!(cmd, ViewportCommand::Screenshot(_)))
-        );
-        assert!(app.screenshot.is_some() && !app.jobs.busy());
+        app.request_screenshot("offline".into());
+        app.screenshot.as_mut().unwrap().started -= Duration::from_secs(6);
+        app.expire_screenshot();
+        assert!(app.screenshot.is_none() && !app.jobs.busy());
+        assert!(app.notice.as_ref().unwrap().error);
     }
 }

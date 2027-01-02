@@ -14,7 +14,7 @@ impl Identity {
             return Self::default();
         }
         Self {
-            version: file_version(image),
+            version: file_version(image).or_else(|| built_version(image)),
             sha256: Some(format!("{:x}", Sha256::digest(image))),
         }
     }
@@ -28,8 +28,12 @@ fn dword(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(*bytes.get(offset..)?.first_chunk()?))
 }
 
-/// Locate the resource directory by its data-directory entry, regardless of section name.
-fn resources(image: &[u8]) -> Option<(u32, &[u8])> {
+/// The data directories of a PE file with the exported names and with the resources.
+const EXPORTS: usize = 0;
+const RESOURCES: usize = 2;
+
+/// Locate a directory by its entry among the data directories, regardless of section name.
+fn directory(image: &[u8], index: usize) -> Option<(u32, &[u8])> {
     image.strip_prefix(b"MZ")?;
     let nt = image.get(dword(image, 0x3c)? as usize..)?;
     nt.strip_prefix(b"PE\0\0")?;
@@ -44,14 +48,14 @@ fn resources(image: &[u8]) -> Option<(u32, &[u8])> {
         0x20b => 112, // PE32+
         _ => return None,
     };
-    if dword(optional, directories - 4)? < 3 {
+    if dword(optional, directories - 4)? as usize <= index {
         return None;
     }
-    let rva = dword(optional, directories + 16)?;
+    let rva = dword(optional, directories + 8 * index)?;
     if rva == 0 {
         return None;
     }
-    let length = dword(optional, directories + 20)? as usize;
+    let length = dword(optional, directories + 8 * index + 4)? as usize;
     let sections = nt.get(24 + size..)?.get(..count * 40)?;
     let data = sections.as_chunks::<40>().0.iter().find_map(|section| {
         let offset = rva.checked_sub(dword(section, 12)?)? as usize;
@@ -79,10 +83,26 @@ fn entry(root: &[u8], at: usize, id: Option<u32>, directory: bool) -> Option<usi
     ((target & DIRECTORY != 0) == directory).then_some((target & !DIRECTORY) as usize)
 }
 
+/// PresentMon has no version resource. But every release was linked as `PresentMon-2.6.1-x64.exe`,
+/// also the builds of CapFrameX, and the linker keeps this name among the exports, whatever the
+/// file is called later. A build of another name or without a number has no known version.
+fn built_version(image: &[u8]) -> Option<String> {
+    let (rva, exports) = directory(image, EXPORTS)?;
+    let offset = dword(exports, 12)?.checked_sub(rva)? as usize;
+    let name = exports.get(offset..)?.split(|byte| *byte == 0).next()?;
+    let name = std::str::from_utf8(name)
+        .ok()?
+        .strip_prefix("PresentMon-")?;
+    let version = name.strip_suffix(".exe")?.split('-').next()?;
+    let parts: Vec<&str> = version.split('.').collect();
+    let is_number = |part: &&str| part.parse::<u16>().is_ok();
+    ((2..=4).contains(&parts.len()) && parts.iter().all(is_number)).then(|| version.to_owned())
+}
+
 /// Only use the numeric VS_FIXEDFILEINFO in RT_VERSION / VS_VERSION_INFO.
-/// Localized strings can say anything, including paths. Never infer a version from the name.
+/// Localized strings can say anything, including paths. Never infer a version from the file name.
 fn file_version(image: &[u8]) -> Option<String> {
-    let (rva, root) = resources(image)?;
+    let (rva, root) = directory(image, RESOURCES)?;
     let names = entry(root, 0, Some(16), true)?;
     let languages = entry(root, names, Some(1), true)?;
     let data = root.get(entry(root, languages, None, false)?..)?;
@@ -185,6 +205,59 @@ mod tests {
             let id = Identity::from_image(&bytes, Some(bytes.len() as u64));
             assert_eq!(id.version.as_deref(), Some("2.6.1.291"));
             assert!(id.sha256.is_some());
+        }
+    }
+
+    /// The same file without its version, and with this name in an export directory instead.
+    fn exporting(magic: u16, name: &str) -> Vec<u8> {
+        let mut bytes = image(magic);
+        let directories = 0x80 + 24 + if magic == 0x10b { 96 } else { 112 };
+        bytes[directories + 16..directories + 24].fill(0);
+        bytes[directories..directories + 4].copy_from_slice(&0x1100_u32.to_le_bytes());
+        bytes[directories + 4..directories + 8].copy_from_slice(&128_u32.to_le_bytes());
+        let exports = &mut bytes[768..768 + 128];
+        exports.fill(0);
+        exports[12..16].copy_from_slice(&0x1128_u32.to_le_bytes());
+        exports[40..40 + name.len()].copy_from_slice(name.as_bytes());
+        bytes
+    }
+
+    #[test]
+    fn presentmon_is_known_by_the_name_it_was_linked_as() {
+        for magic in [0x10b, 0x20b] {
+            for (name, version) in [
+                ("PresentMon-2.6.1-x64.exe", Some("2.6.1")),
+                ("PresentMon-2.10.0.exe", Some("2.10.0")),
+                // A local build, another program and names that are no version.
+                ("PresentMon-dev-x64.exe", None),
+                ("PresentMon.exe", None),
+                ("Other-2.6.1-x64.exe", None),
+                ("PresentMon-2-x64.exe", None),
+                ("PresentMon-2.6.1.4.5-x64.exe", None),
+                ("PresentMon-2..1-x64.exe", None),
+                ("PresentMon-2.6.1-x64", None),
+                ("", None),
+            ] {
+                let bytes = exporting(magic, name);
+                let id = Identity::from_image(&bytes, Some(bytes.len() as u64));
+                assert_eq!(id.version.as_deref(), version, "{name}");
+            }
+        }
+        // A version resource says more.
+        let id = Identity::from_image(&image(0x20b), Some(1024));
+        assert_eq!(id.version.as_deref(), Some("2.6.1.291"));
+    }
+
+    #[test]
+    fn a_damaged_export_directory_tells_no_version() {
+        let valid = exporting(0x20b, "PresentMon-2.6.1-x64.exe");
+        for end in [0, 63, 128, 151, 512, 780, 811] {
+            assert_eq!(built_version(&valid[..end]), None, "{end}");
+        }
+        for at in [0x80 + 24 + 112, 0x80 + 24 + 116, 768 + 12] {
+            let mut bytes = valid.clone();
+            bytes[at..at + 4].fill(0xff);
+            assert_eq!(built_version(&bytes), None, "{at}");
         }
     }
 

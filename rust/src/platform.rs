@@ -19,13 +19,13 @@ mod window_list;
 pub(crate) use shortcuts::{Key, Modifiers, Shortcut, Shortcuts};
 
 #[cfg(not(windows))]
-pub use fallback::{Hotkeys, open_executable, open_file, select_folder, targets};
+pub use fallback::{Hotkeys, targets};
 #[cfg(windows)]
 pub(crate) use foreground::{Game, foreground_pid};
 pub use foreground::{foreground_app, fullscreen_corner};
 #[cfg(windows)]
 pub use {
-    dialogs::{open_executable, open_file, select_folder},
+    dialogs::{Cancel, Owner, Pick, pick},
     hotkeys::Hotkeys,
     window_list::targets,
 };
@@ -60,19 +60,7 @@ impl Action {
 mod fallback {
     use super::{Action, Target};
     use anyhow::{Result, bail};
-    use std::{convert::Infallible, path::PathBuf};
-
-    pub fn open_file() -> Result<Option<PathBuf>> {
-        bail!("file dialogs are only available on Windows")
-    }
-
-    pub fn open_executable() -> Result<Option<PathBuf>> {
-        bail!("file dialogs are only available on Windows")
-    }
-
-    pub fn select_folder() -> Result<Option<PathBuf>> {
-        bail!("file dialogs are only available on Windows")
-    }
+    use std::convert::Infallible;
 
     pub fn targets() -> Result<Vec<Target>> {
         bail!("the window list is only available on Windows")

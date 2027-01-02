@@ -2,35 +2,37 @@
 
 use super::monitors::Choice;
 use super::orbit::PixelOrbit;
-use eframe::egui::{Color32, FontFamily, Pos2, Vec2, vec2};
+#[cfg(any(test, all(windows, feature = "desktop")))]
+use emath::{Pos2, Vec2, vec2};
+use epaint::{Color32, FontFamily};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 
-pub(super) const MINT: Rgb = Rgb([0x54, 0xE0, 0xB1]);
-pub(super) const LAVENDER: Rgb = Rgb([0xA5, 0x99, 0xFF]);
+pub(crate) const MINT: Rgb = Rgb([0x54, 0xE0, 0xB1]);
+pub(crate) const LAVENDER: Rgb = Rgb([0xA5, 0x99, 0xFF]);
 /// Labels and everything else that stands back.
-pub(super) const SLATE: Rgb = Rgb([0x98, 0xAA, 0xBF]);
-pub(super) const SNOW: Rgb = Rgb([0xEF, 0xF4, 0xFA]);
-pub(super) const INK: Rgb = Rgb([0x0D, 0x11, 0x18]);
+pub(crate) const SLATE: Rgb = Rgb([0x98, 0xAA, 0xBF]);
+pub(crate) const SNOW: Rgb = Rgb([0xEF, 0xF4, 0xFA]);
+pub(crate) const INK: Rgb = Rgb([0x0D, 0x11, 0x18]);
 /// A running capture.
-pub(super) const RED: Rgb = Rgb([0xFF, 0x7F, 0x83]);
+pub(crate) const RED: Rgb = Rgb([0xFF, 0x7F, 0x83]);
 
-pub(super) const SCALE: RangeInclusive<f32> = 0.5..=3.0;
-pub(super) const WIDTH: RangeInclusive<f32> = 60.0..=480.0;
-pub(super) const PANEL_OPACITY: RangeInclusive<f32> = 0.0..=1.0;
-pub(super) const TEXT_OPACITY: RangeInclusive<f32> = 0.3..=1.0;
-pub(super) const GRAPH_HEIGHT: RangeInclusive<f32> = 16.0..=120.0;
-pub(super) const GRAPH_FRAMES: RangeInclusive<usize> = 30..=240;
-pub(super) const GRAPH_CEILING_MS: RangeInclusive<f32> = 4.0..=200.0;
-pub(super) const TARGET_FPS: RangeInclusive<f32> = 15.0..=500.0;
-pub(super) const HISTORY_RUNS: RangeInclusive<usize> = 1..=10;
+pub(crate) const SCALE: RangeInclusive<f32> = 0.5..=3.0;
+pub(crate) const WIDTH: RangeInclusive<f32> = 60.0..=480.0;
+pub(crate) const PANEL_OPACITY: RangeInclusive<f32> = 0.0..=1.0;
+pub(crate) const TEXT_OPACITY: RangeInclusive<f32> = 0.3..=1.0;
+pub(crate) const GRAPH_HEIGHT: RangeInclusive<f32> = 16.0..=120.0;
+pub(crate) const GRAPH_FRAMES: RangeInclusive<usize> = 30..=240;
+pub(crate) const GRAPH_CEILING_MS: RangeInclusive<f32> = 4.0..=200.0;
+pub(crate) const TARGET_FPS: RangeInclusive<f32> = 15.0..=500.0;
+pub(crate) const HISTORY_RUNS: RangeInclusive<usize> = 1..=10;
 /// The largest offset, either way.
-pub(super) const OFFSET: f32 = 4000.0;
+pub(crate) const OFFSET: f32 = 4000.0;
 
 /// An opaque color, `"#54E0B1"` in the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub(super) struct Rgb(pub [u8; 3]);
+pub(crate) struct Rgb(pub [u8; 3]);
 
 impl Rgb {
     /// The color at an opacity between 0 and 1.
@@ -69,7 +71,7 @@ impl TryFrom<String> for Rgb {
 /// Something the HUD can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Metric {
+pub(crate) enum Metric {
     Fps,
     P1,
     FrameTime,
@@ -150,6 +152,7 @@ impl Metric {
     ];
 
     /// Name in the editor.
+    #[cfg(all(windows, feature = "desktop"))]
     pub fn name(self) -> &'static str {
         match self {
             Self::Fps => "Frame rate",
@@ -205,7 +208,7 @@ impl Metric {
 
 /// A metric at its place in the order of the HUD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Item {
+pub(crate) struct Item {
     pub metric: Metric,
     #[serde(default)]
     pub show: bool,
@@ -231,7 +234,7 @@ impl Item {
 /// Where on the screen the HUD hangs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Anchor {
+pub(crate) enum Anchor {
     #[default]
     TopLeft,
     Top,
@@ -241,6 +244,7 @@ pub(super) enum Anchor {
     BottomRight,
 }
 
+#[cfg(any(test, all(windows, feature = "desktop")))]
 impl Anchor {
     pub const ALL: [Self; 6] = [
         Self::TopLeft,
@@ -251,6 +255,7 @@ impl Anchor {
         Self::BottomRight,
     ];
 
+    #[cfg(all(windows, feature = "desktop"))]
     pub fn name(self) -> &'static str {
         match self {
             Self::TopLeft => "Top left",
@@ -328,7 +333,7 @@ impl Anchor {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Arrangement {
+pub(crate) enum Arrangement {
     /// One line per metric; the readings of a device share one.
     #[default]
     List,
@@ -341,7 +346,7 @@ pub(super) enum Arrangement {
 /// The font the numbers are written in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Typeface {
+pub(crate) enum Typeface {
     #[default]
     Interface,
     Monospace,
@@ -358,7 +363,7 @@ impl Typeface {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum GraphStyle {
+pub(crate) enum GraphStyle {
     Line,
     #[default]
     Area,
@@ -367,7 +372,7 @@ pub(super) enum GraphStyle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub(super) struct GraphSettings {
+pub(crate) struct GraphSettings {
     pub style: GraphStyle,
     /// Not used in a strip, which has a height of its own.
     pub height: f32,
@@ -391,7 +396,7 @@ impl Default for GraphSettings {
     }
 }
 
-/// Everything about the HUD except whether it is on. [`editor`](super::editor()) changes it.
+/// Everything about the HUD except whether it is on. The overlay studio changes it.
 ///
 /// Lengths are logical pixels: at a scale of 100 %, a HUD 200 wide takes 300 physical pixels on a
 /// monitor set to 150 %. Only the pixel orbit counts physical ones. A setting missing from a file
@@ -401,26 +406,26 @@ impl Default for GraphSettings {
 pub struct Layout {
     /// The monitor the HUD is on. `None` is the main one, whichever that is, and is written out as
     /// well: the desktop merges a layout into its settings file, where the last choice would stay.
-    pub(super) monitor: Option<Choice>,
-    pub(super) anchor: Anchor,
+    pub(crate) monitor: Option<Choice>,
+    pub(crate) anchor: Anchor,
     /// Distance from the anchor's edges. The pixel orbit only adds to it.
-    pub(super) offset: [f32; 2],
-    pub(super) pixel_orbit: PixelOrbit,
-    pub(super) scale: f32,
-    pub(super) arrangement: Arrangement,
+    pub(crate) offset: [f32; 2],
+    pub(crate) pixel_orbit: PixelOrbit,
+    pub(crate) scale: f32,
+    pub(crate) arrangement: Arrangement,
     /// Least width of the panel. In a strip, the width of the graph.
-    pub(super) width: f32,
+    pub(crate) width: f32,
     /// Shows the first metric large.
-    pub(super) headline: bool,
-    pub(super) items: Vec<Item>,
-    pub(super) graph: GraphSettings,
+    pub(crate) headline: bool,
+    pub(crate) items: Vec<Item>,
+    pub(crate) graph: GraphSettings,
     /// How many runs the run history has room for.
-    pub(super) history_runs: usize,
-    pub(super) panel: Rgb,
-    pub(super) panel_opacity: f32,
-    pub(super) labels: Rgb,
-    pub(super) text_opacity: f32,
-    pub(super) numbers: Typeface,
+    pub(crate) history_runs: usize,
+    pub(crate) panel: Rgb,
+    pub(crate) panel_opacity: f32,
+    pub(crate) labels: Rgb,
+    pub(crate) text_opacity: f32,
+    pub(crate) numbers: Typeface,
 }
 
 impl Default for Layout {
@@ -451,6 +456,7 @@ impl Default for Layout {
 impl Layout {
     /// Used for a new desktop profile only. Layouts without an explicit item
     /// tint must still resolve to the same colors they had when exported.
+    #[cfg(all(windows, feature = "desktop"))]
     pub(crate) fn graphite() -> Self {
         let mut layout = Self::default();
         Scheme::Graphite.apply(&mut layout);
@@ -459,7 +465,7 @@ impl Layout {
 
     /// The layout with every value in its range and every metric in it once, whatever a settings
     /// file held.
-    pub(super) fn normalized(&self) -> Self {
+    pub(crate) fn normalized(&self) -> Self {
         let standard = Self::default();
         let mut items: Vec<Item> = Vec::with_capacity(Metric::ALL.len());
         for item in self
@@ -510,20 +516,23 @@ impl Layout {
         self.monitor.clone_from(&current.monitor);
     }
 
-    pub(super) fn shows(&self, metric: Metric) -> bool {
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    pub(crate) fn shows(&self, metric: Metric) -> bool {
         self.items
             .iter()
             .any(|item| item.show && item.metric == metric)
     }
 
     /// Moves the item at `from` to `to`. Those in between move over.
-    pub(super) fn shift(&mut self, from: usize, to: usize) {
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    pub(crate) fn shift(&mut self, from: usize, to: usize) {
         let item = self.items.remove(from);
         self.items.insert(to, item);
     }
 
     /// Moves `metric` to where `place` is.
-    pub(super) fn move_to(&mut self, metric: Metric, place: Metric) {
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    pub(crate) fn move_to(&mut self, metric: Metric, place: Metric) {
         let index = |metric| self.items.iter().position(|item| item.metric == metric);
         if let (Some(from), Some(to)) = (index(metric), index(place)) {
             self.shift(from, to);
@@ -531,7 +540,8 @@ impl Layout {
     }
 
     /// Hangs the HUD somewhere else at the same distance from the edges, or centered.
-    pub(super) fn hang_at(&mut self, anchor: Anchor) {
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    pub(crate) fn hang_at(&mut self, anchor: Anchor) {
         if anchor.is_centered() != self.anchor.is_centered() {
             self.offset[0] = if anchor.is_centered() {
                 0.0
@@ -543,7 +553,7 @@ impl Layout {
     }
 
     /// Outline of text and lines. Light text needs something dark around it once the panel fades.
-    pub(super) fn shade(&self) -> Color32 {
+    pub(crate) fn shade(&self) -> Color32 {
         let strength = (1.0 - self.panel_opacity / 0.6).max(0.0);
         Color32::BLACK.gamma_multiply(0.7 * strength * self.text_opacity)
     }
@@ -559,11 +569,13 @@ fn within(value: f32, range: RangeInclusive<f32>, standard: f32) -> f32 {
 
 /// Geometry, opacity, display selection and custom ordering are independent of color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Scheme {
+#[cfg(any(test, all(windows, feature = "desktop")))]
+pub(crate) enum Scheme {
     Graphite,
     Classic,
 }
 
+#[cfg(any(test, all(windows, feature = "desktop")))]
 impl Scheme {
     pub fn apply(self, layout: &mut Layout) {
         let (background, labels) = match self {
@@ -583,7 +595,10 @@ impl Scheme {
 
 /// A starting point: which metrics the HUD shows and how it arranges them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Preset {
+// The SDK defaults to Essentials and loads other arrangements from profiles.
+// The built-in preset picker is part of the desktop editor.
+#[cfg_attr(not(any(test, all(windows, feature = "desktop"))), allow(dead_code))]
+pub(crate) enum Preset {
     Essentials,
     Minimal,
     Compact,
@@ -592,6 +607,7 @@ pub(super) enum Preset {
 }
 
 impl Preset {
+    #[cfg(any(test, all(windows, feature = "desktop")))]
     pub const ALL: [Self; 5] = [
         Self::Essentials,
         Self::Minimal,
@@ -600,6 +616,7 @@ impl Preset {
         Self::Strip,
     ];
 
+    #[cfg(all(windows, feature = "desktop"))]
     pub fn name(self) -> &'static str {
         match self {
             Self::Essentials => "Essentials",
@@ -610,6 +627,7 @@ impl Preset {
         }
     }
 
+    #[cfg(all(windows, feature = "desktop"))]
     pub fn hint(self) -> &'static str {
         match self {
             Self::Essentials => "Frame rate, P1 and frame time over a graph",

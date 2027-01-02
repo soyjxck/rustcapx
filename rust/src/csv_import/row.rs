@@ -3,10 +3,12 @@
 use super::sensors;
 use crate::model::{Frame, SensorTrack, StreamId};
 use anyhow::{Context, Result, bail, ensure};
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use csv::StringRecord;
 use std::borrow::Cow;
 use std::iter;
 use std::str::FromStr;
+use std::sync::OnceLock;
 
 /// The time columns with their ticks per second, the preferred ones first.
 ///
@@ -24,8 +26,19 @@ const CLOCKS: [(&str, f64); 9] = [
     ("elapsed", 1e9),
 ];
 
-/// The time columns of PresentMon that are not read: ticks of a counter whose frequency the table
-/// does not say, dates, and the seconds of the first Intel PresentMon app.
+/// The clocks that PresentMon writes with `--qpc_time` and `--date_time`, the preferred ones first:
+/// ticks of a counter whose frequency the table does not say, here with that of current systems, and
+/// dates. They only count if their steps agree with the durations in the table.
+const RAW_CLOCKS: [(&str, f64); 4] = [
+    ("CPUStartQPC", TICKS_PER_S),
+    ("CPUStartDateTime", 1.0),
+    ("TimeInQPC", TICKS_PER_S),
+    ("TimeInDateTime", 1.0),
+];
+pub(super) const TICKS_PER_S: f64 = 1e7;
+
+/// The time columns of PresentMon that a table without a better one may have to do without: the
+/// [`RAW_CLOCKS`], and the seconds of the first Intel PresentMon app.
 const UNSUPPORTED_CLOCKS: [&str; 5] = [
     "CPUStartQPC",
     "CPUStartDateTime",
@@ -36,6 +49,12 @@ const UNSUPPORTED_CLOCKS: [&str; 5] = [
 
 /// The time of the call of the present. The older name is in use for seconds and for milliseconds.
 const PRESENTED: [&str; 2] = ["TimeInMs", "TimeInSeconds"];
+/// The same beside one of the [`RAW_CLOCKS`].
+const RAW_PRESENTED: [&str; 2] = ["TimeInQPC", "TimeInDateTime"];
+
+/// No clock reaches this time, about 30 million years. Sums with a larger one could leave the range
+/// of a number.
+const END_OF_TIME_S: f64 = 1e15;
 
 /// The system details that a table can have in columns, by the names CapFrameX uses above its own
 /// tables. OCAT has them behind the frame data, FrameView the `GPU` and `CPU` in front.
@@ -89,6 +108,8 @@ struct Clock {
     is_cpu_start: bool,
     /// Whether it is the performance counter in milliseconds.
     is_qpc: bool,
+    /// Whether it is one of the [`RAW_CLOCKS`].
+    is_raw: bool,
 }
 
 /// What a table says about the time between two frames.
@@ -114,6 +135,9 @@ pub(super) struct Row {
     /// The time from the start of the CPU work on this frame to that on the next one, in a table
     /// without present intervals.
     pub cpu_frame_ms: Option<f64>,
+    /// The present interval is 0 and not missing. PresentMon has that for a present which is not
+    /// later than the one in the row before.
+    pub is_not_later: bool,
     /// The row has a duration below zero, which was left out.
     pub negative: bool,
 }
@@ -159,6 +183,9 @@ pub struct RowParser {
     layer: Option<usize>,
     present_id: Option<usize>,
     names: Vec<String>,
+    /// The first day in a column of dates. All of them count from its midnight, since a number with
+    /// the seconds of a century has no room for their last digits.
+    day: OnceLock<NaiveDate>,
 }
 
 /// Per-frame measurements that have no slot in `Frame`. Keep the column's
@@ -316,6 +343,7 @@ impl RowParser {
                     per_second,
                     is_cpu_start: name.starts_with("CPUStart"),
                     is_qpc: name.starts_with("CPUStartQPCTime"),
+                    is_raw: false,
                 });
                 break;
             }
@@ -359,20 +387,6 @@ impl RowParser {
         let process_id = find(&["ProcessID"])?;
         let swap_chain = find(&["SwapChainAddress"])?;
         let qpc = find(&["QPCTimeInMs"])?;
-        // A run can mix several swap chains if the table does not tell them apart, and no interval
-        // lies between two of them. The raw frames that this app exports have a time by the same
-        // name, which can be the start of the CPU work as well.
-        let has_streams = application.is_some() && process_id.is_some() && swap_chain.is_some();
-        let has_presents = matches!(intervals, Intervals::Presents(_));
-        let is_of_presents = has_streams && has_presents && qpc.is_none();
-        let position = |name: &str| {
-            let mut columns = names.iter();
-            columns.position(|column| column.eq_ignore_ascii_case(name))
-        };
-        let presented = PRESENTED
-            .into_iter()
-            .find_map(position)
-            .filter(|_| is_of_presents);
 
         // Only the first row of a Rust frame export has a notice. Readers
         // that trim trailing empty cells may remove it from all later rows.
@@ -407,13 +421,13 @@ impl RowParser {
                 }
             }
         }
-        Ok(Self {
+        let mut parser = Self {
             layout,
             width: details.unwrap_or(names.len() - notice),
             clock,
             qpc,
             counter: find(&["QPCTime"])?,
-            presented,
+            presented: None,
             application,
             process_id,
             swap_chain,
@@ -438,6 +452,46 @@ impl RowParser {
             layer: find(&["LayerIndex"])?,
             present_id: find(&["PresentId"])?,
             names,
+            day: OnceLock::new(),
+        };
+        parser.presented = parser.time_of_presents(&PRESENTED);
+        Ok(parser)
+    }
+
+    /// The column with the time of the present, if every present interval lies between two of them.
+    ///
+    /// A run can mix several swap chains if the table does not tell them apart, and no interval
+    /// lies between two of them. The raw frames that this app exports have a time by the same name,
+    /// which can be the start of the CPU work as well.
+    fn time_of_presents(&self, names: &[&str]) -> Option<usize> {
+        let has_streams =
+            self.application.is_some() && self.process_id.is_some() && self.swap_chain.is_some();
+        let column = names.iter().find_map(|name| self.position(name));
+        column.filter(|_| has_streams && self.has_presents() && self.qpc.is_none())
+    }
+
+    /// The same table with its times taken from one of the [`RAW_CLOCKS`]. `None` without one, or
+    /// if there is a better clock.
+    pub(super) fn with_raw_clock(&self) -> Option<Self> {
+        if self.clock.is_some() {
+            return None;
+        }
+        let (column, name, per_second) = RAW_CLOCKS
+            .iter()
+            .find_map(|&(name, per_second)| Some((self.position(name)?, name, per_second)))?;
+        let clock = Clock {
+            column,
+            per_second,
+            is_cpu_start: name.starts_with("CPUStart"),
+            is_qpc: false,
+            is_raw: true,
+        };
+        let ticks = (per_second == TICKS_PER_S).then_some(column);
+        Some(Self {
+            clock: Some(clock),
+            presented: self.time_of_presents(&RAW_PRESENTED),
+            counter: self.counter.or(ticks),
+            ..self.clone()
         })
     }
 
@@ -460,7 +514,18 @@ impl RowParser {
         self.clock.map(|clock| self.names[clock.column].as_str())
     }
 
-    /// The name of a time column that cannot be read, for a table without a better one.
+    /// Whether the time column is one of the [`RAW_CLOCKS`].
+    pub(super) fn has_raw_clock(&self) -> bool {
+        self.clock.is_some_and(|clock| clock.is_raw)
+    }
+
+    /// Whether it has ticks, whose frequency the table does not say.
+    pub(super) fn has_tick_clock(&self) -> bool {
+        let clock = self.clock.filter(|clock| clock.is_raw);
+        clock.is_some_and(|clock| clock.per_second == TICKS_PER_S)
+    }
+
+    /// The name of a time column that was not read, for a table without a better one.
     pub(super) fn unsupported_clock(&self) -> Option<&str> {
         let mut columns = UNSUPPORTED_CLOCKS
             .iter()
@@ -482,15 +547,27 @@ impl RowParser {
         cell(row, clock.column)
     }
 
-    /// When the frame was presented, as it is written. NaN if the row does not say it, which a live
-    /// capture passes over as well. `None` if the table never says it.
+    /// When the frame was presented, as it is written, or in seconds beside a raw clock. NaN if the
+    /// row does not say it, which a live capture passes over as well. `None` if the table never
+    /// says it.
     pub(super) fn presented(&self, row: &StringRecord) -> Option<f64> {
         let column = self.presented?;
-        let time = cell(row, column).and_then(|text| text.parse().ok());
-        Some(
-            time.filter(|time: &f64| time.is_finite())
-                .unwrap_or(f64::NAN),
-        )
+        let clock = self.clock.filter(|clock| clock.is_raw);
+        let per_second = clock.map_or(1.0, |clock| clock.per_second);
+        let time = cell(row, column).and_then(|text| match text.parse::<f64>() {
+            Ok(ticks) => Some(ticks / per_second),
+            Err(_) => self.date_s(text),
+        });
+        Some(time.filter(|time| time.is_finite()).unwrap_or(f64::NAN))
+    }
+
+    /// A raw timestamp for comparing displays when the clock cannot time the recording.
+    /// Prefer the present itself to the start of the CPU work, which several presents may share.
+    pub(super) fn display_stamp(&self, row: &StringRecord) -> Option<f64> {
+        let clock = self.clock.filter(|clock| clock.is_raw)?;
+        self.presented(row)
+            .or_else(|| self.time_s(row, clock).ok())
+            .filter(|time| time.is_finite())
     }
 
     /// Whether the column says how long the CPU took for a frame, in a table without present
@@ -681,10 +758,7 @@ impl RowParser {
             ..Frame::default()
         };
         if let Some(clock) = self.clock {
-            let ticks = self
-                .number(row, Some(clock.column))?
-                .with_context(|| format!("{} is missing", self.names[clock.column]))?;
-            frame.time_s = ticks / clock.per_second;
+            frame.time_s = self.time_s(row, clock)?;
         }
         // A frame that never reached the screen has a 0 as well. For one that did, it is a
         // measurement: the frame came on screen together with the one before.
@@ -713,8 +787,35 @@ impl RowParser {
             frame,
             counter: self.number(row, self.counter())?,
             cpu_frame_ms,
+            is_not_later: present_ms == Some(0.0),
             negative,
         })
+    }
+
+    /// The time of a frame in seconds.
+    fn time_s(&self, row: &StringRecord, clock: Clock) -> Result<f64> {
+        let name = &self.names[clock.column];
+        let text = cell(row, clock.column).with_context(|| format!("{name} is missing"))?;
+        let time_s = match text.parse::<f64>() {
+            Ok(ticks) => ticks / clock.per_second,
+            Err(_) => self
+                .date_s(text)
+                .with_context(|| format!("{name} is '{text}', not a number"))?,
+        };
+        ensure!(
+            time_s.abs() < END_OF_TIME_S,
+            "{name} is '{text}', not a time"
+        );
+        Ok(time_s)
+    }
+
+    /// The seconds from the midnight before the first date in the table until this one. PresentMon 1
+    /// writes dates into `TimeInSeconds`, with single digits for the month, the day and the hour.
+    fn date_s(&self, text: &str) -> Option<f64> {
+        let date = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f").ok()?;
+        let day = self.day.get_or_init(|| date.date());
+        let elapsed = date.signed_duration_since(day.and_time(NaiveTime::MIN));
+        Some(elapsed.num_nanoseconds()? as f64 / 1e9)
     }
 
     /// The time from the present call to the screen.

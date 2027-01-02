@@ -1,10 +1,12 @@
 //! Opt-in launch settings. No game path or pending launch belongs in preferences.
-use crate::desktop::{language::Language, theme::*};
-use egui::Ui;
+use super::{Desktop, caption, copy_button};
+use crate::desktop::{language::Language, ui::*};
+use gpui::{Context as UiContext, Div, prelude::*};
 
 #[derive(Default)]
 pub(super) struct GameCap {
     recipe: Recipe,
+    pub(super) open: bool,
     #[cfg(windows)]
     launch: windows::Launch,
 }
@@ -158,77 +160,104 @@ impl GameCap {
         }
     }
 
-    pub(super) fn draw(&mut self, ui: &mut Ui, fps: f64, busy: bool, lang: Language) {
-        ui.collapsing(lang.text("In-game FPS limits"), |ui| {
-            small(ui, lang.text("Choose a foreground limit in the game. Set Frame limit above to the same value, record gameplay, then open Check a recorded frame limit."));
-            // https://store.epicgames.com/news/fortnite-on-pc-best-settings-for-competitive-play-in-2026?lang=en-US
-            small(ui, lang.text("Fortnite → Settings → Video → Display → Frame Rate Limit"));
-            // https://www.epicgames.com/help/c-37599050/c-32343914/fps-rocket-league-a10445751
-            small(ui, lang.text("Rocket League → Settings → Video → Frames Per Second"));
-            // https://wiki.guildwars2.com/wiki/Options#Graphics_Options
-            small(ui, lang.text("Guild Wars 2 → Options → Graphics Options → Display → Frame Limiter"));
-            // https://devforum.roblox.com/t/introducing-the-maximum-framerate-setting/2995965
-            small(ui, lang.text("Roblox on Windows → Settings → Maximum Framerate"));
-            // https://worldofwarcraft.blizzard.com/en-us/news/23814292/hotfixes-november-7-2022
-            small(ui, lang.text("World of Warcraft → Options → Graphics → Max Foreground FPS"));
-            small(ui, lang.text("For other games, look for a gameplay FPS limit in Video or Graphics. Menu and background limits can be separate."));
-        });
-        let response = ui.collapsing(lang.text("Game frame limit at launch"), |ui| {
-            small(ui, lang.text("Prefer the game's built-in FPS limit. Use one limiter at a time. Simulation policies apply only to RustCapX."));
-            for &(group, recipes) in GROUPS {
-                ui.horizontal_wrapped(|ui| {
-                    small(ui,lang.text(group));
-                    for &(recipe, name) in recipes {
-                        if option(ui, name, self.recipe == recipe)
-                            .on_hover_text(lang.text(recipe.hint()))
-                            .clicked()
-                        {
-                            self.select(recipe);
-                        }
-                    }
-                });
-            }
-            small(ui, lang.text(self.recipe.hint()));
-            let Some(setting) = self.recipe.setting(fps) else {
-                ui.colored_label(colors(ui).gold, lang.text("Choose a frame limit from 1 to 1000 FPS."));
-                return false;
-            };
-            ui.horizontal_wrapped(|ui| {
-                let text = setting.text();
-                ui.monospace(&text);
-                let label = match setting {
-                    Setting::Arguments(_) | Setting::LauncherOnly(_) => lang.text("Copy launch options"),
-                    Setting::Environment(..) => lang.text("Copy environment variable"),
-                };
-                if ui.add(secondary(label)).clicked() {
-                    ui.ctx().copy_text(text);
-                }
-                if fps.fract() != 0.0 {
-                    small(ui, lang.message("Rounded to {} FPS for launch. The analysis target stays unchanged.", [fps.round().to_string()]));
-                }
-            });
-            small(ui, lang.text("Record gameplay and use Check a recorded frame limit with the launch FPS. A game can ignore the request."));
-            if matches!(setting, Setting::Environment(..)) {
-                small(ui, lang.text("Only paste this into a launcher that accepts environment variables. Steam’s Windows Launch Options field takes arguments."));
-            } else {
-                small(ui, lang.text("In Steam, open Properties → General → Launch Options. Remove the option to stop requesting the cap. Use the approved launcher for protected games."));
-            }
-            if matches!(setting, Setting::LauncherOnly(_)) {
-                return false;
-            }
-            #[cfg(windows)]
-            self.launch.draw(ui, setting, busy,lang);
-            #[cfg(not(windows))]
-            small(ui, lang.text("Direct launch is available on Windows."));
-            true
-        });
+    pub(super) fn toggle(&mut self) {
+        self.open = !self.open;
         #[cfg(windows)]
-        if busy || response.body_returned != Some(true) {
+        if !self.open {
             self.launch.review = None;
         }
-        #[cfg(not(windows))]
-        let _ = (response, busy);
     }
+
+    pub(super) fn draw(
+        &mut self,
+        fps: f64,
+        busy: bool,
+        lang: Language,
+        cx: &mut UiContext<Desktop>,
+    ) -> Div {
+        let pal = colors(cx);
+        let mut body = col().gap_2()
+            .child(heading(lang.text("Game frame limit at launch"), pal))
+            .child(caption(lang.text("Prefer the game's built-in FPS limit. Use one limiter at a time. Simulation policies apply only to RustCapX."), pal));
+        for &(group, recipes) in GROUPS {
+            let mut choices = row()
+                .flex_wrap()
+                .child(caption(lang.text(group), pal).min_w(px(110.)));
+            for &(recipe, name) in recipes {
+                choices = choices.child(
+                    choice(
+                        ("pace-recipe", recipe as usize),
+                        name,
+                        self.recipe == recipe,
+                        true,
+                        cx,
+                        move |app| app.pacer.game.select(recipe),
+                    )
+                    .help(lang.text(recipe.hint())),
+                );
+            }
+            body = body.child(choices);
+        }
+        body = body.child(caption(lang.text(self.recipe.hint()), pal));
+        let setting = self.recipe.setting(fps);
+        #[cfg(windows)]
+        if busy || matches!(setting, None | Some(Setting::LauncherOnly(_))) {
+            self.launch.review = None;
+        }
+        let Some(setting) = setting else {
+            return body.child(label(
+                lang.text("Choose a frame limit from 1 to 1000 FPS."),
+                13.,
+                pal.gold,
+            ));
+        };
+        let copy_label = match setting {
+            Setting::Arguments(_) | Setting::LauncherOnly(_) => lang.text("Copy launch options"),
+            Setting::Environment(..) => lang.text("Copy environment variable"),
+        };
+        let text = setting.text();
+        let mut options = row()
+            .flex_wrap()
+            .child(label(text.clone(), 14., pal.text).font_family("Consolas"))
+            .child(copy_button("pace-copy-game", copy_label, text, cx));
+        if fps.fract() != 0.0 {
+            options = options.child(caption(
+                lang.message(
+                    "Rounded to {} FPS for launch. The analysis target stays unchanged.",
+                    [fps.round().to_string()],
+                ),
+                pal,
+            ));
+        }
+        body = body.child(options)
+            .child(caption(lang.text("Record gameplay and use Check a recorded frame limit with the launch FPS. A game can ignore the request."),pal))
+            .child(caption(lang.text(if matches!(setting, Setting::Environment(..)) {
+                "Only paste this into a launcher that accepts environment variables. Steam’s Windows Launch Options field takes arguments."
+            } else {
+                "In Steam, open Properties → General → Launch Options. Remove the option to stop requesting the cap. Use the approved launcher for protected games."
+            }),pal));
+        if matches!(setting, Setting::LauncherOnly(_)) {
+            return body;
+        }
+        body.child(self.launch.draw(setting, busy, lang, cx))
+    }
+}
+
+pub(super) fn guide(lang: Language, pal: Palette) -> Div {
+    col().gap_1()
+        .child(heading(lang.text("In-game FPS limits"), pal))
+        .child(caption(lang.message("Choose a foreground limit in the game. Set {} above to the same value, record gameplay, then open {}.", [lang.text("Target FPS").into(), lang.text("Check a recorded frame limit").into()]), pal))
+        // https://store.epicgames.com/news/fortnite-on-pc-best-settings-for-competitive-play-in-2026?lang=en-US
+        .child(caption(lang.text("Fortnite → Settings → Video → Display → Frame Rate Limit"), pal))
+        // https://www.epicgames.com/help/c-37599050/c-32343914/fps-rocket-league-a10445751
+        .child(caption(lang.text("Rocket League → Settings → Video → Frames Per Second"), pal))
+        // https://wiki.guildwars2.com/wiki/Options#Graphics_Options
+        .child(caption(lang.text("Guild Wars 2 → Options → Graphics Options → Display → Frame Limiter"), pal))
+        // https://devforum.roblox.com/t/introducing-the-maximum-framerate-setting/2995965
+        .child(caption(lang.text("Roblox on Windows → Settings → Maximum Framerate"), pal))
+        // https://worldofwarcraft.blizzard.com/en-us/news/23814292/hotfixes-november-7-2022
+        .child(caption(lang.text("World of Warcraft → Options → Graphics → Max Foreground FPS"), pal))
+        .child(caption(lang.text("For other games, look for a gameplay FPS limit in Video or Graphics. Menu and background limits can be separate."), pal))
 }
 
 /// Check the Windows spelling before touching the filesystem, including for paths
@@ -421,71 +450,117 @@ mod windows {
             self.result = None;
         }
 
-        pub(super) fn draw(&mut self, ui: &mut Ui, setting: Setting, busy: bool, lang: Language) {
+        // Event handlers must re-check the live state. A capture shortcut or a
+        // settings change can arrive between rendering the button and a click.
+        fn current_setting(app: &mut Desktop) -> Option<Setting> {
+            let busy = app.live.busy() || app.pacer.timer_active();
+            let game = &mut app.pacer.game;
+            if !busy
+                && game.open
+                && app.page == crate::desktop::Page::Pacer
+                && let Some(setting) = game.recipe.setting(app.prefs.target)
+                && !matches!(setting, Setting::LauncherOnly(_))
+            {
+                return Some(setting);
+            }
+            game.launch.review = None;
+            None
+        }
+
+        fn request_review(app: &mut Desktop) {
+            let Some(setting) = Self::current_setting(app) else {
+                return;
+            };
+            let launch = &mut app.pacer.game.launch;
+            launch.clear_review_and_result();
+            match inspect(&launch.path, setting, app.prefs.language) {
+                Ok((review, _)) => launch.review = Some(review),
+                Err(error) => launch.result = Some(Err(error)),
+            }
+        }
+
+        fn confirm(app: &mut Desktop) {
+            let Some(setting) = Self::current_setting(app) else {
+                return;
+            };
+            let launch = &mut app.pacer.game.launch;
+            if let Some(review) = launch.review.take().filter(|r| r.setting == setting) {
+                launch.result = Some(review.launch(&launch.path, setting, app.prefs.language));
+            }
+        }
+
+        pub(super) fn draw(
+            &mut self,
+            setting: Setting,
+            busy: bool,
+            lang: Language,
+            cx: &mut UiContext<Desktop>,
+        ) -> Div {
+            let pal = colors(cx);
             if busy || self.review.as_ref().is_some_and(|r| r.setting != setting) {
                 self.review = None;
             }
+            let mut body = col().gap_2();
             if busy {
-                small(
-                    ui,
+                body = body.child(caption(
                     lang.text("Finish the current session before launching a game."),
-                );
+                    pal,
+                ));
             } else if let Some(review) = &self.review {
-                ui.label(egui::RichText::new(review.exe.display().to_string()).monospace());
-                small(
-                    ui,
-                    lang.text("Only run a game you trust. It inherits RustCapX’s permissions. The game may ignore the limit."),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add(secondary(lang.text("Cancel"))).clicked() {
-                        self.review = None;
-                    } else if ui.add(action(ui, lang.text("Launch once"))).clicked()
-                        && let Some(review) = self.review.take()
-                    {
-                        self.result = Some(review.launch(&self.path, setting, lang));
-                    }
-                });
+                body = body
+                    .child(label(review.exe.display().to_string(), 14., pal.text).font_family("Consolas"))
+                    .child(label(lang.text("Only run a game you trust. It inherits RustCapX’s permissions. The game may ignore the limit."), 13., pal.gold))
+                    .child(row().flex_wrap()
+                        .child(button("pace-cancel-launch", lang.text("Cancel"), false, true, cx, |app| app.pacer.game.launch.review = None))
+                        .child(button("pace-confirm-launch", lang.text("Launch once"), true, true, cx, Self::confirm)));
             } else {
-                small(
-                    ui,
-                    lang.text("For direct launch, run RustCapX as a normal user and paste a trusted game executable that supports standalone play."),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add(
-                            field(&mut self.path)
-                                .desired_width(360.)
-                                .hint_text(r"D:\Games\Game.exe"),
-                        )
-                        .changed()
-                    {
-                        self.result = None;
-                    }
-                    if ui
-                        .add_enabled(!self.path.is_empty(), secondary(lang.text("Review launch")))
-                        .clicked()
-                    {
-                        self.result = None;
-                        match inspect(&self.path, setting, lang) {
-                            Ok((review, _)) => self.review = Some(review),
-                            Err(error) => self.result = Some(Err(error)),
-                        }
-                    }
-                });
+                body = body
+                    .child(caption(lang.text("For direct launch, run RustCapX as a normal user and paste a trusted game executable that supports standalone play."), pal))
+                    .child(row().flex_wrap()
+                        .child(input("pace-game-path", self.path.clone(), (lang.text("Game executable"), r"D:\Games\Game.exe"), cx, |app, path| {
+                            let launch = &mut app.pacer.game.launch;
+                            launch.path = path;
+                            launch.clear_review_and_result();
+                        }).min_w(px(280.)))
+                        .child(button("pace-review-launch", lang.text("Review launch"), false, !self.path.is_empty(), cx, Self::request_review)));
             }
             if let Some(result) = &self.result {
-                match result {
-                    Ok(pid) => small(
-                        ui,
+                body = body.child(match result {
+                    Ok(pid) => caption(
                         lang.message(
                             "Started process {}. Check the frame rate in game.",
                             [pid.to_string()],
                         ),
+                        pal,
                     ),
-                    Err(error) => ui.colored_label(colors(ui).red, format!("{error:#}")),
-                };
+                    Err(error) => label(format!("{error:#}"), 13., pal.red),
+                });
             }
+            body
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_busy_session_or_collapsed_panel_discards_launch_review() {
+        let mut app = Desktop::default();
+        app.select_page(crate::desktop::Page::Pacer);
+        app.pacer.game.toggle();
+        app.prefs.target = 120.;
+        let review = || Review {
+            exe: PathBuf::from(r"F:\Games\Game.exe"),
+            modified: 1,
+            size: 42,
+            setting: Recipe::Source.setting(120.).unwrap(),
+        };
+        app.pacer.game.launch.review = Some(review());
+        let (_tx, rx) = std::sync::mpsc::sync_channel(1);
+        app.pacer.timer.pending = Some(rx);
+        assert!(Launch::current_setting(&mut app).is_none());
+        assert!(app.pacer.game.launch.review.is_none());
+        app.pacer.game.launch.review = Some(review());
+        app.pacer.game.toggle();
+        assert!(app.pacer.game.launch.review.is_none());
     }
 
     #[cfg(test)]

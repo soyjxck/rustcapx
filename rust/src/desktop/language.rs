@@ -1,4 +1,16 @@
 //! Static desktop labels. The English UI text is also the exact lookup key.
+// One table per part of the desktop, looked up after the shared one below.
+mod analysis;
+mod capture;
+mod compare;
+mod dialogs;
+mod frame;
+mod library;
+mod overlay;
+mod settings;
+mod share;
+mod updates;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,8 +66,28 @@ impl Language {
     }
 }
 
-/// Each entry supplies German, French and Spanish together.
+/// The shared table first, then those of the separate parts.
 fn translations(source: &str) -> Option<[&'static str; 3]> {
+    shared(source).or_else(|| {
+        [
+            analysis::text,
+            capture::text,
+            compare::text,
+            dialogs::text,
+            frame::text,
+            library::text,
+            overlay::text,
+            settings::text,
+            share::text,
+            updates::text,
+        ]
+        .into_iter()
+        .find_map(|table: fn(&str) -> Option<[&'static str; 3]>| table(source))
+    })
+}
+
+/// Each entry supplies German, French and Spanish together.
+fn shared(source: &str) -> Option<[&'static str; 3]> {
     Some(match source {
         // Opt-in game window media
         "Saved" => ["Gespeichert", "Enregistré", "Guardado"],
@@ -402,7 +434,12 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
             "Oublier l’exécutable",
             "Olvidar ejecutable",
         ],
-        "Frame budget" => ["Zeit pro Frame", "Temps par image", "Tiempo por fotograma"],
+        "Target FPS" => ["Ziel-FPS", "FPS cible", "FPS objetivo"],
+        "{} ms · Analysis, Compare and Pacer" => [
+            "{} ms · Analyse, Vergleich und Taktung",
+            "{} ms · Analyse, Comparer et Cadence",
+            "{} ms · Análisis, Comparar y Ritmo",
+        ],
         "Sensor interval" => [
             "Sensorintervall",
             "Intervalle de mesure",
@@ -431,6 +468,7 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
                 "Guarda los ajustes para conservar estas teclas. Activa los atajos globales cada vez que abras RustCapX.",
             ]
         }
+        "None" => ["Keine", "Aucun", "Ninguno"],
         "Swap keys" => ["Tasten tauschen", "Permuter", "Intercambiar"],
         "Default keys" => [
             "Standardtasten",
@@ -533,6 +571,16 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
             "Raccourcis globaux",
             "Atajos globales",
         ],
+        "{} toggles capture. {} toggles the overlay." => [
+            "{} startet und stoppt die Aufnahme. {} zeigt das Overlay an oder blendet es aus.",
+            "{} démarre ou arrête la capture. {} affiche ou masque le HUD.",
+            "{} inicia o detiene la captura. {} muestra u oculta el HUD.",
+        ],
+        "{} toggles capture. The overlay is unavailable in opaque mode." => [
+            "{} startet und stoppt die Aufnahme. Im undurchsichtigen Modus ist das Overlay nicht verfügbar.",
+            "{} démarre ou arrête la capture. Le HUD est indisponible en mode opaque.",
+            "{} inicia o detiene la captura. El HUD no está disponible en modo opaco.",
+        ],
         "Recover unsaved edits" => [
             "Änderungen wiederherstellen",
             "Récupérer les modifications",
@@ -624,6 +672,12 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
 
         // Game profiles
         "Game profiles" => ["Spielprofile", "Profils de jeu", "Perfiles de juego"],
+        "New" => ["Neu", "Nouveau", "Nuevo"],
+        "{}  ·  {} s capture  ·  {} s delay  ·  {} ms sensors  ·  {} FPS" => [
+            "{}  ·  {} s Aufnahme  ·  {} s Verzögerung  ·  {} ms Sensorintervall  ·  {} FPS",
+            "{}  ·  capture de {} s  ·  délai de {} s  ·  capteurs toutes les {} ms  ·  {} FPS",
+            "{}  ·  captura de {} s  ·  retardo de {} s  ·  sensores cada {} ms  ·  {} FPS",
+        ],
         "Saved profiles" => [
             "Gespeicherte Profile",
             "Profils enregistrés",
@@ -884,7 +938,7 @@ fn translations(source: &str) -> Option<[&'static str; 3]> {
         "Follow a borderless game across displays" => [
             "Randlosem Spiel über Bildschirme hinweg folgen",
             "Suivre le jeu sans bordure d’un écran à l’autre",
-            "Seguir el juego sin bordes al cambiar de pantalla",
+            "Mover el HUD con el juego sin bordes al cambiar de pantalla",
         ],
         "Recordings folder" => [
             "Aufnahmeordner",
@@ -1894,6 +1948,16 @@ mod tests {
     fn translated_messages_preserve_inserted_values_verbatim() {
         for lang in Language::ALL {
             for (pattern, count) in [
+                ("{} ms · Analysis, Compare and Pacer", 1),
+                ("{} toggles capture. {} toggles the overlay.", 2),
+                (
+                    "{} toggles capture. The overlay is unavailable in opaque mode.",
+                    1,
+                ),
+                (
+                    "{}  ·  {} s capture  ·  {} s delay  ·  {} ms sensors  ·  {} FPS",
+                    5,
+                ),
                 ("{} rows  ·  {} s", 2),
                 ("{} to start", 1),
                 ("{} intervals  ·  {} ms median", 2),
@@ -1918,6 +1982,15 @@ mod tests {
             .flat_map(|page| [page.label(), page.title()]);
         for source in pages.chain([
             "Language",
+            "Appearance",
+            "Game profiles",
+            "Apply profile",
+            "Save profile",
+            "Confirm deletion",
+            "Confirm replacement",
+            "Keyboard shortcuts",
+            "Global hotkeys",
+            "Restore defaults",
             "Insights",
             "Possible CPU limit",
             "What to test next",

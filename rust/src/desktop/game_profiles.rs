@@ -1,12 +1,14 @@
 //! A game name groups presets. It is never a path, process selector or launch request.
 use super::{
     Desktop,
-    settings::{Preferences, Profile, Source, validate_capture},
-    theme::*,
+    language::Language,
+    library::library_tip,
+    settings::{Preferences, Profile, Source, rate_text, validate_capture},
+    ui::*,
 };
 use crate::{model::Timing, overlay};
-use anyhow::{Context, Result, ensure};
-use egui::{ComboBox, Ui};
+use anyhow::{Context as _, Result, ensure};
+use gpui::{Context, Div, prelude::*};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -127,14 +129,16 @@ impl GameProfile {
         format!("{}  ·  {}", self.executable, self.name)
     }
 
-    fn summary(&self) -> String {
-        format!(
+    fn summary(&self, lang: Language) -> String {
+        lang.message(
             "{}  ·  {} s capture  ·  {} s delay  ·  {} ms sensors  ·  {} FPS",
-            self.source.name(),
-            self.duration_s,
-            self.delay_s,
-            self.sensor_ms,
-            self.target
+            [
+                lang.text(self.source.name()).into(),
+                self.duration_s.to_string(),
+                self.delay_s.to_string(),
+                self.sensor_ms.to_string(),
+                rate_text(self.target),
+            ],
         )
     }
 }
@@ -182,6 +186,7 @@ pub(super) struct Editor {
     executable: String,
     name: String,
     pending: Option<Change>,
+    show_saved: bool,
 }
 
 enum Action {
@@ -212,133 +217,204 @@ impl Editor {
         }
     }
 
-    fn draw(
-        &mut self,
-        ui: &mut Ui,
-        lang: super::language::Language,
-        games: &[GameProfile],
-        recording: Option<&str>,
-        busy: bool,
-    ) -> Option<Action> {
-        let mut request = None;
-        if let Some(change) = &self.pending {
+    fn select_profile(&mut self, game: &GameProfile) {
+        self.executable.clone_from(&game.executable);
+        self.name.clone_from(&game.name);
+        self.show_saved = false;
+    }
+}
+
+impl Desktop {
+    pub(super) fn game_profile_settings(&self, cx: &mut Context<Self>) -> Div {
+        let p = colors(cx);
+        let lang = self.prefs.language;
+        let games = &self.prefs.game_profiles;
+        let editor = &self.game_profiles;
+        let mut panel = card(p).child(heading(lang.text("Game profiles"), p));
+        if let Some(change) = &editor.pending {
             let game = &games[change.index];
             let (verb, confirm) = if change.replacement.is_some() {
                 (lang.text("Replace"), lang.text("Confirm replacement"))
             } else {
                 (lang.text("Delete"), lang.text("Confirm deletion"))
             };
-            ui.label(format!("{verb} “{}”?", game.label()));
-            small(ui, format!("Saved  ·  {}", game.summary()));
+            panel = panel
+                .child(label(format!("{verb} “{}”?", game.label()), 14., p.text))
+                .child(label(
+                    format!("{}  ·  {}", lang.text("Saved"), game.summary(lang)),
+                    13.,
+                    p.muted,
+                ));
             if let Some(new) = &change.replacement {
-                small(ui, format!("New  ·  {}", new.summary()));
+                panel = panel.child(label(
+                    format!("{}  ·  {}", lang.text("New"), new.summary(lang)),
+                    13.,
+                    p.text,
+                ));
             }
-            ui.horizontal_wrapped(|ui| {
-                if ui.add(secondary(lang.text("Cancel"))).clicked() {
-                    request = Some(Action::Cancel);
-                } else if ui.add(action(ui, confirm)).clicked() {
-                    request = Some(Action::Confirm);
-                }
-            });
-            return request;
+            return panel.child(
+                row()
+                    .flex_wrap()
+                    .child(button(
+                        "profile-cancel",
+                        lang.text("Cancel"),
+                        false,
+                        true,
+                        cx,
+                        |app| app.request_profile_action(Action::Cancel),
+                    ))
+                    .child(button("profile-confirm", confirm, true, true, cx, |app| {
+                        app.request_profile_action(Action::Confirm)
+                    })),
+            );
         }
-        small(
-            ui,
-            lang.text("Save capture settings, the editable overlay layout and the Pacer target. Applying a profile affects only this session. Choose the process separately in Capture."),
-        );
-        ui.horizontal_wrapped(|ui| {
-            if !games.is_empty() {
-                let selected = self.selected(games);
-                ComboBox::from_id_salt("saved-game-profiles")
-                    .width(230.)
-                    .truncate()
-                    .selected_text(
-                        selected.map_or_else(
-                            || lang.text("Saved profiles").into(),
-                            |i| games[i].label(),
-                        ),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (i, game) in games.iter().enumerate() {
-                            if ui
-                                .selectable_label(selected == Some(i), game.label())
-                                .clicked()
-                            {
-                                self.executable.clone_from(&game.executable);
-                                self.name.clone_from(&game.name);
-                            }
-                        }
-                    });
-            }
-            ui.add(
-                field(&mut self.executable)
-                    .desired_width(180.)
-                    .hint_text("Game.exe")
-                    .char_limit(MAX_EXE),
-            );
-            if let Some(exe) = recording
-                && ui
-                    .small_button(lang.text("From recording"))
-                    .on_hover_text(format!("Use {exe} from the selected run."))
-                    .clicked()
-            {
-                self.choose_game(exe, games);
-            }
-            ui.add(
-                field(&mut self.name)
-                    .desired_width(160.)
-                    .hint_text(lang.text("Profile name"))
-                    .char_limit(MAX_NAME),
-            );
-            let selected = self.selected(games);
-            if let Some(i) = selected {
-                if ui
-                    .add_enabled(!busy, action(ui, lang.text("Apply profile")))
-                    .on_disabled_hover_text(lang.text("Finish the current session first."))
-                    .clicked()
-                {
-                    request = Some(Action::Apply);
-                }
-                if ui.add(secondary(lang.text("Replace…"))).clicked() {
-                    request = Some(Action::Save);
-                }
-                if ui.add(secondary(lang.text("Delete…"))).clicked() {
-                    request = Some(Action::Delete);
-                }
-                small(ui, games[i].summary());
-            } else if ui.add(action(ui, lang.text("Save profile"))).clicked() {
-                request = Some(Action::Save);
-            }
-        });
-        request
-    }
-}
 
-impl Desktop {
-    pub(super) fn game_profile_settings(&mut self, ui: &mut Ui) {
-        let lang = self.prefs.language;
-        panel(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            section(ui, lang.text("Game profiles"));
-            let record = self.selected();
-            let recording = record
-                .data
-                .runs
-                .get(self.current.run)
-                .filter(|r| !record.example && !r.is_synthetic())
-                .and_then(|r| recording_executable(&r.id.application))
-                .map(str::to_owned);
-            if let Some(request) = self.game_profiles.draw(
-                ui,
-                lang,
-                &self.prefs.game_profiles,
-                recording.as_deref(),
-                self.live.busy(),
-            ) && let Err(error) = self.game_profile_action(request)
-            {
-                self.fail(error);
+        panel = panel.child(label(
+            lang.text("Save capture settings, the editable overlay layout and the Pacer target. Applying a profile affects only this session. Choose the process separately in Capture."),
+            13., p.muted,
+        ));
+        let selected = editor.selected(games);
+        let mut fields = row().flex_wrap();
+        if !games.is_empty() {
+            fields = fields.child(fold(
+                "profile-saved",
+                format!("{} ({})", lang.text("Saved profiles"), games.len()),
+                editor.show_saved,
+                cx,
+                |app| {
+                    app.game_profiles.show_saved = !app.game_profiles.show_saved;
+                },
+            ));
+        }
+        fields = fields.child(
+            input(
+                "profile-executable",
+                editor.executable.clone(),
+                "Game.exe",
+                cx,
+                |app, value| {
+                    app.game_profiles.executable = value.chars().take(MAX_EXE).collect();
+                },
+            )
+            .flex_basis(px(205.)),
+        );
+        let record = self.selected();
+        if let Some(exe) = record
+            .data
+            .runs
+            .get(self.current.run)
+            .filter(|run| !record.example && !run.is_synthetic())
+            .and_then(|run| recording_executable(&run.id.application))
+            .map(str::to_owned)
+        {
+            let tip = library_tip(exe.clone(), p);
+            fields = fields.child(
+                button(
+                    "profile-recording",
+                    lang.text("From recording"),
+                    false,
+                    true,
+                    cx,
+                    move |app| {
+                        app.game_profiles
+                            .choose_game(&exe, &app.prefs.game_profiles);
+                        app.game_profiles.show_saved = false;
+                    },
+                )
+                .tooltip(tip),
+            );
+        }
+        fields = fields.child(
+            input(
+                "profile-name",
+                editor.name.clone(),
+                lang.text("Profile name"),
+                cx,
+                |app, value| {
+                    app.game_profiles.name = value.chars().take(MAX_NAME).collect();
+                },
+            )
+            .flex_basis(px(190.)),
+        );
+        panel = panel.child(fields);
+        if editor.show_saved && !games.is_empty() {
+            let mut list = super::list::column("profile-list", 184.);
+            for (i, game) in games.iter().enumerate() {
+                let text = game.label();
+                list = list.child(
+                    choice(
+                        ("profile-select", i),
+                        &text,
+                        selected == Some(i),
+                        true,
+                        cx,
+                        move |app| {
+                            if let Some(game) = app.prefs.game_profiles.get(i) {
+                                app.game_profiles.select_profile(game);
+                            }
+                        },
+                    )
+                    .justify_start()
+                    .w_full()
+                    .truncate()
+                    .tooltip(library_tip(text, p)),
+                );
             }
-        });
+            panel = panel.child(list);
+        }
+
+        let mut actions = row().flex_wrap();
+        if let Some(i) = selected {
+            actions = actions
+                .child(button(
+                    "profile-apply",
+                    lang.text("Apply profile"),
+                    true,
+                    !self.live.busy(),
+                    cx,
+                    |app| app.request_profile_action(Action::Apply),
+                ))
+                .child(button(
+                    "profile-replace",
+                    lang.text("Replace…"),
+                    false,
+                    true,
+                    cx,
+                    |app| app.request_profile_action(Action::Save),
+                ))
+                .child(button(
+                    "profile-delete",
+                    lang.text("Delete…"),
+                    false,
+                    true,
+                    cx,
+                    |app| app.request_profile_action(Action::Delete),
+                ))
+                .child(label(games[i].summary(lang), 13., p.muted));
+            if self.live.busy() {
+                actions = actions.child(label(
+                    lang.text("Finish the current session first."),
+                    13.,
+                    p.gold,
+                ));
+            }
+        } else {
+            actions = actions.child(button(
+                "profile-save",
+                lang.text("Save profile"),
+                true,
+                true,
+                cx,
+                |app| app.request_profile_action(Action::Save),
+            ));
+        }
+        panel.child(actions)
+    }
+
+    fn request_profile_action(&mut self, request: Action) {
+        if let Err(error) = self.game_profile_action(request) {
+            self.fail(error);
+        }
     }
 
     fn game_profile_action(&mut self, request: Action) -> Result<()> {
@@ -349,7 +425,7 @@ impl Desktop {
             Action::Apply => {
                 ensure!(!self.live.busy(), "Finish the current session first.");
                 let preset = games[selected.context("Select a game profile")?].clone();
-                preset.apply(&mut self.prefs);
+                self.change_for_session(|prefs| preset.apply(prefs))?;
                 self.inform(format!(
                     "Applied {} for this session. Check the target in Capture.",
                     preset.label()
@@ -401,16 +477,12 @@ mod tests {
 
     fn desktop(dir: &tempfile::TempDir) -> Desktop {
         let profile = Profile::portable(&dir.path().join("rustcapx.exe"));
-        Desktop {
-            prefs: profile.load().unwrap(),
-            profile,
-            game_profiles: Editor {
-                executable: "Game.exe".into(),
-                name: "Benchmark".into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
+        let mut app = Desktop::default();
+        app.game_profiles.executable = "Game.exe".into();
+        app.game_profiles.name = "Benchmark".into();
+        app.prefs = profile.load().unwrap();
+        app.profile = profile;
+        app
     }
 
     #[test]
@@ -428,6 +500,41 @@ mod tests {
         assert_eq!(editor.selected(&games), Some(1));
         assert!(recording_executable("Process 472").is_none());
         assert!(recording_executable("game.exe --extra").is_none());
+    }
+
+    #[gpui::test]
+    fn reviewing_and_selecting_a_saved_profile_never_applies_it(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let view = cx.new(|_| desktop(&dir));
+        view.update(cx, |app, cx| {
+            begin_frame(Palette::new(app.prefs.appearance), cx);
+            app.prefs.target = 60.;
+            app.game_profile_action(Action::Save).unwrap();
+            let before = fs::read(&app.profile.file).unwrap();
+            app.prefs.target = 144.;
+            app.game_profiles = Editor {
+                show_saved: true,
+                ..Default::default()
+            };
+            let _ = app.game_profile_settings(cx);
+            app.game_profiles
+                .select_profile(&app.prefs.game_profiles[0]);
+            assert!(!app.game_profiles.show_saved);
+            assert_eq!(
+                app.game_profiles.selected(&app.prefs.game_profiles),
+                Some(0)
+            );
+            for action in [Action::Save, Action::Delete] {
+                app.request_profile_action(action);
+                assert!(app.game_profiles.pending.is_some());
+                let _ = app.game_profile_settings(cx);
+                app.request_profile_action(Action::Cancel);
+            }
+            assert_eq!(app.prefs.target, 144.);
+            assert_eq!(app.prefs.game_profiles[0].target, 60.);
+            assert_eq!(fs::read(&app.profile.file).unwrap(), before);
+            assert!(!app.live.busy() && app.hotkeys.is_none());
+        });
     }
 
     #[test]
@@ -533,7 +640,7 @@ mod tests {
         app.game_profile_action(Action::Save).unwrap();
         app.prefs.target = 100.;
         app.game_profile_action(Action::Confirm).unwrap();
-        let saved = desktop(&dir).prefs.game_profiles;
+        let saved = &desktop(&dir).prefs.game_profiles;
         assert_eq!(saved.len(), 3);
         assert_eq!(saved[0].target, 90.);
         app.game_profile_action(Action::Delete).unwrap();

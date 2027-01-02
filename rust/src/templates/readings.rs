@@ -21,6 +21,7 @@ const MAX_WINDOW: usize = 3600;
 /// A value that the readout has, or that follows from its frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reading {
+    /// Over the time that CapFrameX averages, like the frame time and the busy times.
     AverageFps,
     CurrentFps,
     /// The 1 % percentile of the frame rate.
@@ -350,8 +351,8 @@ impl<'a> Live<'a> {
     pub fn number(&self, reading: Reading) -> Option<f64> {
         let readout = self.readout;
         match reading {
-            Reading::AverageFps => readout.fps,
-            Reading::CurrentFps => self.current_fps().or(readout.fps),
+            Reading::AverageFps => readout.average.fps,
+            Reading::CurrentFps => readout.fps.or_else(|| self.current_fps()),
             Reading::P1 => readout.p1,
             // A short display sample cannot borrow a low from the Present
             // graph, even when that graph contains enough intervals.
@@ -362,7 +363,7 @@ impl<'a> Live<'a> {
             }
             Reading::Low1 if self.intervals.len() < FRAMES_FOR_LOW => None,
             Reading::Low1 => analysis::low_average_fps(&self.intervals, 0.01),
-            Reading::AverageFrameTime => readout.fps.map(|fps| 1000.0 / fps),
+            Reading::AverageFrameTime => readout.average.fps.map(|fps| 1000.0 / fps),
             Reading::CurrentFrameTime => self.intervals.last().copied(),
             Reading::DisplayTime => readout.display_ms,
             Reading::Stuttering if readout.stats_timing == Timing::Display => readout.stutter_pct,
@@ -389,9 +390,9 @@ impl<'a> Live<'a> {
             Reading::Ram => readout.ram_gb,
             Reading::RamTotal => readout.ram_total_gb,
             Reading::RamUsage => readout.ram_pct,
-            Reading::CpuBusy => readout.cpu_busy_ms,
-            Reading::GpuBusy => readout.gpu_busy_ms,
-            Reading::GpuBusyDeviation => self.gpu_busy_deviation(),
+            Reading::CpuBusy => readout.average.cpu_busy_ms,
+            Reading::GpuBusy => readout.average.gpu_busy_ms,
+            Reading::GpuBusyDeviation => readout.average.gpu_busy_deviation_pct,
             Reading::Latency => readout.latency_ms,
             Reading::AnimationError => readout.animation_ms,
             Reading::Low02 => readout.low02_fps,
@@ -435,12 +436,6 @@ impl<'a> Live<'a> {
             .filter_map(|core| self.readout.cores.get(core))
             .filter(|mhz| mhz.is_finite())
             .reduce(f64::max)
-    }
-
-    fn gpu_busy_deviation(&self) -> Option<f64> {
-        let frame_ms = 1000.0 / self.readout.fps?;
-        let busy_ms = self.readout.gpu_busy_ms?;
-        Some(100.0 * (busy_ms - frame_ms).abs() / frame_ms)
     }
 
     /// Percent of the time that frames above their stutter limit took.

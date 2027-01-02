@@ -19,19 +19,20 @@ import struct
 import subprocess
 import sys
 import tempfile
+import tomllib
 import zipfile
 
 sys.dont_write_bytecode = True
-from source_bundle import PORTABLE_NOTICES, PROJECT_LICENSES
+from source_bundle import CRATES_IO, GIT_PACKAGES, PORTABLE_NOTICES, PROJECT_LICENSES, UNUSED_GIT_PACKAGES
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "fixtures" / "synthetic" / "recordings"
 BINARIES = {"rustcapx.exe": 2, "rustcapx-cli.exe": 3, "rustcapx-mcp.exe": 3}
 # The same Windows components as package.ps1, checked again on the archived bytes.
 SYSTEM_DLLS = frozenset("""
-    advapi32 bcrypt bcryptprimitives comctl32 combase comdlg32 dwmapi gdi32 imm32 kernel32
-    ntdll ole32 oleaut32 opengl32 pdh rpcrt4 shcore shell32 shlwapi tdh user32 userenv uxtheme
-    version winmm ws2_32
+    advapi32 bcrypt bcryptprimitives comctl32 combase comdlg32 d3d11 dcomp dwmapi dwrite dxgi
+    gdi32 imm32 kernel32 ntdll ole32 oleaut32 opengl32 pdh propsys rpcrt4 shcore shell32 shlwapi
+    tdh uiautomationcore user32 userenv uxtheme version windowscodecs winmm ws2_32
 """.split())
 DOCUMENTS = {
     "README.md": ROOT / "rust" / "README.md",
@@ -124,17 +125,40 @@ def check_asset_notices(label, texts):
         require(sha(texts.get(path, "").encode()) == digest, f"{label} check attribution and license in {path}")
 
 
+def notice_label(package):
+    """Keep registry labels stable and bind Git notices to their complete Cargo source ID."""
+    name, version = package["name"], package["version"]
+    require(re.fullmatch(r"[a-zA-Z0-9_-]+", name) and re.fullmatch(r"[a-zA-Z0-9.+-]+", version),
+            "Invalid dependency identity")
+    label = f"{name} {version}"
+    source = package.get("source", CRATES_IO)  # The six-column 0.5.1 inventory is registry-only.
+    if source == CRATES_IO:
+        return label
+    require(source and source == GIT_PACKAGES.get((name, version)), f"Unapproved source for {label}")
+    return f"{label} ({source})"
+
+
 def supplements_for(label, manifest):
     """Workspace texts and separately licensed components have different upstreams."""
     result = {}
     for item in manifest:
-        if label.replace(" ", "-") not in item["crates"]:
+        if label.replace(" ", "-", 1) not in item["crates"]:
             continue
         filename, revision = item["file"], item["revision"]
-        require(re.fullmatch(r"[a-z0-9-]+-(?:LICENSE(?:-MIT|-APACHE)?|NOTICE)\.txt", filename)
+        require(re.fullmatch(r"[a-z0-9-]+-(?:LICENSE(?:-[A-Z0-9]+)?|NOTICE)\.txt", filename)
                 and re.fullmatch("[a-f0-9]{40}", revision)
-                and re.fullmatch(r"https://raw\.githubusercontent\.com/[\w.-]+/[\w.-]+/" + revision + r"/\S+",
+                and re.fullmatch(r"https://(?:raw\.githubusercontent\.com/[\w.-]+/[\w.-]+"
+                                 r"|gitlab\.[\w.-]+/[\w./-]+/-/raw)/" + revision + r"/\S+",
                                  item["source"]), f"Invalid supplement provenance for {label}")
+        if "published_revision" in item:
+            # This repository added the omitted license after publishing 4.1.0. Both commits
+            # have the same Cargo.toml declaring MIT. No other workspace revision may drift.
+            require(label == "seahash 4.1.0" and filename == "seahash-LICENSE.txt" and
+                    item["published_revision"] == "94b632aeac099031c373599313d5b5f0acbbaec0" and
+                    revision == "3088c5c912b70b586d27bf553fbe964e025a2c89" and
+                    item["source"] == f"https://gitlab.redox-os.org/redox-os/seahash/-/raw/{revision}/LICENSE" and
+                    item["sha256"] == "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3" and
+                    "evidence" not in item, f"Unexpected license correction for {label}")
         path = ("component/" if "evidence" in item else "repo/") + filename
         require(path not in result, f"Duplicate supplement for {label}, {path}")
         result[path] = item
@@ -147,6 +171,29 @@ def uses_llvm_mingw(metadata):
     require(len(targets) == 1 and targets[0] in (MSVC_TARGET, GNULLVM_TARGET),
             "Unexpected or ambiguous Windows build target")
     return targets[0] == GNULLVM_TARGET
+
+
+def check_notice_sources(lock):
+    """Require a review for each Git source at its exact locked revision.
+
+    Registry archive checks run separately. A registry notice with the same
+    name and version must never stand in for a dependency from a Git workspace.
+    package.ps1 compares the packages it really compiled, so an unused one cannot slip in.
+    """
+    packages = tomllib.loads(lock)["package"]
+    git = [p for p in packages if p.get("source", CRATES_IO) != CRATES_IO
+           and (p["name"], p["version"]) not in UNUSED_GIT_PACKAGES]
+    if git:
+        reviewed = windows_inventory(ROOT)
+        missing = []
+        for package in git:
+            label = notice_label(package)
+            if reviewed.get(label, {}).get("source") != package["source"]:
+                missing.append(label)
+        require(not missing, "GPUI packaging is blocked. Review the following Git dependencies "
+                "in rust/REDISTRIBUTION.md before distribution: " + ", ".join(sorted(missing))
+                + ". review_licenses.py --pending also lists the packages from crates.io without a review")
+    return packages
 
 
 def windows_inventory(root, *, llvm_mingw=False):
@@ -180,10 +227,12 @@ def check_reviewed_inventory(inventory, blocks, root, check_terms=None, *, llvm_
     notices = blocks.copy()
     seen = set()
     for row in inventory:
-        label = f"{row['name']} {row['version']}"
+        label = notice_label(row)
         require(label in reviewed and label not in seen, f"Unreviewed or duplicate dependency {label}")
         seen.add(label)
         pin = reviewed[label]
+        require(pin.get("source", CRATES_IO) == row.get("source", CRATES_IO),
+                f"Changed dependency source for {label}")
         paths = row["license files"].replace("\\", "/").split(" ")
         pinned = supplements_for(label, supplements)
         require(pinned.keys() <= set(paths), f"Missing supplement for {label}")
@@ -203,9 +252,13 @@ def check_reviewed_inventory(inventory, blocks, root, check_terms=None, *, llvm_
                 if "evidence" in item:
                     require(item["evidence"] in paths and item["evidence"] != path,
                             f"Missing component attribution for {label}, {path}")
+                elif row.get("source", CRATES_IO) != CRATES_IO:
+                    require(item["revision"] == row["source"].split("#")[1],
+                            f"Changed Git workspace revision for {label}")
         if check_terms:
-            check_terms(row["name"], label, row["license"], texts)
-        require((row.get("used in"), row["license"], row.get("repository")) ==
+            check_terms(row["name"], label, row["license"], texts, pin.get("no_text", ()))
+        # A package can name no repository. That is null in its metadata and review and empty in the TSV.
+        require((row.get("used in"), row["license"], row.get("repository") or None) ==
                 (pin["role"], pin["license"], pin["repository"]), f"Changed dependency metadata for {label}")
         missing = pin["files"].keys() ^ texts.keys()
         require(not missing, f"Review notice coverage for {label}: {sorted(missing)}")
@@ -245,7 +298,7 @@ def check_asset_inventory(inventory, notices, desktop, *, llvm_mingw=False):
     for name, role in needed.items():
         rows = [row for row in inventory if row["name"] == name]
         require(len(rows) == 1 and rows[0].get("used in") == role, f"Check the {name} inventory")
-        label = f"{name} {rows[0]['version']}"
+        label = notice_label(rows[0])
         paths = rows[0]["license files"].replace("\\", "/").split()
         check_asset_notices(label, {p: blocks.get(f"{label}, {p}", "") for p in paths})
     check_reviewed_inventory(inventory, blocks, ROOT, llvm_mingw=llvm_mingw)
@@ -347,9 +400,6 @@ def check_resources(name, payload, pe):
             f"{name} unexpected application manifest")
     if name == "rustcapx.exe":
         check_embedded_fonts(payload, ROOT)
-    elif versions[0] == "0.5.1" and 3 not in types and 14 not in types:
-        # Console executables in the published 0.5.1 beta did not carry icons.
-        return
     group = read(14)
     sizes = (16, 24, 32, 48, 64, 128, 256)
     require(struct.unpack_from("<HHH", group) == (0, 1, len(sizes)), f"{name} invalid icon group")
@@ -394,20 +444,6 @@ def check_signature_data(name, image, signature):
     # The hash as an octet string. It is only in a signature that was made for this content.
     require(b"\x04\x20" + bytes.fromhex(image) in signature[:end],
             f"{name} was changed after signing or not signed with SHA-256")
-
-
-EFRAME_CHANGE = "eframe 0.33.3: omitted data/icon.png and disabled the fallback icon in native/epi_integration.rs."
-EFRAME_ICON = "31bbc7de655ccdf16efb6adb9959b5c6b9318befa0cdae88499b072549a55e3f"
-
-
-def check_fallback_icon(name, payload):
-    """Reject the unmodified eframe 0.33.3 artwork even if the desktop never displays it."""
-    signature = b"\x89PNG\r\n\x1a\n"
-    start = payload.find(signature)
-    while start >= 0:
-        require(sha(payload[start:start + 17_166]) != EFRAME_ICON,
-                f"{name} embeds the eframe fallback icon")
-        start = payload.find(signature, start + len(signature))
 
 
 def check_imports(name, payload, pe, *, llvm_mingw):
@@ -465,7 +501,6 @@ def check_executable(name, payload, signed):
     require(payload[header+112+14*8:header+112+15*8] == bytes(8), f"{name} contains CLR code")
     require(b"requireAdministrator" not in payload, f"{name} requests elevation")
     check_resources(name, payload, pe)
-    check_fallback_icon(name, payload)
     image, signature = split_signature(name, payload)
     if signed:
         require(signature is not None, f"{name} is not signed")
@@ -537,6 +572,7 @@ def verify(path, publisher=None):
     require(manifest == hashes, "A file does not match SHA256SUMS.txt")
     for name, original in DOCUMENTS.items():
         require(data[name] == original.read_bytes(), f"{name} differs from the source copy")
+    check_notice_sources(data["Cargo.lock"].decode())
     images = {name: check_executable(name, data[name], publisher is not None) for name in BINARIES}
     metadata = data["BUILD-INFO.txt"].decode("utf-8").splitlines()
     llvm_mingw = uses_llvm_mingw(metadata)
@@ -558,8 +594,6 @@ def verify(path, publisher=None):
     notices = data["THIRD-PARTY-LICENSES.txt"].decode("utf-8").replace("\r\n", "\n")
     check_project_notices(data["LICENSE"], notices, ROOT)
     font_license = (ROOT / "rust/fonts/OFL-HostGrotesk.txt").read_text("utf-8").strip()
-    require(EFRAME_CHANGE in notices.splitlines() and EFRAME_CHANGE in metadata,
-            "Missing eframe change notice")
     require(font_license and font_license in notices,
             "Missing Host Grotesk font license")
     require(f"{MISSING}\nnone\n" in notices,
@@ -580,7 +614,11 @@ def smoke(path, data):
         program = stage / name
         require(program.resolve().parent == stage.resolve() and program.read_bytes() == data[name],
                 f"Staged program differs from ZIP: {name}")
+    smoke_programs(stage)
 
+
+def smoke_programs(stage):
+    """Only called for the verified staging directory or an explicit local CI build."""
     def run(name, *args, stdin=b""):
         return subprocess.run([stage / name, *args], cwd=stage, input=stdin, capture_output=True,
                               check=True, timeout=30).stdout
@@ -617,7 +655,7 @@ def smoke(path, data):
     require(stats["structuredContent"]["statistics"]["valid"] == 1024 and invalid["isError"],
             "Unexpected result or unapproved path accepted")
     require(former == stats, "MCP does not accept the former name of a tool")
-    print("Staged CLI and read-only MCP smoke tests passed")
+    print("CLI and read-only MCP smoke tests passed")
 
 
 def main(arguments=None):

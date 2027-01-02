@@ -16,6 +16,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::iter;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
@@ -25,7 +26,7 @@ use self::args::{
     AttachArgs, Cli, Command, ExportArgs, Format, ImportArgs, ListArgs, MergeArgs, Part, TrimArgs,
 };
 use self::table::{Align, Table, printable};
-use crate::model::{Run, Session, Window};
+use crate::model::{Run, SensorTrack, Session, Window};
 use crate::{edit, export, storage};
 
 /// Reads the command line and runs the command it names. `--help`, `--version` and a command line
@@ -46,33 +47,56 @@ pub fn run() -> Result<()> {
     }
 }
 
+/// What a program returns to the shell, after it said why it failed. The reason can quote a file of
+/// somebody else, so it is filtered like every other message.
+pub fn finish(result: Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            say("error", format_args!("{error:#}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// A capture file, reduced to the runs a command works on.
 struct Source {
     path: PathBuf,
     session: Session,
     /// The number each run of `session` has in the file, counted from 1.
     numbers: Vec<usize>,
+    /// The warnings about these runs, which call them by the same numbers. Those of `session` count
+    /// its runs anew, as a file with only these runs needs them.
+    notes: Vec<String>,
 }
 
 impl Source {
     /// Reads a capture and keeps the `wanted` runs, or every run when none is named.
     fn open(path: &Path, wanted: &[usize]) -> Result<Self> {
         let mut session = storage::open(path)?;
+        let notes = edit::warnings_in_place(&session, &chosen(session.runs.len(), wanted));
         let numbers = keep_runs(&mut session, wanted)
             .with_context(|| format!("Could not use {}", path.display()))?;
-        for text in &session.warnings {
+        for text in &notes {
             warn(format_args!("{}: {text}", path.display()));
         }
         Ok(Self {
             path: path.to_owned(),
             session,
             numbers,
+            notes,
         })
     }
 
     fn runs(&self) -> impl Iterator<Item = (usize, &Run)> {
         self.numbers.iter().copied().zip(&self.session.runs)
     }
+}
+
+/// The indices of the `wanted` ones of so many runs, in the order of the file.
+fn chosen(count: usize, wanted: &[usize]) -> Vec<usize> {
+    let is_wanted = |index: &usize| wanted.is_empty() || wanted.contains(&(index + 1));
+    (0..count).filter(is_wanted).collect()
 }
 
 /// Drops the runs that are not `wanted` and returns the numbers of the others.
@@ -82,18 +106,16 @@ fn keep_runs(session: &mut Session, wanted: &[usize]) -> Result<Vec<usize>> {
     if let Some(number) = wanted.iter().find(|&&number| number > count) {
         bail!("it has no run {number}, only {}", amount(count, "run"));
     }
-    let chosen = |number: usize| wanted.is_empty() || wanted.contains(&number);
-    let numbers: Vec<_> = (1..=count).filter(|&number| chosen(number)).collect();
-    if numbers.len() != count {
-        let original: Vec<_> = numbers.iter().map(|n| n - 1).collect();
+    let original = chosen(count, wanted);
+    if original.len() != count {
         edit::project(session, &original);
+        let mut index = 0;
+        session.runs.retain(|_| {
+            index += 1;
+            original.binary_search(&(index - 1)).is_ok()
+        });
     }
-    let mut number = 0;
-    session.runs.retain(|_| {
-        number += 1;
-        chosen(number)
-    });
-    Ok(numbers)
+    Ok(original.iter().map(|index| index + 1).collect())
 }
 
 /// The frames in a part of a run and the times of the first and the last one, which are NaN when
@@ -108,14 +130,6 @@ struct Extent {
 impl Extent {
     fn length_s(&self) -> f64 {
         self.end_s - self.start_s
-    }
-
-    /// `None` when the frames take no time.
-    fn window(&self) -> Option<Window> {
-        (self.end_s > self.start_s).then_some(Window {
-            start_s: self.start_s,
-            end_s: self.end_s,
-        })
     }
 }
 
@@ -152,9 +166,8 @@ fn ensure_frames(run: &Run, part: Window) -> Result<()> {
 
 fn trim(args: &TrimArgs) -> Result<()> {
     ensure_new_capture(&args.output)?;
-    let mut source = Source::open(&args.file, &args.runs.numbers)?;
-    let mut runs = Vec::new();
-    let mut original = Vec::new();
+    let source = Source::open(&args.file, &args.runs.numbers)?;
+    let mut parts = Vec::new();
     for (index, (number, run)) in source.runs().enumerate() {
         let rest = cut(run, &args.part).with_context(|| format!("Could not trim run {number}"))?;
         note(format_args!(
@@ -162,12 +175,12 @@ fn trim(args: &TrimArgs) -> Result<()> {
             rest.iter().map(|run| run.frames.len()).sum::<usize>(),
             amount(run.frames.len(), "frame")
         ));
-        original.extend(std::iter::repeat_n(index, rest.len()));
-        runs.extend(rest);
+        parts.extend(rest.into_iter().map(|run| (index, run)));
     }
-    edit::project(&mut source.session, &original);
-    source.session.runs = runs;
-    save(&args.output, &source.session)
+    let trimmed = edit::extract_parts(&source.session, parts);
+    // Saving takes memory of its own, and the whole runs are not needed any more.
+    drop(source);
+    save(&args.output, &trimmed)
 }
 
 /// What is left of a run. Every chosen run has to keep some frames: one that vanished from the new
@@ -191,12 +204,7 @@ fn cut(run: &Run, part: &Part) -> Result<Vec<Run>> {
 fn import(args: &ImportArgs) -> Result<()> {
     ensure_new_capture(&args.output)?;
     let source = Source::open(&args.file, args.run.as_slice())?;
-    if args.archive {
-        storage::save_archive(&args.output, &source.session)?;
-        announce_saved(&args.output, &source.session);
-        return Ok(());
-    }
-    save(&args.output, &source.session)
+    save_as(&args.output, &source.session, args.archive)
 }
 
 fn attach(args: &AttachArgs) -> Result<()> {
@@ -220,7 +228,7 @@ fn attach(args: &AttachArgs) -> Result<()> {
         warn(&comment);
         session.warnings.push(comment);
     }
-    save(&args.output, &session)
+    save_as(&args.output, &session, args.archive)
 }
 
 fn merge(args: &MergeArgs) -> Result<()> {
@@ -304,7 +312,40 @@ fn write_export(args: &ExportArgs) -> Result<()> {
     };
     storage::write_new(&args.output, &bytes)?;
     note(format_args!("wrote {}", args.output.display()));
+    if matches!(args.format, Format::Frames)
+        && let Some(tracks) = session.runs.first().and_then(without_column)
+    {
+        note(format_args!(
+            "the table of frames leaves out {tracks}. --format sensors writes them"
+        ));
+    }
     Ok(())
+}
+
+/// What the table of frames has no column for, or `None` if nothing is missing. The measurements
+/// that came with every frame are named first: nobody expects those to be missing.
+fn without_column(run: &Run) -> Option<String> {
+    const SHOWN: usize = 3;
+    let has_readings = |track: &&SensorTrack| track.samples.iter().any(|it| it.value.is_some());
+    let is_of_frames = |track: &&SensorTrack| {
+        track.unit == "ms" && matches!(track.kind.as_str(), "Latency" | "Timing")
+    };
+    let tracks = run.sensors.iter().filter(has_readings);
+    let (first, last): (Vec<_>, Vec<_>) = tracks.partition(is_of_frames);
+    let names = first
+        .into_iter()
+        .chain(last)
+        .map(|track| match &*track.name {
+            "" => "a sensor without a name",
+            name => name,
+        });
+    let mut names: Vec<&str> = names.collect();
+    let more = match names.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    names.truncate(SHOWN);
+    (!names.is_empty()).then(|| names.join(", ") + &more)
 }
 
 /// A file in the output of `list`. What it holds is only known with `--details`.
@@ -364,7 +405,7 @@ fn list(args: &ListArgs) -> Result<()> {
     } else {
         let mut text = String::new();
         for file in &listed {
-            text.push_str(&file.file);
+            text.push_str(&printable(&file.file));
             text.push('\n');
         }
         print(&text)?;
@@ -456,6 +497,15 @@ fn ensure_new_capture(output: &Path) -> Result<()> {
         output.display()
     );
     ensure_new(output)
+}
+
+fn save_as(output: &Path, session: &Session, archive: bool) -> Result<()> {
+    if !archive {
+        return save(output, session);
+    }
+    storage::save_archive(output, session)?;
+    announce_saved(output, session);
+    Ok(())
 }
 
 fn save(output: &Path, session: &Session) -> Result<()> {

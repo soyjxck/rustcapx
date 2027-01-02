@@ -15,7 +15,9 @@ use std::{
 };
 
 const COUNT: usize = 20;
+/// The rows behind percentiles and lows, and the time behind the averages of imported designs.
 const PREVIEW: usize = 1500;
+const AVERAGE_S: f64 = 20.;
 
 #[derive(Parser)]
 #[command(about = "Measure the default HUD in memory on one saved stream")]
@@ -60,11 +62,12 @@ fn main() -> Result<()> {
     let first = PREVIEW.min(rows - COUNT);
     for step in 0..=COUNT {
         let end = first + (rows - first) * step / COUNT;
+        let time = source.frames[end - 1].time_s;
+        let averaged = source.frames[..end].partition_point(|f| f.time_s < time - AVERAGE_S);
         let sample = Run {
-            frames: source.frames[end.saturating_sub(PREVIEW)..end].to_vec(),
+            frames: source.frames[averaged.min(end.saturating_sub(PREVIEW))..end].to_vec(),
             ..Default::default()
         };
-        let time = source.frames[end - 1].time_s;
         let start = Instant::now();
         let values = Readout::recent(Some(&sample), &[], time, false);
         let middle = Instant::now();

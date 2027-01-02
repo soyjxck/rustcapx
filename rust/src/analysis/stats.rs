@@ -73,13 +73,16 @@ pub(super) fn rate_at(sorted: &[f64], index: usize) -> f64 {
     1000.0 / sorted[sorted.len() - 1 - index]
 }
 
-/// Mean of the durations at or above the `1 - fraction` percentile of the ascending durations.
+/// Mean of the slowest `fraction` of the ascending durations, at least one of them.
+///
+/// The R-8 rank says how many that are. If all durations differ, they are the ones at or above the
+/// percentile. At a frame limit most frames last exactly as long as the percentile, and comparing
+/// with it would count nearly the whole run.
 pub(super) fn slowest_mean_ms(sorted: &[f64], fraction: f64) -> f64 {
-    let limit = quantile(sorted.len(), 1.0 - fraction, |index| sorted[index]);
-    let first = sorted
-        .partition_point(|&ms| ms < limit)
-        .min(sorted.len() - 1);
-    let slowest = &sorted[first..];
+    let count = sorted.len();
+    // The double closest to 0.002 is a little off. A rank that is a whole number stays one.
+    let rank = (count as f64 + 1.0 / 3.0) * fraction + 1.0 / 3.0 + 1e-9;
+    let slowest = &sorted[count - (rank as usize).clamp(1, count)..];
     slowest.iter().sum::<f64>() / slowest.len() as f64
 }
 
@@ -114,8 +117,8 @@ pub fn percentiles_fps(values: &[f64], fractions: &[f64]) -> Option<Vec<f64>> {
     percentiles(values, fractions, rate_at)
 }
 
-/// The "x% low average": 1000 divided by the mean duration of the frames at or above the
-/// `1 - fraction` duration percentile. `low1_fps` is the one for 0.01.
+/// The "x% low average": 1000 divided by the mean duration of the slowest `fraction` of the frames.
+/// `low1_fps` is the one for 0.01.
 ///
 /// None without a valid interval or with a fraction outside `0 < fraction <= 1`.
 pub fn low_average_fps(values: &[f64], fraction: f64) -> Option<f64> {
@@ -347,7 +350,7 @@ mod tests {
 
     #[test]
     fn low_average_is_the_rate_of_the_mean_duration() {
-        // The 99 % percentile is 26.6 ms, so 30 and 40 ms count: 28.57 FPS. The mean of their
+        // One percent of 200 frames are the two of 30 and 40 ms: 28.57 FPS. The mean of their
         // rates would be 29.17 FPS.
         let mut values = vec![10.0; 197];
         values.extend([20.0, 30.0, 40.0]);
@@ -355,6 +358,34 @@ mod tests {
         assert_close(low_average_fps(&values, 0.001).unwrap(), 25.0);
         assert_close(low_average_fps(&values, 1.0).unwrap(), 200_000.0 / 2060.0);
         assert_close(low_average_fps(&[10.0; 7], 0.01).unwrap(), 100.0);
+    }
+
+    #[test]
+    fn low_average_takes_one_percent_of_the_frames_even_if_p99_is_the_common_duration() {
+        // 4,000 frames at a limit, 20 of them 60 ms long. The slowest 1 % are those 20 and 20 of
+        // 10 ms. All 4,000 are at or above P99, and their average would be 97.56 FPS.
+        let mut values = vec![10.0; 3980];
+        values.extend([60.0; 20]);
+        assert_close(low_average_fps(&values, 0.01).unwrap(), 40_000.0 / 1400.0);
+        assert_close(low_average_fps(&values, 0.001).unwrap(), 1000.0 / 60.0);
+        assert_close(low_average_fps(&values, 1.0).unwrap(), 4e6 / 41_000.0);
+    }
+
+    #[test]
+    fn without_equal_durations_the_low_average_takes_the_frames_from_the_percentile_on() {
+        for fraction in [0.01, 0.002, 0.001, 0.05, 0.5, 1.0] {
+            for count in [1, 2, 3, 49, 50, 99, 100, 167, 333, 500, 833, 1000, 3049] {
+                let values: Vec<f64> = (1..=count).map(f64::from).collect();
+                let limit = percentiles_ms(&values, &[1.0 - fraction]).unwrap()[0];
+                // The percentile of 833 values at 99.8 % is the 832nd, but for the last digits.
+                let slowest = values.iter().filter(|&&ms| ms >= limit - 1e-6);
+                let (frames, ms) = slowest.fold((0.0, 0.0), |(n, sum), ms| (n + 1.0, sum + ms));
+                assert_close(
+                    low_average_fps(&values, fraction).unwrap(),
+                    1000.0 * frames / ms,
+                );
+            }
+        }
     }
 
     #[test]

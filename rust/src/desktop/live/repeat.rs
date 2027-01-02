@@ -14,9 +14,14 @@ mod windows;
 pub(super) struct Repeat {
     budget: Repetitions,
     plan: Plan,
+    /// What the form and the switches gave at the start. They may not change, and a
+    /// plan that came from a monitor differs from them.
+    options: Plan,
     hud: bool,
     delay_s: u64,
     auto_target: bool,
+    /// The form does not hold the process, so its PID can neither confirm nor stop this.
+    pinned: bool,
     foreground: bool,
     review: Option<Review>,
     #[cfg(windows)]
@@ -54,28 +59,54 @@ impl Live {
 }
 
 impl Repeat {
+    /// A monitor was still running when the series was requested. Repeat what follows
+    /// it in the end, and compare later changes with the state at that moment.
+    pub(super) fn freeze(self, plan: Plan, live: &Live, prefs: &Preferences) -> Self {
+        Self {
+            options: live.options(prefs, plan.pid),
+            hud: live.hud,
+            plan,
+            ..self
+        }
+    }
+
     pub(super) fn replaying(&self) -> bool {
         self.plan.source == Source::Replay
     }
 
-    pub(super) fn status(&self, live: &Live) -> Option<String> {
+    pub(super) fn status(
+        &self,
+        live: &Live,
+        lang: crate::desktop::language::Language,
+    ) -> Option<String> {
         let run = self.budget.completed + 1;
         let total = self.budget.total;
         if self.review.is_some() {
-            return Some(format!("Checking run {run}/{total}…"));
+            return Some(lang.message("Checking run {}/{}…", [run.to_string(), total.to_string()]));
         }
         if let Some(active) = &live.active {
             let seconds = active.recorded_s?;
-            return (!active.stopping).then(|| format!("Run {run}/{total} · {seconds:.1}s"));
+            return (!active.stopping).then(|| {
+                lang.message(
+                    "Run {}/{} · {}s",
+                    [run.to_string(), total.to_string(), format!("{seconds:.1}")],
+                )
+            });
         }
         let (deadline, _) = live.countdown.as_ref()?;
         let seconds = deadline
             .saturating_duration_since(Instant::now())
             .as_secs_f64();
         Some(if seconds == 0. && live.checking_folder() {
-            format!("Run {run}/{total} · Checking folder…")
+            lang.message(
+                "Run {}/{} · Checking folder…",
+                [run.to_string(), total.to_string()],
+            )
         } else {
-            format!("Run {run}/{total} in {seconds:.1}s")
+            lang.message(
+                "Run {}/{} in {}s",
+                [run.to_string(), total.to_string(), format!("{seconds:.1}")],
+            )
         })
     }
 
@@ -110,7 +141,7 @@ impl Repeat {
                 "The benchmark countdown expired while RustCapX was paused."
             );
         }
-        let pid = if self.foreground {
+        let pid = if self.pinned {
             self.plan.pid
         } else {
             app.live
@@ -121,7 +152,7 @@ impl Repeat {
             self.hud == app.live.hud
                 && self.delay_s == app.prefs.delay_s
                 && self.auto_target == app.prefs.auto_target
-                && self.plan == app.live.options(&app.prefs, pid),
+                && self.options == app.live.options(&app.prefs, pid),
             "The target or recording options changed."
         );
         #[cfg(windows)]
@@ -164,23 +195,39 @@ fn saved(plan: &Plan, record: &Record, selection: Selection) -> Result<()> {
 
 impl Desktop {
     pub(super) fn arm_benchmark(&mut self, foreground: bool) -> Result<()> {
-        let Some(budget) = self
-            .series
-            .repetitions()
-            .filter(|_| !self.live.monitor_only || self.prefs.source == Source::Replay)
-        else {
+        let monitoring = self.live.monitor_only && self.prefs.source != Source::Replay;
+        if monitoring || self.series.repetitions().is_none() {
             return self.live.arm(&self.prefs);
-        };
+        }
         let plan = self.live.plan(&self.prefs)?;
-        #[cfg(not(windows))]
-        ensure!(!plan.saves(), "Live repetitions require Windows.");
+        let repeat = self.repeat(plan, foreground, foreground)?;
         #[cfg(windows)]
         self.live.disarm_detection();
-        let repeat = Repeat {
-            budget,
+        self.live
+            .schedule(repeat.plan.clone(), Duration::from_secs(repeat.delay_s))?;
+        self.live.repeat = Some(repeat);
+        self.series.resumed();
+        Ok(())
+    }
+
+    /// The rest of the series, if the recording behind a monitor is meant to start it.
+    pub(super) fn repetitions_of(&self, plan: &Plan, foreground: bool) -> Result<Option<Repeat>> {
+        self.series
+            .repetitions()
+            .map(|_| self.repeat(plan.clone(), foreground, true))
+            .transpose()
+    }
+
+    fn repeat(&self, plan: Plan, foreground: bool, pinned: bool) -> Result<Repeat> {
+        Ok(Repeat {
+            budget: self
+                .series
+                .repetitions()
+                .context("No repetitions are left.")?,
             hud: self.live.hud,
             auto_target: self.prefs.auto_target,
             delay_s: self.prefs.delay_s,
+            pinned,
             foreground,
             review: None,
             #[cfg(windows)]
@@ -188,12 +235,9 @@ impl Desktop {
                 .saves()
                 .then(|| windows::Process::pin(plan.pid))
                 .transpose()?,
+            options: plan.clone(),
             plan,
-        };
-        self.live
-            .schedule(repeat.plan.clone(), Duration::from_secs(repeat.delay_s))?;
-        self.live.repeat = Some(repeat);
-        Ok(())
+        })
     }
 
     pub(super) fn advance_repetitions(&mut self) {
@@ -201,16 +245,38 @@ impl Desktop {
             return;
         };
         match self.continue_series(&mut repeat) {
-            Ok(true) => self.live.repeat = Some(repeat),
+            Ok(true) => {
+                self.live.repeat = Some(repeat);
+                return;
+            }
             Ok(false) => {}
             Err(error) => {
-                // Never discard the current recording or hide a save error.
+                // Never discard the current recording or hide a save error. Any older
+                // error has nothing to do with this, though, and the panel keeps the reason.
                 self.live.countdown = None;
-                if !self.notice.as_ref().is_some_and(|note| note.error) {
+                let reason = format!("{error:#}");
+                self.series.stopped(&reason);
+                self.tell_player("Series stopped", reason, repeat.plan.sounds);
+                if !self.shows_failed_save(&repeat) {
                     self.fail(error.context("Automatic repetitions stopped"));
                 }
             }
         }
+        // The monitor waited for the whole series. A run that is still going on
+        // returns to the game by itself.
+        if self.live.active.is_none() {
+            self.return_to_game();
+        }
+    }
+
+    /// The notice already says why the file of this very run could not be written.
+    fn shows_failed_save(&self, repeat: &Repeat) -> bool {
+        let unsaved = repeat
+            .review
+            .as_ref()
+            .and_then(|review| self.find(review.selection.record))
+            .is_some_and(|record| record.unsaved);
+        unsaved && repeat.plan.saves() && self.notice.as_ref().is_some_and(|note| note.error)
     }
 
     fn continue_series(&mut self, repeat: &mut Repeat) -> Result<bool> {

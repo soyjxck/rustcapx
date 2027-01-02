@@ -332,6 +332,8 @@ impl Taken {
 pub(super) struct Catalog {
     selection: Selection,
     /// All GPUs so far. One is called by its place, and keeps it when another one comes or goes.
+    /// NVIDIA cards come first, then the others, as in [`telemetry`](crate::telemetry): the number
+    /// of HWiNFO is in the keys, but a reader looks at the names.
     gpus: Vec<Device>,
 }
 
@@ -345,9 +347,10 @@ impl Catalog {
 
     /// Takes the known readings in the order of the tracks, and counts the others.
     pub fn take(&mut self, header: &Header, copy: &[u8], counts: &mut Diagnostics) -> Vec<Taken> {
-        let names = header.sensor_names(copy);
-        let devices: Vec<Device> = names.map(|name| Device::of(&name)).collect();
-        self.meet(&devices);
+        let names: Vec<_> = header.sensor_names(copy).collect();
+        let devices: Vec<Device> = names.iter().map(|name| Device::of(name)).collect();
+        let is_nvidia = names.iter().map(|name| name.contains("NVIDIA"));
+        self.meet(devices.iter().copied().zip(is_nvidia));
         counts.sensors = devices.len();
         counts.readings = 0;
         counts.orphans = 0;
@@ -364,7 +367,11 @@ impl Catalog {
                 continue;
             };
             let Some((zero, divisor)) = kind.scale(&reading.unit) else {
-                counts.unknown_units += 1;
+                // A Radeon has its "GPU Memory Usage" in MB, a GeForce in percent. A size is no
+                // load, but there is nothing wrong with its unit.
+                let mut kinds = Kind::of(reading.kind).iter();
+                let is_known = kinds.any(|kind| kind.scale(&reading.unit).is_some());
+                counts.unknown_units += usize::from(!is_known);
                 continue;
             };
             let value = (reading.value - zero) / divisor;
@@ -393,16 +400,15 @@ impl Catalog {
         taken
     }
 
-    /// Gives every new GPU its place.
-    fn meet(&mut self, devices: &[Device]) {
-        let mut new: Vec<Device> = devices
-            .iter()
-            .copied()
-            .filter(|device| device.part() == Part::Gpu && !self.gpus.contains(device))
+    /// Gives every new GPU its place. The devices come with whether they are NVIDIA's.
+    fn meet(&mut self, devices: impl Iterator<Item = (Device, bool)>) {
+        let mut new: Vec<(bool, Device)> = devices
+            .filter(|(device, _)| device.part() == Part::Gpu && !self.gpus.contains(device))
+            .map(|(device, is_nvidia)| (!is_nvidia, device))
             .collect();
         new.sort_unstable();
         new.dedup();
-        self.gpus.extend(new);
+        self.gpus.extend(new.into_iter().map(|(_, device)| device));
     }
 
     /// The kind and normalized label of a reading. None if it is not taken.

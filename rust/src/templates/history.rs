@@ -3,7 +3,8 @@
 //! All numbers come from the runs. Where a run has too few frames for a figure, or where there are
 //! too few runs to compare, the cell holds a placeholder.
 
-use egui::{Align, Color32, Rect, Stroke, pos2};
+use emath::Align;
+use epaint::{Color32, Rect, Stroke, pos2};
 
 use super::layout::RunHistory;
 use super::paint::{Brush, MISSING, Piece, faint, row};

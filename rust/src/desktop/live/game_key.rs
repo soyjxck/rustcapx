@@ -1,6 +1,13 @@
 //! A global overlay press may start an explicitly opted-in temporary monitor.
 //! A press during a manual session only changes visibility.
 use super::*;
+#[cfg(windows)]
+use crate::desktop::ui::*;
+#[cfg(windows)]
+use gpui::{
+    Context as ViewContext, Div,
+    prelude::{ParentElement, Styled},
+};
 
 pub(super) struct Resume {
     pid: u32,
@@ -56,13 +63,8 @@ impl Live {
         plan.obs = false;
         plan.sounds = false;
         plan.attach_system = false;
-        plan.sensors = Sampling::for_capture(
-            prefs.sensor_ms,
-            self.sensors,
-            self.hwinfo,
-            self.logical_cpu,
-            self.rustburner.then_some(self.rustburner_gpu),
-        );
+        plan.sensors = self.sampling(prefs);
+        plan.from_shortcut = true;
         self.enable_monitor_retry(&mut plan, prefs);
         Ok(plan)
     }
@@ -70,6 +72,8 @@ impl Live {
     fn register_game_monitor(&mut self, pid: u32) {
         self.quick_pid = Some(pid);
         self.hud = true;
+        // Counts as soon as the capture key is registered, also during this monitor.
+        self.record_from_monitor = true;
     }
 
     pub(super) fn clear_game_monitor(&mut self) {
@@ -78,26 +82,49 @@ impl Live {
         }
     }
 
+    /// Without a return to the game, the HUD that waited for it goes as well.
+    pub(super) fn forget_game(&mut self) {
+        if self.resume_game.take().is_some() {
+            self.hud = false;
+        }
+    }
+
     pub(in crate::desktop) fn stop_game_monitor(&mut self) {
-        self.resume_game = None;
+        self.forget_game();
         if self.quick_pid.is_some() {
             self.stop();
         }
+    }
+
+    /// Until the user has used the switch, a HUD opened with the game shortcut follows the
+    /// game, also through its recording. A display named in the layout is a choice as well.
+    #[cfg(windows)]
+    pub(super) fn follow_by_default(&mut self, layout: &overlay::Layout) {
+        if !self.follow_chosen
+            && let Some(active) = &self.active
+        {
+            self.follow_display = active.plan.from_shortcut && layout.monitor.is_none();
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn follow_game(&mut self, enabled: bool) {
+        self.follow_display = enabled;
+        self.follow_chosen = true;
     }
 }
 
 impl Desktop {
     pub(super) fn return_to_game(&mut self) {
+        if self.live.repeat.is_some() {
+            return; // the next run of the series comes first
+        }
         let Some(resume) = self.live.resume_game.take() else {
             return;
         };
-        #[cfg(windows)]
         let focused = platform::foreground_pid();
-        #[cfg(not(windows))]
-        let focused = None;
         if resume.may_resume(self, focused) {
             // Keep the original process handle until the next trace has opened.
-            #[cfg(windows)]
             match self
                 .live
                 .game_monitor_plan(&self.prefs, resume.pid)
@@ -105,7 +132,6 @@ impl Desktop {
             {
                 Ok(()) => {
                     self.live.register_game_monitor(resume.pid);
-                    self.live.record_from_monitor = self.hotkeys.is_some();
                     return;
                 }
                 Err(error) => self.fail(error.context("Could not resume game monitoring")),
@@ -115,7 +141,6 @@ impl Desktop {
     }
 
     pub(in crate::desktop) fn overlay_pressed(&mut self, modal: bool) {
-        #[cfg(windows)]
         self.overlay_with(modal, |app| {
             let target = platform::foreground_app()?;
             let game = platform::Game::selected(&target)
@@ -127,10 +152,6 @@ impl Desktop {
             app.live.begin(plan)?;
             app.live.disarm_detection();
             Ok(target.pid)
-        });
-        #[cfg(not(windows))]
-        self.overlay_with(modal, |_| {
-            anyhow::bail!("The game shortcut requires Windows.")
         });
     }
 
@@ -162,10 +183,7 @@ impl Desktop {
             return;
         }
         match start(self) {
-            Ok(pid) => {
-                self.live.register_game_monitor(pid);
-                self.live.record_from_monitor = self.hotkeys.is_some();
-            }
+            Ok(pid) => self.live.register_game_monitor(pid),
             Err(error) => self.fail(error.context("Could not start the game overlay")),
         }
     }
@@ -175,28 +193,23 @@ impl Desktop {
 impl Desktop {
     // The overlay key has a single owner whether or not the user has also
     // opted into global recording controls for this session.
-    fn register_game_key(&self, ctx: &egui::Context) -> Result<platform::Hotkeys> {
-        let ctx = ctx.clone();
-        platform::Hotkeys::register_overlay(self.prefs.shortcuts, move || ctx.request_repaint())
+    // Hotkeys runs on a Windows thread. The app's background tick drains
+    // its queue even when minimized, without taking GPUI handles off-thread.
+    fn register_game_key(&self) -> Result<platform::Hotkeys> {
+        platform::Hotkeys::register_overlay(self.prefs.shortcuts, || {})
     }
 
-    pub(in crate::desktop) fn register_global_keys(
-        &mut self,
-        ctx: egui::Context,
-    ) -> Result<platform::Hotkeys> {
-        let repaint = ctx.clone();
-        let capture = platform::Hotkeys::register_custom(self.prefs.shortcuts, false, move || {
-            repaint.request_repaint()
-        })?;
+    pub(in crate::desktop) fn register_global_keys(&mut self) -> Result<platform::Hotkeys> {
+        let capture = platform::Hotkeys::register_custom(self.prefs.shortcuts, false, || {})?;
         if !self.opaque && self.overlay_key.is_none() {
-            self.overlay_key = Some(self.register_game_key(&ctx)?);
+            self.overlay_key = Some(self.register_game_key()?);
         }
         Ok(capture)
     }
 
-    pub(in crate::desktop) fn restore_game_key(&mut self, ctx: &egui::Context) {
+    pub(in crate::desktop) fn restore_game_key(&mut self) {
         if self.prefs.game_shortcut && !self.opaque && self.overlay_key.is_none() {
-            match self.register_game_key(ctx) {
+            match self.register_game_key() {
                 Ok(key) => self.overlay_key = Some(key),
                 Err(error) => self.fail(error.context(
                     "Game shortcut unavailable. Change it in Settings → Keyboard shortcuts.",
@@ -205,9 +218,9 @@ impl Desktop {
         }
     }
 
-    fn set_game_key(&mut self, ctx: &egui::Context, enabled: bool) -> Result<()> {
+    fn set_game_key(&mut self, enabled: bool) -> Result<()> {
         let registration = if enabled && self.overlay_key.is_none() {
-            Some(self.register_game_key(ctx)?)
+            Some(self.register_game_key()?)
         } else {
             None
         };
@@ -228,43 +241,70 @@ impl Desktop {
         Ok(())
     }
 
-    pub(in crate::desktop) fn game_key_control(&mut self, ui: &mut Ui) {
+    pub(in crate::desktop) fn game_key_control(&mut self, cx: &mut ViewContext<Self>) -> Div {
         let lang = self.prefs.language;
+        let p = colors(cx);
         let key = self.prefs.shortcuts.overlay;
-        let mut enabled = self.prefs.game_shortcut;
-        let label = format!("{}  ·  {key}", lang.text("Game shortcut"));
-        if choice(ui,&label,lang.text("Press in the focused game to show FPS. Press again to stop. Works while minimized and remembers this shortcut on launch."),&mut enabled)
-            && let Err(error)=self.set_game_key(ui.ctx(),enabled){
-            self.fail(error);
-        }
+        let mut controls = col()
+            .child(toggle(
+                "shortcut-monitor",
+                format!("{}  ·  {key}", lang.text("Game shortcut")),
+                self.prefs.game_shortcut,
+                !self.opaque,
+                cx,
+                |app, enabled| {
+                    if let Err(error) = app.set_game_key(enabled) {
+                        app.fail(error);
+                    }
+                },
+            ))
+            .child(label(
+                lang.text("Press in the focused game to show FPS. Press again to stop. Works while minimized and remembers this shortcut on launch."),
+                12., p.muted,
+            ));
         if self.prefs.game_shortcut {
             if self.overlay_key.is_none() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(colors(ui).gold, lang.text("Shortcut unavailable"));
-                    if ui.small_button(lang.text("Retry")).clicked() {
-                        self.restore_game_key(ui.ctx());
-                    }
-                });
+                controls = controls.child(
+                    row()
+                        .child(label(lang.text("Shortcut unavailable"), 13., p.gold))
+                        .child(button(
+                            "shortcut-retry",
+                            lang.text("Retry"),
+                            false,
+                            true,
+                            cx,
+                            Self::restore_game_key,
+                        )),
+                );
             } else if let Some(pid) = self.live.quick_pid {
-                ui.horizontal_wrapped(|ui| {
-                    badge(
-                        ui,
-                        &format!("{}  ·  PID {pid}", lang.text("Monitoring")),
-                        colors(ui).trace,
-                    );
-                    if ui.small_button(lang.text("Stop monitoring")).clicked() {
-                        self.live.stop_game_monitor();
-                    }
-                });
+                controls = controls.child(
+                    row()
+                        .flex_wrap()
+                        .child(label(
+                            format!("{}  ·  PID {pid}", lang.text("Monitoring")),
+                            13.,
+                            p.green,
+                        ))
+                        .child(button(
+                            "shortcut-stop",
+                            lang.text("Stop monitoring"),
+                            false,
+                            true,
+                            cx,
+                            |app| app.live.stop_game_monitor(),
+                        )),
+                );
             } else if !self.live.busy() {
-                small(
-                    ui,
+                controls = controls.child(label(
                     lang.text(
                         "Ready for a game. No recording is saved. Use windowed or borderless mode.",
                     ),
-                );
+                    12.,
+                    p.muted,
+                ));
             }
         }
+        controls
     }
 }
 
@@ -362,6 +402,165 @@ mod tests {
         app.overlay_with(false, |_| panic!("recording"));
         assert!(!app.live.show_hud());
         assert!(!app.live.active.as_ref().unwrap().stopping);
+    }
+
+    /// The monitor of the game shortcut over a replay, as no test opens a live trace.
+    fn shortcut_monitor(mut app: Desktop) -> Desktop {
+        app.overlay_with(false, |app| {
+            let plan = app.live.game_monitor_plan(&app.prefs, 4321)?;
+            let mut stand_in = plan.clone();
+            stand_in.source = Source::Replay;
+            app.live.begin(stand_in)?;
+            app.live.active.as_mut().unwrap().plan = plan;
+            Ok(4321)
+        });
+        app
+    }
+
+    fn recording_behind(app: &mut Desktop) -> Plan {
+        app.record_monitor();
+        app.advance_capture();
+        let (_, plan) = app.live.countdown.as_ref().expect("the recording is armed");
+        let plan = plan.clone();
+        app.live.stop();
+        plan
+    }
+
+    #[test]
+    fn a_recording_from_the_shortcut_monitor_takes_every_recording_setting() {
+        let temp = tempfile::tempdir().unwrap();
+        let console = temp.path().join("PresentMon.exe");
+        std::fs::write(&console, b"offline fixture").unwrap();
+        for source in [Source::Native, Source::PresentMon, Source::Replay] {
+            let mut app = enabled();
+            app.prefs.source = source;
+            app.prefs.presentmon = Some(console.clone());
+            app.prefs.recordings = temp.path().to_owned();
+            app.prefs.delay_s = 60;
+            app.prefs.duration_s = 45;
+            app.prefs.pc_latency = true;
+            app.prefs.capture_sounds = true;
+            app.prefs.attach_system = true;
+            app.prefs.show_hud_recording = true;
+            app.live.obs_enabled = true;
+            app.live.logical_cpu = true;
+            let mut app = shortcut_monitor(app);
+            let plan = recording_behind(&mut app);
+            assert!(plan.saves() && plan.pid == 4321, "{source:?}");
+            assert!(plan.sounds && plan.attach_system && plan.obs && plan.allow_hud);
+            assert!(plan.sensors.is_some_and(|sources| sources.logical_cpu));
+            assert_eq!(plan.duration, Duration::from_secs(45));
+            assert_eq!(plan.directory, temp.path());
+            // An example replay in the form is no source for a recording.
+            if source == Source::PresentMon {
+                assert!(plan.source == Source::PresentMon && plan.pc_latency);
+                assert_eq!(plan.path.as_ref(), Some(&console));
+            } else {
+                assert!(plan.source == Source::Native && plan.path.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_console_refuses_the_recording_and_keeps_the_monitor() {
+        let mut app = enabled();
+        app.prefs.source = Source::PresentMon;
+        app.prefs.capture_sounds = true;
+        for console in [None, Some(PathBuf::from("no-such-folder/PresentMon.exe"))] {
+            app.prefs.presentmon = console;
+            app = shortcut_monitor(app);
+            app.record_monitor();
+            assert!(app.live.can_record_monitor() && app.live.show_hud());
+            assert!(!app.live.switching() && app.notice.as_ref().unwrap().error);
+            assert_eq!(app.live.alert.take().unwrap().title, "Not recording");
+            assert_eq!(alert::PLAYED.take().len(), 1);
+            app.live.stop();
+            app.advance_capture();
+        }
+    }
+
+    #[test]
+    fn the_capture_key_records_the_monitor_even_if_it_is_enabled_later() {
+        let mut app = shortcut_monitor(enabled());
+        assert!(app.hotkeys.is_none() && app.live.record_from_monitor);
+        app.capture_shortcut();
+        assert!(app.live.switching());
+    }
+
+    #[test]
+    fn the_hud_stays_on_the_chosen_display_until_following_is_switched_on() {
+        use crate::overlay::monitors::simulated::monitor;
+        let other = monitor("Other", [-1920, 0], [1920, 1080], 1.).choice();
+        let corner = Some([0, 0]);
+        let target = |app: &mut Desktop| {
+            app.advance_capture();
+            app.live.active.as_mut().unwrap().fullscreen_corner = corner;
+            app.live.hud_target()
+        };
+        let mut app = enabled();
+        app.prefs.layout.monitor = Some(other.clone());
+        let mut app = shortcut_monitor(app);
+        assert_eq!(target(&mut app), None);
+        assert!(!app.live.follow_display);
+        app.live.follow_game(true);
+        assert_eq!(target(&mut app), corner);
+
+        // Without a named display the switch turns on by itself, and shows it.
+        let mut app = shortcut_monitor(enabled());
+        assert_eq!(target(&mut app), corner);
+        assert!(app.live.follow_display);
+        app.prefs.layout.monitor = Some(other);
+        assert_eq!(target(&mut app), None);
+        app.prefs.layout.monitor = None;
+        app.live.follow_game(false);
+        assert_eq!(target(&mut app), None);
+        // The next monitor of the same session keeps that choice.
+        app.live.stop();
+        app.advance_capture();
+        let mut app = shortcut_monitor(app);
+        assert_eq!(target(&mut app), None);
+
+        // A monitor started by hand stays where the layout puts it.
+        let mut app = shortcut_monitor(enabled());
+        app.live.active.as_mut().unwrap().plan.from_shortcut = false;
+        assert_eq!(target(&mut app), None);
+    }
+
+    #[test]
+    fn the_hud_keeps_the_display_of_the_game_through_its_recording() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = enabled();
+        app.prefs.recordings = temp.path().to_owned();
+        app.prefs.show_hud_recording = true;
+        app.prefs.delay_s = 60;
+        let mut app = shortcut_monitor(app);
+        let mut plan = recording_behind(&mut app);
+        plan.source = Source::Replay;
+        app.live.begin(plan).unwrap();
+        app.live.hud = true;
+        app.advance_capture();
+        app.live.active.as_mut().unwrap().fullscreen_corner = Some([2560, 0]);
+        assert!(app.live.quick_pid.is_none() && app.live.show_hud());
+        assert_eq!(app.live.hud_target(), Some([2560, 0]));
+    }
+
+    #[test]
+    fn a_return_to_the_game_that_never_comes_leaves_no_hud_switched_on() {
+        let mut app = enabled();
+        let waiting = |app: &mut Desktop| {
+            app.live.hud = true;
+            app.live.resume_game = Some(Resume {
+                pid: 123,
+                alive: Box::new(|| true),
+            });
+        };
+        waiting(&mut app);
+        app.live.countdown = Some((Instant::now(), app.live.options(&app.prefs, 123)));
+        app.live.stop();
+        assert!(app.live.resume_game.is_none() && !app.live.hud);
+        waiting(&mut app);
+        app.capture_failure(anyhow::anyhow!("no frames"), false);
+        assert!(app.live.resume_game.is_none() && !app.live.hud);
     }
 
     #[test]

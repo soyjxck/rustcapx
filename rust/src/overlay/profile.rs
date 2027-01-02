@@ -196,6 +196,7 @@ fn metric(name: &str) -> Option<Metric> {
     use Metric::*;
     Some(match name {
         "CaptureTimer" => Capture,
+        // The HUD has no averages. The review in the desktop says that they become live rows.
         "Framerate" | "OnlineAverage" => Fps,
         "Frametime" | "OnlineFrameTimeAverage" => FrameTime,
         "OnlineP1" => P1,

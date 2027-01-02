@@ -341,6 +341,28 @@ fn a_whole_capture_becomes_a_recording() {
 }
 
 #[test]
+fn a_game_that_stops_presenting_before_the_end_is_reported() {
+    // Frames for one second, then nothing for the second half of the window.
+    let session = Script::new(steady(1)).play(job()).unwrap();
+    assert_eq!(session.runs[0].frames.last().unwrap().time_s, 0.995);
+    assert_eq!(session.metadata["capture"]["end"], "complete");
+    assert_eq!(session.metadata["capture"]["covered_s"], 2.0);
+    assert_eq!(
+        session.warnings,
+        [
+            "No frame came in the last 1.0 of 2.0 s. The results do not include this time, even if \
+          the game froze."
+        ]
+    );
+
+    // The same freeze goes on when the user gives up.
+    let mut script = Script::new(steady(1));
+    script.stops = Some(at(1_800.0));
+    let session = script.play(job()).unwrap();
+    assert!(session.warnings[0].starts_with("No frame came in the last 0.8 of 1.8 s."));
+}
+
+#[test]
 fn the_order_in_which_etw_delivers_changes_nothing() {
     let written = steady(2);
     let expected = Script::new(written.clone()).play(job()).unwrap();
@@ -1013,6 +1035,39 @@ fn a_recording_is_handed_over_once() {
 }
 
 #[test]
+fn a_preview_shows_the_frames_of_a_process_that_retries_each_one() {
+    for monitors in [false, true] {
+        let mut recorder = Recorder::new(PID, 1_000_000, Providers::BOTH);
+        if monitors {
+            recorder.ledger.keep_recent(20_000);
+        }
+        let recorder = Arc::new(Mutex::new(recorder));
+        let host = Frozen {
+            is_over: false,
+            gone: Arc::default(),
+        };
+        let worker = Worker::run(host, || NOON, Arc::clone(&recorder), job()).unwrap();
+        for frame in 0..90 {
+            for attempt in 0..=500 {
+                let ms = 10.0 * f64::from(frame) + 0.015 * f64::from(attempt);
+                let result = if attempt == 500 { OK } else { STILL_DRAWING };
+                deliver(
+                    &recorder,
+                    &[
+                        begins(1, A, DO_NOT_WAIT, ms),
+                        returns(1, result, ms + 0.005),
+                    ],
+                );
+            }
+        }
+        let run = worker.preview().unwrap();
+        assert_eq!(run.frames.len(), 90);
+        assert!(run.frames[1..].iter().all(|f| f.present_ms == Some(10.0)));
+        assert_eq!(run.extras["still_drawing_presents"], 45_000);
+    }
+}
+
+#[test]
 fn a_dropped_capture_is_over_before_the_drop_returns() {
     let (worker, recorder, gone) = launch();
     deliver(&recorder, &steady(1));
@@ -1033,6 +1088,29 @@ fn a_failed_capture_has_no_preview_left() {
     assert!(error.contains("not laid out as published"), "{error}");
     assert!(worker.preview().is_none());
     assert!(worker.try_finish().is_none());
+}
+
+#[test]
+fn a_session_tells_which_process_it_belongs_to() {
+    for (name, owner) in [
+        ("RustCapX-DXGI-4711-1", Some(4711)),
+        ("RustCapX-DXGI-4711-20", Some(4711)),
+        // What PresentMon is told to call its session.
+        ("RustCapX-4711-19b6a3f0c2d-0", Some(4711)),
+        // Others are left alone, however similar they look.
+        ("RustCapX-DXGI-4711", None),
+        ("RustCapX-DXGI-4711-1-copy", None),
+        ("RustCapX-DXGI--1", None),
+        ("RustCapX-DXGI-+4711-1", None),
+        ("RustCapX-DXGI-47110000000-1", None),
+        ("RustCapX-4711-time-0", None),
+        ("My RustCapX-DXGI-4711-1", None),
+        ("rustcapx", None),
+        ("NT Kernel Logger", None),
+        ("", None),
+    ] {
+        assert_eq!(session_owner(name), owner, "{name}");
+    }
 }
 
 /// These are refused before Windows is asked for anything.

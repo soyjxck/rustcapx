@@ -15,11 +15,11 @@ use windows_sys::Win32::{
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, HWND_TOPMOST, IsIconic,
-        IsWindowVisible, MA_NOACTIVATE, RegisterClassW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_SHOWWINDOW, SetWindowPos, ULW_ALPHA, UpdateLayeredWindow, WM_CLOSE, WM_MOUSEACTIVATE,
-        WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, HTTRANSPARENT,
+        HWND_TOPMOST, IsIconic, IsWindowVisible, MA_NOACTIVATE, RegisterClassW, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, ULW_ALPHA, UpdateLayeredWindow,
+        WM_CLOSE, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     },
 };
 use windows_sys::core::w;
@@ -44,9 +44,18 @@ unsafe extern "system" fn message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     }
 }
 
+/// The window that has the focus. Only good for noticing a switch: it can be gone by now, and is 0
+/// while none has it.
+pub(super) fn foreground() -> isize {
+    // SAFETY: takes nothing and only returns a borrowed handle.
+    unsafe { GetForegroundWindow() as isize }
+}
+
 pub(super) struct Surface {
     hwnd: HWND,
     bitmap: Option<Bitmap>,
+    /// Where Windows shows the pixels of the bitmap.
+    shown_at: Option<[i32; 2]>,
     visible: bool,
 }
 
@@ -102,6 +111,7 @@ impl Surface {
         Ok(Self {
             hwnd,
             bitmap: None,
+            shown_at: None,
             visible: false,
         })
     }
@@ -124,9 +134,15 @@ impl Surface {
             .is_none_or(|bitmap| bitmap.size != size)
         {
             self.bitmap = Some(Bitmap::new(size).context("Allocating the HUD surface")?);
+            self.shown_at = None;
         }
         let bitmap = self.bitmap.as_mut().context("Missing HUD surface")?;
-        bitmap.copy(frame.pixels);
+        let is_new = bitmap.copy(frame.pixels);
+        if !is_new && !lift && self.shown_at == Some([x, y]) {
+            // Another update would make Windows compose the same picture over the game again.
+            return Ok(());
+        }
+        self.shown_at = None;
         let extent = SIZE {
             cx: size[0] as i32,
             cy: size[1] as i32,
@@ -164,6 +180,7 @@ impl Surface {
                 self.visible = true;
             }
         }
+        self.shown_at = Some([x, y]);
         Ok(())
     }
 }
@@ -190,11 +207,15 @@ fn checked_size(frame: HudFrame<'_>) -> Result<[u32; 2]> {
     Ok(size)
 }
 
-fn bgra(rgba: &[u8], dst: &mut [[u8; 4]]) {
+/// Returns whether any pixel changed.
+fn bgra(rgba: &[u8], dst: &mut [[u8; 4]]) -> bool {
     assert_eq!(rgba.len(), dst.len() * 4);
+    let mut changed = false;
     for (out, &[r, g, b, a]) in dst.iter_mut().zip(rgba.as_chunks::<4>().0) {
+        changed |= *out != [b, g, r, a];
         *out = [b, g, r, a];
     }
+    changed
 }
 
 struct Bitmap {
@@ -254,13 +275,14 @@ impl Bitmap {
         Ok(bitmap)
     }
 
-    fn copy(&mut self, rgba: &[u8]) {
+    /// Returns whether the picture differs from the one before.
+    fn copy(&mut self, rgba: &[u8]) -> bool {
         let count = (self.size[0] * self.size[1]) as usize;
         // SAFETY: the bounded allocation holds exactly count consecutive BGRA pixels. Finish
         // any batched GDI work before writing. No GDI call can access it during this borrow.
         unsafe {
             GdiFlush();
-            bgra(rgba, std::slice::from_raw_parts_mut(self.pixels, count));
+            bgra(rgba, std::slice::from_raw_parts_mut(self.pixels, count))
         }
     }
 }
@@ -286,6 +308,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_popup_is_topmost_click_through_and_cannot_activate() {
+        for required in [
+            WS_EX_LAYERED,
+            WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW,
+            WS_EX_TRANSPARENT,
+            WS_EX_TOPMOST,
+        ] {
+            assert_eq!(STYLES & required, required);
+        }
+    }
+
+    #[test]
     fn rows_are_top_down_and_alpha_is_not_multiplied_twice() {
         let mut pixels = [[0; 4]; 4];
         bgra(
@@ -303,6 +338,17 @@ mod tests {
                 [255, 220, 220, 255]
             ]
         );
+    }
+
+    #[test]
+    fn only_a_pixel_of_another_color_makes_a_new_picture() {
+        let mut pixels = [[0; 4]; 2];
+        let picture = [11, 14, 20, 214, 0, 0, 0, 0];
+        assert!(bgra(&picture, &mut pixels));
+        assert!(!bgra(&picture, &mut pixels));
+        // Red and blue change places on the way.
+        assert!(bgra(&[20, 14, 11, 214, 0, 0, 0, 0], &mut pixels));
+        assert!(bgra(&[20, 14, 11, 214, 0, 0, 0, 1], &mut pixels));
     }
 
     #[test]

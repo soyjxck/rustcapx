@@ -163,8 +163,8 @@
             </g>
           </svg>
         </div>
-        <a class="release" href="https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1"
-          ><strong>v0.5.1 beta</strong><span></span>Release notes
+        <a class="release" href="https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0"
+          ><strong>v0.6.0 beta</strong><span></span>Release notes
           <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
             <path
               d="m6 4 4 4-4 4"
@@ -186,8 +186,8 @@
         <div class="actions">
           <a
             class="button primary"
-            href="https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1"
-            aria-label="Download for Windows x64, RustCapX 0.5.1 beta on GitHub"
+            href="https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0"
+            aria-label="Download for Windows x64, RustCapX 0.6.0 beta on GitHub"
           >
             <svg width="17" height="17" viewBox="0 0 17 17" fill="currentColor" aria-hidden="true">
               <path d="M0 0h8v8H0zm9 0h8v8H9zM0 9h8v8H0zm9 0h8v8H9z" />
@@ -202,21 +202,21 @@
           <a
             href="media/analysis-dark.png"
             class="glass screen"
-            aria-label="Open the full-size RustCapX Analysis screenshot"
+            aria-label="Open the full-size RustCapX 0.6.0 Analysis screenshot"
           >
             <span class="window"
               ><img
                 src="media/analysis-dark.png"
-                width="1625"
-                height="1065"
+                width="1300"
+                height="852"
                 fetchpriority="high"
                 alt="RustCapX Analysis shows six frame time spikes in the Harbor flythrough sample, which averaged 125.4 FPS."
             /></span>
           </a>
           <figcaption>
             <div class="preview-note">
-              <strong>Frame analysis</strong>
-              <span>Try the built-in Harbor flythrough sample without opening a game.</span>
+              <strong>RustCapX 0.6.0 beta · GPUI</strong>
+              <span>Harbor flythrough, a synthetic run in Analysis.</span>
             </div>
             <div class="themes" role="group" aria-label="App screenshot theme" hidden>
               <button aria-pressed="true" data-theme="dark">
@@ -303,11 +303,12 @@
           <li>
             <h3>Open RustCapX</h3>
             <p>
-              <a href="https://github.com/soyjxck/rustcapx/releases/tag/v0.5.1"
+              <a href="https://github.com/soyjxck/rustcapx/releases/tag/v0.6.0"
                 >Download the Windows x64 ZIP</a
               >
-              and follow the verification steps on GitHub. Extract the entire archive to a folder you can
-              write to, then run <code>rustcapx.exe</code>. Windows may warn you about an unknown publisher.
+              and its detached project signature (<code>.zip.sig</code>). Verify the ZIP using the release
+              instructions. The Windows executables are unsigned, so you may see an unknown publisher warning.
+              Extract the entire ZIP to a fresh, writable folder and run <code>rustcapx.exe</code>.
             </p>
           </li>
           <li>
@@ -322,16 +323,18 @@
               Show the overlay <span><kbd>Alt</kbd> + <kbd>O</kbd></span>
             </h3>
             <p>
-              Leave RustCapX open or minimized. Switch to a windowed or borderless game and press Alt+O to
-              start monitoring. Press it again to stop. Monitoring alone doesn’t save a file.
+              Live monitoring needs
+              <a href="https://github.com/soyjxck/rustcapx/blob/main/rust/README.md#windows-trace-permissions">Windows trace permissions</a>.
+              With RustCapX open or minimized, focus a windowed or borderless game and press Alt+O to
+              start monitoring. Monitoring alone doesn’t save a file.
             </p>
           </li>
           <li>
             <h3>Record a run <kbd>F11</kbd></h3>
             <p>
-              Press F11 to start recording. By default, RustCapX hides the overlay and records for 20 seconds.
-              Press F11 again to stop early. Open the run in <strong>Library</strong> to inspect your frame
-              times.
+              Press F11 while monitoring to record for 20 seconds with the overlay hidden by default. Press
+              F11 again to finish early. If monitoring resumes, press Alt+O to stop it. Open the saved run
+              in <strong>Library</strong> to inspect your frame times.
             </p>
           </li>
         </ol>
@@ -374,7 +377,7 @@
           <details>
             <summary>Does changing the target FPS limit my game?</summary>
             <p>
-              No. The target in Analysis sets a reference line on the chart. RustCapX can request a frame rate
+              No. <strong>Target FPS</strong> in Analysis sets a reference line on the chart. RustCapX can request a frame rate
               limit when launching some Source, Godot and DXVK games. See
               <a href="https://github.com/soyjxck/rustcapx/blob/main/rust/README.md#limit-a-compatible-game"
                 >supported launch options</a

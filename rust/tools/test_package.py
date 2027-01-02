@@ -62,14 +62,6 @@ class VersionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 package.check_version(name, block, "0.1.0")
 
-    def test_fallback_artwork_is_rejected_even_after_other_pngs(self):
-        signature = b"\x89PNG\r\n\x1a\n"
-        art = signature + bytes(17_166 - len(signature))
-        with mock.patch.object(package, "EFRAME_ICON", package.sha(art)):
-            package.check_fallback_icon("test", signature + b"other")
-            with self.assertRaisesRegex(ValueError, "fallback icon"):
-                package.check_fallback_icon("test", signature + b"other" + art + b"trailing")
-
     def test_product_and_file_have_to_carry_the_names_of_rustcapx(self):
         name = "rustcapx-cli.exe"
         for reason, *texts in (("missing RustCapX", "CapFrameX Rust", name),
@@ -79,9 +71,9 @@ class VersionTests(unittest.TestCase):
                 package.check_version(name, version_block(1, *texts), "0.2.0")
 
 
-def program(name, content=b"", *, libraries=(b"KERNEL32.dll",)):
+def program(name, content=b"", *, libraries=(b"KERNEL32.dll",), size=1004):
     """The header fields that the checks read. Signing has to fill up this odd size."""
-    data = bytearray(1004)
+    data = bytearray(size)
     data[:2] = b"MZ"
     struct.pack_into("<I", data, 0x3C, PE)
     data[PE:PE+6] = b"PE\0\0\x64\x86"
@@ -183,11 +175,10 @@ def write_package(folder, kind, programs, publisher, late=None, *, omit_notice=N
                                  b"example\t1.0.0\tMIT\tLICENSE\n")
     texts = [(package.ROOT / name).read_bytes() for name in package.PORTABLE_NOTICES if name != omit_notice]
     files["THIRD-PARTY-LICENSES.txt"] = b"\n" + b"\n".join(texts) + b"\n" + package.MISSING.encode() + b"\nnone\n"
-    files["THIRD-PARTY-LICENSES.txt"] += (package.EFRAME_CHANGE + "\n").encode()
     files["THIRD-PARTY-LICENSES.txt"] += (package.ROOT / "rust/fonts/OFL-HostGrotesk.txt").read_bytes()
     lines = [f"RustCapX 9.9.9, {kind} preview", f"Source fingerprint: {FINGERPRINT}",
              "Target: x86_64-pc-windows-msvc, release profile, static C runtime",
-             f"Authenticode publisher: {publisher}", package.EFRAME_CHANGE,
+             f"Authenticode publisher: {publisher}",
              *(f"{image_hash(data)}  {name}" for name, data in UNSIGNED.items())]
     files["BUILD-INFO.txt"] = "\n".join(lines).encode()
     files["SHA256SUMS.txt"] = "\n".join(
@@ -205,6 +196,10 @@ class PackageTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(prefix="rustcapx-", ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
+        # These synthetic signing cases exercise the legacy registry-only path.
+        lock = self.folder / "Cargo.lock"
+        lock.write_text('[[package]]\nname = "rustcapx"\nversion = "9.9.9"\n', "utf-8")
+        self.enterContext(mock.patch.dict(package.DOCUMENTS, {"Cargo.lock": lock}))
         # Icons and version resources are not the subject here. Windows is only asked where a test
         # expects it, so a wrong package that gets as far as PowerShell fails the test.
         self.powershell = mock.Mock(side_effect=AssertionError("PowerShell was started"))
@@ -243,6 +238,14 @@ class PackageTest(unittest.TestCase):
 
 class Modes(PackageTest):
     """The caller decides what has to be proven. A package cannot talk the check into less."""
+
+    @mock.patch.object(package, "windows_inventory", return_value={})
+    def test_gpui_lock_cannot_use_legacy_notices_or_reach_publisher_checks(self, _inventory):
+        package.DOCUMENTS["Cargo.lock"].write_bytes((package.ROOT / "Cargo.lock").read_bytes())
+        for kind, programs, publisher in (("unsigned", UNSIGNED, None), ("signed", SIGNED, PUBLISHER)):
+            path = write_package(self.folder, kind, programs, publisher or "none")
+            self.refuse("GPUI packaging is blocked", path, publisher)
+        self.powershell.assert_not_called()
 
     def test_upstream_notices_are_required_even_with_recomputed_checksums(self):
         self.assertEqual(len(package.FILES), 15)

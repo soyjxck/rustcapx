@@ -14,7 +14,8 @@
 //! A run is prepared once per revision and timing: its intervals are sorted, summed up and indexed.
 //! From then on a pixel column costs a few steps however long the run is, and the number of columns
 //! in a plot has a limit. Frames that share a column become their average and a band from the
-//! fastest to the slowest of them, so that a spike of a single frame is never lost.
+//! fastest to the slowest of them, so that a spike of a single frame is never lost. The moving
+//! average is indexed once more for the length of its window, so that no drop of it is lost either.
 //!
 //! # Axes
 //!
@@ -28,43 +29,42 @@
 
 use crate::analysis;
 use crate::model::{Run, Timing};
-use egui::emath::GuiRounding as _;
-use egui::text::{LayoutJob, TextWrapping};
-use egui::{
-    Align2, Color32, CursorIcon, DragValue, FontId, Galley, LayerId, Mesh, Order, Painter,
-    PointerButton, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
-    WidgetInfo, WidgetType, pos2, vec2,
-};
 use std::ops::Range;
-use std::sync::Arc;
 
-use crate::palette::{DARK, colors, for_painter};
+use super::{Desktop, Language, note, report::fingerprint, wrap};
+use crate::{
+    desktop::ui::*,
+    plots::{self, Chart, Gesture},
+};
+use gpui::{
+    App, Bounds, Context, Div, HitboxBehavior, Hsla, Pixels, Window, canvas, fill, point,
+    prelude::*, size,
+};
+use std::{
+    cell::{Cell, Ref, RefCell},
+    rc::Rc,
+};
 
-/// The colors of the runs on a dark and on a light page, after the two that the page has itself,
-/// trace and alternate. Curves cross each other, so any two of the first five should be far apart,
-/// for color-blind readers too. No eight colors manage that; the others only differ clearly from
-/// their neighbours in the list. The gold of a light page is made for text and too close to its
-/// alternate, so the runs have a brighter one.
-const ON_DARK: [Color32; 6] = [
-    DARK.gold,
-    Color32::from_rgb(255, 110, 199),
-    Color32::from_rgb(31, 210, 199),
-    Color32::from_rgb(61, 134, 255),
-    Color32::from_rgb(232, 112, 58),
-    Color32::from_rgb(180, 220, 98),
-];
-const ON_LIGHT: [Color32; 6] = [
-    Color32::from_rgb(182, 116, 0),
-    Color32::from_rgb(216, 68, 202),
-    Color32::from_rgb(86, 50, 150),
-    Color32::from_rgb(30, 74, 246),
-    Color32::from_rgb(174, 40, 0),
-    Color32::from_rgb(28, 152, 94),
-];
+const COLORS: usize = 8;
 
-/// How many runs have a color of their own.
-const COLORS: usize = 2 + ON_DARK.len();
+/// A symbol distinguishes runs that share an ink after the first eight.
+fn symbol(slot: usize) -> &'static str {
+    ["●", "■", "◆", "✚"][(slot / COLORS) % 4]
+}
 
+fn color(slot: usize, p: Palette) -> Hsla {
+    // All of them stand out from the accent without their hue as well, unlike the gold of the page.
+    let extras = if p.bg.l < p.text.l {
+        [0xf5b54a, 0xff6ec7, 0x1fd2c7, 0x3d86ff, 0xe8703a, 0xa4cd52]
+    } else {
+        [0x805000, 0xd844ca, 0x563296, 0x1e4af6, 0xae2800, 0x1c985e]
+    };
+    match slot % COLORS {
+        0 => p.accent,
+        1 => p.blue,
+        index => gpui::rgb(extras[index - 2]).into(),
+    }
+}
 /// The most columns that all curves of a plot have together. A screen shows no more, and each of
 /// them is painted anew in every pass.
 const MAX_COLUMNS: usize = 16_000;
@@ -78,9 +78,6 @@ const READOUT_ROWS: usize = 12;
 /// How far a run can be moved along the time axis.
 const MAX_OFFSET_S: f64 = 3600.0;
 
-/// How far outside of the plot a point still keeps its place. Beyond, only the direction matters.
-const FAR: f32 = 6000.0;
-
 /// The lowest and the highest of some values.
 type Span = (f64, f64);
 
@@ -92,7 +89,7 @@ fn widened(a: Span, b: Span) -> Span {
 }
 
 /// What the user chose, and the runs as they are drawn. Keep it as long as the page exists.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Curves {
     options: Options,
     tracks: Vec<Track>,
@@ -100,22 +97,12 @@ pub struct Curves {
     source: Option<(u64, Timing, usize)>,
     /// The visible part of the time axis and of the percentile axis, None for all of it.
     zoom: [Option<Span>; 2],
-    /// Where on the axis a drag began.
-    drag: Option<f64>,
+    gesture: Gesture,
+    focus: Rc<Cell<Option<usize>>>,
     /// The run that was clicked last in the legend, and which runs were hidden before.
     last_click: Option<(usize, Vec<bool>)>,
-    scene: Option<Scene>,
+    scene: Rc<RefCell<Option<Scene>>>,
 }
-
-/// Draws the graphs of `runs` with their controls and a legend, as wide as the layout allows.
-///
-/// `runs` holds a name and the data of every run. `revision` has to change with the list and with
-/// any name in it. A new revision and another `timing` prepare the runs again, but whether a run is
-/// hidden, its offset and its color stay with its name.
-pub fn show(ui: &mut Ui, state: &mut Curves, runs: &[(&str, &Run)], timing: Timing, revision: u64) {
-    ui.push_id("curves", |ui| state.show(ui, runs, timing, revision));
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum View {
     #[default]
@@ -152,7 +139,8 @@ impl View {
                  average and the band reaches from the slowest to the fastest."
             }
             Self::Trend => {
-                "Frames divided by the time they took, in a window that moves along the run."
+                "Frames divided by the time they took, in a window that moves along the run. Where \
+                 the rate changes within a pixel, the band reaches from the lowest to the highest."
             }
         }
     }
@@ -243,22 +231,23 @@ impl Options {
 }
 
 /// A run and what the user set for it.
+#[derive(Clone)]
 struct Track {
     name: String,
-    /// How many runs with the same name come before this one.
-    twin: usize,
+    /// The [`fingerprint`] of the recording. Several captures of a game can have one name.
+    recording: u64,
     /// The place in the palette. A run keeps it while others come and go.
     slot: usize,
     hidden: bool,
     offset_s: f64,
     /// None until the run is prepared.
-    series: Option<Series>,
+    series: Option<Rc<Series>>,
 }
 
 impl Track {
     /// The data to draw, unless the run is hidden, has none or is not prepared yet.
     fn shown(&self) -> Option<&Series> {
-        let series = self.series.as_ref()?;
+        let series = self.series.as_deref()?;
         (!self.hidden && !series.samples.is_empty()).then_some(series)
     }
 
@@ -267,50 +256,64 @@ impl Track {
     }
 
     /// The second line of the tooltip in the legend.
-    fn facts(&self) -> String {
+    fn facts(&self, lang: Language) -> String {
         let Some(series) = &self.series else {
-            return "Not prepared yet".to_owned();
+            return lang.text("Not prepared yet").to_owned();
         };
         let Some((first, last)) = series.extent() else {
-            return "No intervals in this timing mode".to_owned();
+            return lang.text("No intervals in this timing mode.").to_owned();
         };
         let frames = number(series.samples.len() as f64, 0);
         let length = last - first;
-        format!("{frames} frames, {}", time_text(length, clock(length), 1))
+        lang.message(
+            "{} frames, {}",
+            [frames, time_text(length, clock(length), 1)],
+        )
     }
 }
 
-/// The tracks for a new list of names. A run that was there before keeps what the user set and its
-/// color, wherever it is in the list now. The others take the first colors that are free.
-fn adopt<'a>(mut previous: Vec<Track>, names: impl IntoIterator<Item = &'a str>) -> Vec<Track> {
-    let mut tracks: Vec<Track> = Vec::new();
-    let mut added = Vec::new();
-    for name in names {
-        let twin = tracks.iter().filter(|track| track.name == name).count();
-        let known = previous
-            .iter()
-            .position(|track| track.name == name && track.twin == twin);
-        if let Some(index) = known {
-            tracks.push(Track {
-                series: None,
-                ..previous.swap_remove(index)
-            });
-        } else {
-            added.push(tracks.len());
-            tracks.push(Track {
-                name: name.to_owned(),
-                twin,
-                slot: usize::MAX,
-                hidden: false,
-                offset_s: 0.0,
-                series: None,
-            });
+/// The tracks for a new list of names and recordings. A recording that was there before keeps what
+/// the user set and its color, wherever it is in the list and whatever its name is now. The others
+/// take the first colors that are free.
+fn adopt<'a>(
+    mut previous: Vec<Track>,
+    runs: impl IntoIterator<Item = (&'a str, u64)>,
+) -> Vec<Track> {
+    let runs: Vec<(&str, u64)> = runs.into_iter().collect();
+    let mut known: Vec<Option<Track>> = runs.iter().map(|_| None).collect();
+    // A recording can be in the list twice. Then the names tell which one is meant.
+    for same_name in [true, false] {
+        for (found, &(name, recording)) in known.iter_mut().zip(&runs) {
+            if found.is_none() {
+                let is_it = |track: &Track| {
+                    track.recording == recording && (!same_name || track.name == name)
+                };
+                let index = previous.iter().position(is_it);
+                *found = index.map(|index| previous.remove(index));
+            }
         }
     }
-    for index in added {
-        let is_free = |slot: &usize| tracks.iter().all(|track| track.slot != *slot);
-        let free = (0..tracks.len()).find(is_free);
-        tracks[index].slot = free.unwrap_or(index);
+
+    let mut slots: Vec<usize> = known.iter().flatten().map(|track| track.slot).collect();
+    let mut tracks = Vec::with_capacity(runs.len());
+    for (known, (name, recording)) in known.into_iter().zip(runs) {
+        let (slot, hidden, offset_s) = known.map_or_else(
+            || {
+                let free = (0..slots.len()).find(|slot| !slots.contains(slot));
+                let slot = free.unwrap_or(slots.len());
+                slots.push(slot);
+                (slot, false, 0.0)
+            },
+            |track| (track.slot, track.hidden, track.offset_s),
+        );
+        tracks.push(Track {
+            name: name.to_owned(),
+            recording,
+            slot,
+            hidden,
+            offset_s,
+            series: None,
+        });
     }
     tracks
 }
@@ -328,9 +331,11 @@ fn isolate(tracks: &mut [Track], index: usize) {
 
 /// The intervals of a run, arranged so that a stretch of any length is summed up in a few steps.
 struct Series {
-    /// Seconds since the first frame of the run, and the length in ms of the interval that ends
-    /// there. In order of time.
+    /// Seconds since the first frame of the run, and the length of the interval in ms, by row. In
+    /// order of time.
     samples: Vec<Span>,
+    /// When each interval ends, in seconds. Its row can have the time of its start.
+    ends: Vec<f64>,
     /// How many ms the samples before each one took. One more entry holds the sum of all.
     elapsed: Vec<f64>,
     /// The intervals from the shortest to the longest.
@@ -338,6 +343,8 @@ struct Series {
     extremes: Extremes,
     /// The samples that come after a hole in the recording.
     gaps: Vec<usize>,
+    /// The turns of the moving average for the window that was in use last.
+    turns: RefCell<Option<Turns>>,
 }
 
 impl Series {
@@ -371,12 +378,22 @@ impl Series {
         }));
         let mut sorted: Vec<f64> = samples.iter().map(|sample| sample.1).collect();
         sorted.sort_unstable_by(f64::total_cmp);
+        let mut ends = Vec::with_capacity(samples.len());
+        let mut gaps = Vec::new();
+        for (index, placed) in analysis::place(&samples).enumerate() {
+            ends.push(placed.end_s);
+            if placed.after_hole {
+                gaps.push(index);
+            }
+        }
         Self {
             extremes: Extremes::new(&samples),
-            gaps: gaps(&samples),
             samples,
+            ends,
             elapsed,
             sorted,
+            gaps,
+            turns: RefCell::default(),
         }
     }
 
@@ -390,17 +407,10 @@ impl Series {
         self.gaps.binary_search(&index).is_err()
     }
 
-    /// The samples between two times, both included.
-    fn between(&self, from_s: f64, to_s: f64) -> Range<usize> {
-        let first = self.samples.partition_point(|sample| sample.0 < from_s);
-        let end = self.samples.partition_point(|sample| sample.0 <= to_s);
-        first..end.max(first)
-    }
-
     /// The samples within reach of a time, or the closest one if there are none and the line goes
     /// through there.
     fn near(&self, time_s: f64, reach_s: f64) -> Option<Range<usize>> {
-        let within = self.between(time_s - reach_s, time_s + reach_s);
+        let within = between(&self.samples, time_s - reach_s, time_s + reach_s);
         if !within.is_empty() {
             return Some(within);
         }
@@ -428,7 +438,7 @@ impl Series {
     /// The frames of a range for a plot with this many columns: one by one, or summed up by column
     /// where there are more of them.
     fn frames(&self, unit: Unit, range: Span, columns: usize) -> Vec<Mark> {
-        let inside = self.between(range.0, range.1);
+        let inside = between(&self.samples, range.0, range.1);
         if inside.len() <= columns {
             self.single_frames(unit, range, &inside)
         } else {
@@ -487,7 +497,8 @@ impl Series {
         marks
     }
 
-    /// The moving average of a range, once per column and at both ends of the run.
+    /// The moving average of a range, once per column and at both ends of the run, each time with
+    /// the lowest and the highest one around there.
     fn trend(&self, window_s: f64, (from_s, to_s): Span, columns: usize) -> Vec<Mark> {
         let Some((first_s, last_s)) = self.extent() else {
             return Vec::new();
@@ -504,16 +515,92 @@ impl Series {
             .chain(edges)
             .chain((end_s > start_s).then_some(end_s));
 
+        let turns = self.turns(window_s);
         let mut marks = Vec::with_capacity(columns + 2);
-        let mut joined = false;
+        let mut holes_before = None;
         for time_s in times {
-            let fps = self.rolling_fps(time_s, window_s);
-            if let Some(fps) = fps {
-                marks.push(Mark::point(time_s, fps, 1.0, joined));
-            }
-            joined = fps.is_some();
+            let around = between(
+                &turns.points,
+                time_s - 0.5 * width_s,
+                time_s + 0.5 * width_s,
+            );
+            let average = self.rolling_fps(time_s, window_s);
+            // In a hole, the closest time that has an average stands for the column.
+            let place = average.map(|fps| (time_s, fps));
+            let Some((x, value)) = place.or_else(|| turns.closest(&around, time_s)) else {
+                continue;
+            };
+            let (low, high) = widened((value, value), turns.range(&around));
+            let holes = self.holes_until(x);
+            marks.push(Mark {
+                x,
+                low,
+                value,
+                high,
+                weight: 1.0,
+                joined: holes_before == Some(holes),
+            });
+            holes_before = Some(holes);
         }
         marks
+    }
+
+    /// How many holes of the recording lie before a time.
+    fn holes_until(&self, time_s: f64) -> usize {
+        let next = self.ends.partition_point(|end_s| *end_s < time_s);
+        self.gaps.partition_point(|gap| *gap <= next)
+    }
+
+    /// The turns for a window of this length. They stay until another one is asked for.
+    fn turns(&self, window_s: f64) -> Ref<'_, Turns> {
+        let is_other = |turns: &Turns| turns.window_s != window_s;
+        if self.turns.borrow().as_ref().is_none_or(is_other) {
+            self.turns.replace(Some(self.find_turns(window_s)));
+        }
+        Ref::map(self.turns.borrow(), |turns| {
+            turns.as_ref().expect("they were found above")
+        })
+    }
+
+    /// One walk along the run.
+    fn find_turns(&self, window_s: f64) -> Turns {
+        let (first_s, last_s) = self.extent().unwrap_or(NOTHING);
+        // A frame begins where the one before it ends, except for the first one and those that
+        // come after a hole.
+        let firsts = std::iter::once(0).chain(self.gaps.iter().copied());
+        let begins = firsts.filter_map(|index| {
+            let end_s = self.ends.get(index)?;
+            Some(end_s - self.samples[index].1 / 1000.0)
+        });
+        let edges = self.ends.iter().copied().chain(begins);
+        let mut times: Vec<f64> = [0.5 * window_s, -0.5 * window_s]
+            .into_iter()
+            .flat_map(|by_s| edges.clone().map(move |edge_s| edge_s + by_s))
+            .filter(|time_s| (first_s..=last_s).contains(time_s))
+            .collect();
+        // Two long stretches are in order already, and this only merges them.
+        times.sort_by(f64::total_cmp);
+        let mut done = [0; 3];
+        let average = |time_s: f64| {
+            for (done, place_s) in done.iter_mut().zip(places(time_s, window_s)) {
+                while *done < self.ends.len() && self.ends[*done] < place_s {
+                    *done += 1;
+                }
+            }
+            Some((time_s, self.average(time_s, window_s, done)?))
+        };
+        let points: Vec<Span> = times.into_iter().filter_map(average).collect();
+        Turns {
+            window_s,
+            extremes: Extremes::new(&points),
+            points,
+        }
+    }
+
+    /// The lowest moving average at a turn between two times, infinite if there is none.
+    fn lowest(&self, window_s: f64, from_s: f64, to_s: f64) -> f64 {
+        let turns = self.turns(window_s);
+        turns.range(&between(&turns.points, from_s, to_s)).0
     }
 
     /// The average FPS in a window around a time. None outside of the run and in its holes.
@@ -521,31 +608,36 @@ impl Series {
     /// Frames that reach into the window count with the part inside. So a pause that is longer than
     /// the window has the low rate it deserves instead of none.
     fn rolling_fps(&self, time_s: f64, window_s: f64) -> Option<f64> {
+        let done = places(time_s, window_s)
+            .map(|place_s| self.ends.partition_point(|end_s| *end_s < place_s));
+        self.average(time_s, window_s, done)
+    }
+
+    /// [`Self::rolling_fps`] from the number of frames that are done at each of its [`places`].
+    fn average(&self, time_s: f64, window_s: f64, done: [usize; 3]) -> Option<f64> {
         let (first_s, last_s) = self.extent()?;
-        if time_s < first_s || time_s > last_s || self.is_missing(time_s) {
+        let [begin_s, _, end_s] = places(time_s, window_s);
+        if time_s < first_s || time_s > last_s || self.is_missing(time_s, done[1]) {
             return None;
         }
-        let (frames_before, ms_before) = self.progress(time_s - 0.5 * window_s);
-        let (frames, ms) = self.progress(time_s + 0.5 * window_s);
+        let (frames_before, ms_before) = self.progress(begin_s, done[0]);
+        let (frames, ms) = self.progress(end_s, done[2]);
         let took_ms = ms - ms_before;
         (took_ms > 1e-6).then(|| 1000.0 * (frames - frames_before) / took_ms)
     }
 
-    /// Whether a time up to that of the last sample lies in a hole of the recording.
-    fn is_missing(&self, time_s: f64) -> bool {
-        let next = self.samples.partition_point(|sample| sample.0 < time_s);
-        let start_s = |&(end_s, ms): &Span| end_s - ms / 1000.0;
-        !self.follows(next) && self.samples.get(next).is_some_and(|s| time_s < start_s(s))
+    /// Whether a time before the end of the next interval lies in a hole of the recording.
+    fn is_missing(&self, time_s: f64, next: usize) -> bool {
+        !self.follows(next) && time_s < self.ends[next] - self.samples[next].1 / 1000.0
     }
 
-    /// How many frames were done by a time and how many ms they took. The one under way counts with
-    /// the part that has passed.
-    fn progress(&self, time_s: f64) -> (f64, f64) {
-        let done = self.samples.partition_point(|sample| sample.0 < time_s);
-        let Some(&(end_s, ms)) = self.samples.get(done) else {
+    /// How many frames were done by a time and how many ms they took. The one under way after the
+    /// first `done` counts with the part that has passed.
+    fn progress(&self, time_s: f64, done: usize) -> (f64, f64) {
+        let Some(&(_, ms)) = self.samples.get(done) else {
             return (done as f64, self.elapsed[done]);
         };
-        let passed_ms = (ms - 1000.0 * (end_s - time_s)).max(0.0);
+        let passed_ms = (ms - 1000.0 * (self.ends[done] - time_s)).max(0.0);
         (done as f64 + passed_ms / ms, self.elapsed[done] + passed_ms)
     }
 
@@ -610,28 +702,45 @@ fn quantile(count: usize, fraction: f64, at: impl Fn(usize) -> f64) -> f64 {
     }
 }
 
-/// The samples in front of which frames are missing.
-///
-/// An interval reaches back to the frame before. Where the clock went on for longer than that, the
-/// frames between are unknown. The slack is for display times, which wander against the clock of
-/// the frames, and for sources that only record a frame now and then.
-fn gaps(samples: &[Span]) -> Vec<usize> {
-    let [first, .., last] = samples else {
-        return Vec::new();
-    };
-    let spacing_s = (last.0 - first.0) / (samples.len() - 1) as f64;
-    let slack_s = 0.1 + 4.0 * spacing_s;
-    let mut gaps = Vec::new();
-    for (index, pair) in samples.windows(2).enumerate() {
-        let covered_s = pair[0].1.max(pair[1].1) / 1000.0;
-        if pair[1].0 - pair[0].0 > covered_s + slack_s {
-            gaps.push(index + 1);
-        }
-    }
-    gaps
+/// Where a window around a time begins, the time itself and where the window ends.
+fn places(time_s: f64, window_s: f64) -> [f64; 3] {
+    [time_s - 0.5 * window_s, time_s, time_s + 0.5 * window_s]
 }
 
-/// Finds the shortest and the longest interval of any stretch without going through it.
+/// The samples between two times, both included. They have to be in order of time.
+fn between(samples: &[Span], from_s: f64, to_s: f64) -> Range<usize> {
+    let first = samples.partition_point(|sample| sample.0 < from_s);
+    let end = samples.partition_point(|sample| sample.0 <= to_s);
+    first..end.max(first)
+}
+
+/// The times at which a moving average can turn, with its value there.
+///
+/// These are the times at which an edge of the window meets that of a frame. Between two of them
+/// the average only rises or only falls, so it never leaves the values they have.
+struct Turns {
+    window_s: f64,
+    points: Vec<Span>,
+    extremes: Extremes,
+}
+
+impl Turns {
+    /// The lowest and the highest of some turns.
+    fn range(&self, around: &Range<usize>) -> Span {
+        self.extremes.of(&self.points, around)
+    }
+
+    /// The closest of some turns to a time.
+    fn closest(&self, around: &Range<usize>, time_s: f64) -> Option<Span> {
+        let around = &self.points[around.clone()];
+        let next = around.partition_point(|turn| turn.0 < time_s);
+        let sides = [next.checked_sub(1), Some(next)].into_iter().flatten();
+        let sides = sides.filter_map(|index| around.get(index).copied());
+        sides.min_by(|a, b| (a.0 - time_s).abs().total_cmp(&(b.0 - time_s).abs()))
+    }
+}
+
+/// Finds the lowest and the highest value of any stretch of samples without going through it.
 ///
 /// A binary tree over blocks of samples. Its second half holds the blocks, and every node before
 /// them covers the two at twice its index.
@@ -837,174 +946,43 @@ struct Reading {
     track: usize,
     x: f64,
     value: f64,
-    /// The slowest frame, where several share the place.
+    /// The slowest frame where several share the place, or the lowest average where it changes
+    /// within the place.
     slowest: Option<f64>,
 }
 
+/// Which readings a list with room for `most` of them shows, and which one is the closest to
+/// `level`. With too many, those around the closest count.
+fn listed(readings: &[Reading], level: f64, most: usize) -> Option<(Range<usize>, usize)> {
+    let distance = |index: &usize| (readings[*index].value - level).abs();
+    let closest = (0..readings.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+    let first = closest
+        .saturating_sub(most / 2)
+        .min(readings.len().saturating_sub(most));
+    Some((first..readings.len().min(first + most), closest))
+}
+
 impl Curves {
-    /// Returns the area of the plot.
-    fn show(&mut self, ui: &mut Ui, runs: &[(&str, &Run)], timing: Timing, revision: u64) -> Rect {
-        ui.spacing_mut().item_spacing.y = 6.0;
-        if !self.prepare(runs, timing, revision) {
-            ui.ctx().request_repaint();
-        }
-        if self.tracks.is_empty() {
-            note(ui, "No runs to compare.");
-            return Rect::NOTHING;
-        }
-        self.controls(ui);
-        note(ui, self.options.view.description());
-
-        let offered = ui.available_width();
-        let width = if offered.is_finite() {
-            offered.max(1.0)
-        } else {
-            800.0
-        };
-        let height = (0.42 * width).clamp(240.0, 400.0);
-        let (_, chart) = ui.allocate_space(vec2(width, height));
-        let response = ui
-            .interact(chart, ui.id().with("plot"), Sense::CLICK | Sense::DRAG)
-            .on_hover_cursor(CursorIcon::Crosshair);
-        // The legend is below the plot but comes first, so that the plot follows it at once.
-        let focus = self.legend(ui);
-        note(
-            ui,
-            "Drag across the graph or hold Ctrl and turn the wheel to zoom, double-click to reset. \
-             Click a run to hide it, double-click to show it alone.",
-        );
-        self.plot(ui, chart, &response, focus)
-    }
-
     /// Takes over the runs and prepares some of them. Returns whether all are ready.
     fn prepare(&mut self, runs: &[(&str, &Run)], timing: Timing, revision: u64) -> bool {
         let source = (revision, timing, runs.len());
         if self.source != Some(source) {
             self.source = Some(source);
-            let names = runs.iter().map(|run| run.0);
+            let names = runs.iter().map(|(name, run)| (*name, fingerprint(run)));
             self.tracks = adopt(std::mem::take(&mut self.tracks), names);
             self.last_click = None;
-            self.scene = None;
+            self.scene = Default::default();
+            self.gesture = Default::default();
+            self.focus.set(None);
         }
         let mut frames = 0;
         for (track, (_, run)) in self.tracks.iter_mut().zip(runs) {
             if track.series.is_none() && frames < FRAMES_PER_PASS {
                 frames += run.frames.len();
-                track.series = Some(Series::new(run, timing));
+                track.series = Some(Rc::new(Series::new(run, timing)));
             }
         }
         self.tracks.iter().all(|track| track.series.is_some())
-    }
-
-    fn controls(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let options = &mut self.options;
-            for view in View::ALL {
-                let switch = option(ui, view.label(), options.view == view);
-                if switch.on_hover_text(view.description()).clicked() {
-                    options.view = view;
-                    self.drag = None;
-                }
-            }
-            ui.add_space(12.0);
-
-            if options.view == View::LShape {
-                for unit in [Unit::Ms, Unit::Fps] {
-                    if option(ui, unit.label(), options.percentile_unit == unit).clicked() {
-                        options.percentile_unit = unit;
-                    }
-                }
-            }
-            if options.view == View::Trend {
-                ui.label(RichText::new("Window").size(13.0).color(colors(ui).muted));
-                let length = DragValue::new(&mut options.window_s)
-                    .range(0.1..=30.0)
-                    .speed(0.02)
-                    .max_decimals(2)
-                    .suffix(" s");
-                ui.add(length)
-                    .on_hover_text("The time around each moment that its average covers");
-            }
-            let full = option(ui, "Full scale", options.full_scale).on_hover_text(
-                "From zero to the highest peak. Without it the axis leaves out a few extreme \
-                 frames and marks them at its upper edge.",
-            );
-            if full.clicked() {
-                options.full_scale = !options.full_scale;
-            }
-            if options.view != View::LShape {
-                let align = option(ui, "Offsets", options.aligning)
-                    .on_hover_text("Move runs along the time axis to line up the same moment");
-                if align.clicked() {
-                    options.aligning = !options.aligning;
-                }
-                let has_offset = self.tracks.iter().any(|track| track.offset_s != 0.0);
-                if has_offset && option(ui, "Reset offsets", false).clicked() {
-                    for track in &mut self.tracks {
-                        track.offset_s = 0.0;
-                    }
-                }
-            }
-            let has_hidden = self.tracks.iter().any(|track| track.hidden);
-            if has_hidden && option(ui, "Show all runs", false).clicked() {
-                for track in &mut self.tracks {
-                    track.hidden = false;
-                }
-            }
-            let zoom = &mut self.zoom[options.view.axis()];
-            if zoom.is_some() && option(ui, "Reset zoom", false).clicked() {
-                *zoom = None;
-            }
-        });
-    }
-
-    /// The runs in even columns, with their offsets while those are edited. Returns the run that
-    /// the pointer or the keyboard is on.
-    fn legend(&mut self, ui: &mut Ui) -> Option<usize> {
-        const GAP: f32 = 6.0;
-        const HEIGHT: f32 = 26.0;
-        const OFFSET: f32 = 84.0;
-
-        let aligning = self.options.aligning && self.options.view != View::LShape;
-        let least = if aligning { 270.0 } else { 190.0 };
-        let width = ui.available_width();
-        let fitting = ((width + GAP) / (least + GAP)) as usize;
-        let across = fitting.clamp(1, self.tracks.len().max(1));
-        let cell = ((width + GAP) / across as f32 - GAP).min(340.0);
-
-        let mut focus = None;
-        let mut clicked = None;
-        for (row, tracks) in self.tracks.chunks_mut(across).enumerate() {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = GAP;
-                for (column, track) in tracks.iter_mut().enumerate() {
-                    let index = row * across + column;
-                    let room = if aligning { cell - OFFSET - GAP } else { cell };
-                    let response = entry(ui, track, vec2(room.max(40.0), HEIGHT));
-                    if response.hovered() || response.has_focus() {
-                        focus = Some(index);
-                    }
-                    if response.clicked() {
-                        let alone = ui.input(|input| input.modifiers.command);
-                        clicked = Some((index, response.double_clicked(), alone));
-                    }
-                    if aligning {
-                        let offset = DragValue::new(&mut track.offset_s)
-                            .range(-MAX_OFFSET_S..=MAX_OFFSET_S)
-                            .speed(0.01)
-                            .max_decimals(3)
-                            .suffix(" s");
-                        ui.add_sized([OFFSET, HEIGHT], offset)
-                            .on_hover_text("Positive offsets move the run to the right");
-                    }
-                }
-            });
-        }
-        if let Some((index, is_double, alone)) = clicked {
-            self.click(index, is_double, alone);
-        }
-        focus
     }
 
     /// A click hides a run or shows it again. A double click shows it alone, as does one with Ctrl.
@@ -1061,60 +1039,8 @@ impl Curves {
             .unwrap_or(whole)
     }
 
-    /// Zooms with a drag, the wheel and a double click. Returns the range of a drag that goes on.
-    fn follow(&mut self, ui: &Ui, response: &Response, across: &Axis, whole: Span) -> Option<Span> {
-        let closest = self.options.view.closest();
-        let zoom = &mut self.zoom[self.options.view.axis()];
-        let pointer = response.interact_pointer_pos();
-        if response.drag_started_by(PointerButton::Primary)
-            && let Some(pointer) = pointer
-        {
-            // A drag is only recognised after a few points. It began where the button went down.
-            let moved = response.total_drag_delta().unwrap_or_default();
-            self.drag = Some(across.value(pointer.x - moved.x));
-        }
-        let mut dragged = self.drag.zip(pointer).map(|(from, pointer)| {
-            let to = across.value(pointer.x);
-            (from.min(to), from.max(to))
-        });
-        if !response.dragged_by(PointerButton::Primary) {
-            // Escape ends a drag as well, but only letting go of the button completes it.
-            if let Some(range) = dragged
-                && response.drag_stopped_by(PointerButton::Primary)
-                && range.1 - range.0 >= 6.0 * across.per_point()
-            {
-                *zoom = Some(confined(range, whole, closest));
-            }
-            self.drag = None;
-            dragged = None;
-        }
-        if response.double_clicked() {
-            *zoom = None;
-        }
-
-        let Some(pointer) = response.hover_pos() else {
-            return dragged;
-        };
-        let (factor, scrolled) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
-        // Fingers that scroll the page never move quite straight.
-        let is_sideways = scrolled.x.abs() > scrolled.y.abs();
-        let shift = if is_sideways { scrolled.x } else { 0.0 };
-        if factor != 1.0 || shift != 0.0 {
-            let (from, to) = across.values;
-            let length = (to - from) / f64::from(factor).max(1e-3);
-            // The place under the pointer stays there.
-            let fixed = across.value(pointer.x);
-            let start = fixed - (fixed - from) / (to - from) * length;
-            let start = start - f64::from(shift) * across.per_point();
-            let range = confined((start, start + length), whole, closest);
-            let is_part = range.1 - range.0 < 0.999 * (whole.1 - whole.0);
-            *zoom = is_part.then_some(range);
-        }
-        dragged
-    }
-
     /// Computes the curves again if anything that they depend on has changed.
-    fn refresh(&mut self, across: Span, width: f32) {
+    fn refresh(&self, across: Span, width: f32) {
         let options = self.options;
         let state = |track: &Track| (track.hidden, track.offset_s, track.series.is_some());
         let key = Key {
@@ -1123,7 +1049,12 @@ impl Curves {
             width: width.round() as usize,
             tracks: self.tracks.iter().map(state).collect(),
         };
-        if self.scene.as_ref().is_some_and(|scene| scene.key == key) {
+        if self
+            .scene
+            .borrow()
+            .as_ref()
+            .is_some_and(|scene| scene.key == key)
+        {
             return;
         }
 
@@ -1138,12 +1069,12 @@ impl Curves {
                 let series = track.shown()?;
                 let offset = track.offset_s;
                 let range = (across.0 - offset, across.1 - offset);
-                // Smooth curves need no more than every other column.
                 let mut marks = match options.view {
+                    // A smooth curve needs no more than every other column.
                     View::LShape => {
                         return Some((index, series.percentiles(unit, across, columns / 2)));
                     }
-                    View::Trend => series.trend(options.window_s, range, columns / 2),
+                    View::Trend => series.trend(options.window_s, range, columns),
                     View::FrameTime | View::Fps => series.frames(unit, range, columns),
                 };
                 for mark in &mut marks {
@@ -1155,7 +1086,7 @@ impl Curves {
             .map(|(track, marks)| Curve { track, marks })
             .collect();
         let (values, is_cut) = value_range(&curves, unit, options.full_scale);
-        self.scene = Some(Scene {
+        *self.scene.borrow_mut() = Some(Scene {
             key,
             curves,
             values,
@@ -1174,7 +1105,13 @@ impl Curves {
             let (x, value, slowest) = match options.view {
                 View::LShape if x > series.depth() + 1e-9 => return None,
                 View::LShape => (x, series.percentile(x, unit), None),
-                View::Trend => (x, series.rolling_fps(time_s, options.window_s)?, None),
+                View::Trend => {
+                    let window_s = options.window_s;
+                    let fps = series.rolling_fps(time_s, window_s)?;
+                    let is_coarse = 2.0 * reach > window_s;
+                    let lowest = || series.lowest(window_s, time_s - reach, time_s + reach);
+                    (x, fps, is_coarse.then(|| lowest().min(fps)))
+                }
                 View::FrameTime | View::Fps => {
                     let frames = series.near(time_s, reach)?;
                     let (mean_ms, (_, longest_ms)) = series.summary(&frames);
@@ -1211,142 +1148,557 @@ impl Curves {
         }
     }
 
-    fn plot(&mut self, ui: &Ui, chart: Rect, response: &Response, focus: Option<usize>) -> Rect {
-        let (painter, muted) = (ui.painter(), colors(ui).muted);
-        // Room for the values at the left, the times below and the unit above.
-        let min = chart.min + vec2(46.0, 20.0);
-        let max = (chart.max - vec2(8.0, 22.0)).max(min + Vec2::splat(8.0));
-        let area = Rect::from_min_max(min, max).round_to_pixels(painter.pixels_per_point());
-
+    fn zoom(&mut self, range: Option<Span>) {
+        let view = self.options.view;
         let whole = self.whole();
-        let pixels = (area.left(), area.right());
-        let across = Axis::new(self.visible(whole), pixels);
-        let dragged = self.follow(ui, response, &across, whole);
-        response.widget_info(|| {
-            let shown = self.tracks.iter().filter(|t| t.shown().is_some()).count();
-            let summary = format!("{} of {shown} runs", self.options.view.label());
-            WidgetInfo::labeled(WidgetType::Image, ui.is_enabled(), summary)
-        });
-        if !ui.is_rect_visible(chart) {
-            return area;
-        }
-
-        // The zoom may have changed just now.
-        let across = Axis::new(self.visible(whole), pixels);
-        self.refresh(across.values, area.width());
-        let Some(scene) = &self.scene else {
-            return area;
-        };
-        let canvas = Canvas {
-            painter,
-            chart,
-            area,
-            across,
-            up: Axis::new(scene.values, (area.bottom(), area.top())),
-            view: self.options.view,
-            unit: self.options.unit(),
-        };
-        canvas.paint_grid();
-        canvas.paint_curves(scene, &self.tracks, focus);
-        if scene.is_cut {
-            canvas.paint_cut(scene, &self.tracks);
-        }
-        if scene.curves.is_empty() {
-            let (middle, center) = (area.center(), Align2::CENTER_CENTER);
-            painter.text(middle, center, self.reason(), value_font(), muted);
-        }
-        let ready = self.tracks.iter().filter(|t| t.series.is_some()).count();
-        if ready < self.tracks.len() {
-            let text = format!("{ready} of {} runs are ready", self.tracks.len());
-            let above = area.left_top() - vec2(0.0, 13.0);
-            painter.text(above, Align2::LEFT_CENTER, text, label_font(), muted);
-        }
-        if let Some(range) = dragged {
-            canvas.paint_range(range);
-        } else if let Some(pointer) = response.hover_pos()
-            && area.expand(4.0).contains(pointer)
-        {
-            self.paint_readout(ui, &canvas, response, pointer);
-        }
-        area
+        self.zoom[view.axis()] = range
+            .map(|r| confined(r, whole, view.closest()))
+            .filter(|(a, b)| b - a < 0.999 * (whole.1 - whole.0));
     }
 
-    /// Paints a crosshair and what each run reads there.
-    fn paint_readout(&self, ui: &Ui, canvas: &Canvas<'_>, response: &Response, pointer: Pos2) {
-        let pal = colors(ui);
-        let across = &canvas.across;
-        let is_l_shape = self.options.view == View::LShape;
-        let mut x = across.value(pointer.x);
-        if is_l_shape {
-            let is_close = |depth: &f64| (across.position(*depth) - pointer.x).abs() <= 5.0;
-            x = landmarks(across.values).find(is_close).unwrap_or(x);
-        }
-        let place = across.position(x);
-        let line = canvas.hairline(pal.muted.gamma_multiply(0.6));
-        canvas.painter.vline(place, canvas.area.y_range(), line);
+    fn scroll(&mut self, fixed: f64, factor: f64, shift: f64) {
+        let (from, to) = self.visible(self.whole());
+        let length = (to - from) / factor.clamp(0.01, 100.);
+        let start = fixed - (fixed - from) / (to - from) * length - shift * (to - from);
+        self.zoom(Some((start, start + length)));
+    }
 
-        let readings = self.readings(x, 2.5 * across.per_point());
-        let level = canvas.up.value(pointer.y);
-        let nearest = (0..readings.len()).min_by(|&a, &b| {
-            let distance = |index: usize| (readings[index].value - level).abs();
-            distance(a).total_cmp(&distance(b))
-        });
-        let Some(nearest) = nearest else {
+    fn paint(
+        &self,
+        bounds: Bounds<Pixels>,
+        hovered: bool,
+        lang: Language,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        let p = colors(cx);
+        let view = self.options.view;
+        let unit = self.options.unit();
+        let across = self.visible(self.whole());
+        let width = (f32::from(bounds.size.width) - 102.).max(1.);
+        self.refresh(across, width * w.scale_factor());
+        let cache = self.scene.borrow();
+        let Some(scene) = cache.as_ref() else { return };
+        let Some(chart) = Chart::new(bounds, across, scene.values) else {
             return;
         };
-        for reading in &readings {
-            if reading.value <= canvas.up.values.1 {
-                let point = canvas.place(reading.x, reading.value);
-                let color = Look::of(self.tracks[reading.track].slot, canvas.painter).color;
-                let edge = Stroke::new(1.5_f32, pal.panel);
-                canvas.painter.circle(point, 3.5, color, edge);
-            }
+        if scene.curves.is_empty() {
+            self.gesture.clear();
+            plots::bubble(
+                chart.rect,
+                chart.rect.center(),
+                lang.text(self.reason()).into(),
+                p,
+                w,
+                cx,
+            );
+            return;
         }
-
-        let title = if is_l_shape {
-            let slower = 100.0 * share(x);
-            let slower = trimmed(slower, percent_decimals(slower));
-            format!("{}  ·  slowest {slower} %", percentile_text(x, canvas.unit))
+        chart.grid(unit.label(), p, w, cx);
+        let mut used = Vec::<f32>::new();
+        if view == View::LShape {
+            for x in landmarks(across) {
+                let pos = chart.x.position(x);
+                if used.iter().all(|other| (other - pos).abs() > 60.) {
+                    chart.tick(x, percentile_text(x, unit), p, w, cx);
+                    used.push(pos);
+                }
+            }
         } else {
-            let decimals = decimals(across.per_point()).min(3);
-            time_text(x, clock(across.values.1), decimals)
-        };
-        // With too many runs, those around the pointer count.
-        let first = nearest
-            .saturating_sub(READOUT_ROWS / 2)
-            .min(readings.len().saturating_sub(READOUT_ROWS));
-        let mut rows = Vec::new();
-        if readings.iter().any(|reading| reading.slowest.is_some()) {
-            rows.push(Row {
-                value: "average".to_owned(),
-                slowest: "slowest".to_owned(),
-                ..Row::default()
-            });
-        }
-        let listed = readings.iter().enumerate().skip(first).take(READOUT_ROWS);
-        rows.extend(listed.map(|(index, reading)| {
-            let track = &self.tracks[reading.track];
-            let slowest = reading.slowest.map(|slowest| canvas.unit.text(slowest));
-            Row {
-                look: Some(Look::of(track.slot, canvas.painter)),
-                name: track.name.clone(),
-                value: canvas.unit.text(reading.value),
-                slowest: slowest.unwrap_or_default(),
-                is_nearest: index == nearest,
+            let step = time_step(across.1 - across.0, f64::from(width / 95.).max(1.));
+            for x in multiples(across, step) {
+                chart.tick(x, time_text(x, clock(across.1), decimals(step)), p, w, cx);
             }
-        }));
-        if readings.len() > READOUT_ROWS {
-            rows.push(Row {
-                name: format!("and {} more runs", readings.len() - READOUT_ROWS),
-                ..Row::default()
-            });
         }
-        let layer = LayerId::new(Order::Tooltip, response.id);
-        let anchor = pos2(place, pointer.y);
-        paint_table(&ui.ctx().layer_painter(layer), anchor, title, &rows);
+        let focus = self
+            .focus
+            .get()
+            .filter(|&i| self.tracks.get(i).is_some_and(|t| t.shown().is_some()));
+        for curve in &scene.curves {
+            let track = &self.tracks[curve.track];
+            let color = color(track.slot, p);
+            let color = if focus.is_some_and(|i| i != curve.track) {
+                color.opacity(0.18)
+            } else {
+                color
+            };
+            paint_curve(chart, curve, scene.values, track.slot, color, w);
+        }
+        if scene.is_cut {
+            plots::bubble(
+                chart.rect,
+                point(
+                    if unit == Unit::Ms {
+                        chart.rect.left()
+                    } else {
+                        chart.rect.right()
+                    },
+                    chart.rect.top(),
+                ),
+                "Peaks clipped  ·  Use Full scale".into(),
+                p,
+                w,
+                cx,
+            );
+        }
+        self.gesture.paint(chart, w, p.blue);
+        let mouse = w.mouse_position();
+        if let Some((a, b)) = self.gesture.selection(mouse.x) {
+            let text = if view == View::LShape {
+                format!(
+                    "{} – {}",
+                    percentile_text(a, unit),
+                    percentile_text(b, unit)
+                )
+            } else {
+                format!(
+                    "{} – {}   ·   {:.3} s",
+                    time_text(a, clock(across.1), 3),
+                    time_text(b, clock(across.1), 3),
+                    b - a
+                )
+            };
+            plots::bubble(
+                chart.rect,
+                point(
+                    gpui::px(chart.x.position((a + b) * 0.5)),
+                    chart.rect.bottom(),
+                ),
+                text,
+                p,
+                w,
+                cx,
+            );
+        } else if hovered && chart.rect.contains(&mouse) {
+            let x = if view == View::LShape {
+                snapped(chart, across, mouse.x)
+            } else {
+                chart.x.value(mouse.x.into())
+            };
+            let reach = (across.1 - across.0) / f64::from(width) * 1.5;
+            let rows = self.readings(x, reach);
+            // The title and the rows are bubbles of 26 px, one below the other.
+            let room = ((chart.rect.size.height - gpui::px(4.)) / gpui::px(27.)) as usize;
+            let most = room.saturating_sub(1).clamp(1, READOUT_ROWS);
+            let Some((visible, closest)) = listed(&rows, chart.y.value(mouse.y.into()), most)
+            else {
+                return;
+            };
+            let place = gpui::px(chart.x.position(x));
+            w.paint_quad(fill(
+                Bounds::new(
+                    point(place, chart.rect.top()),
+                    size(gpui::px(1.), chart.rect.size.height),
+                ),
+                p.muted.opacity(0.65),
+            ));
+            let mut title = if view == View::LShape {
+                percentile_title(x, unit, lang)
+            } else {
+                time_text(x, clock(across.1), 3)
+            };
+            if rows.len() > visible.len() {
+                title += &lang.message(
+                    "  ·  {} of {} runs",
+                    [visible.len().to_string(), rows.len().to_string()],
+                );
+            }
+            let right = place < chart.rect.center().x;
+            let left = if right {
+                place + gpui::px(12.)
+            } else {
+                chart.rect.left()
+            };
+            let limit = if right {
+                chart.rect.right()
+            } else {
+                place - gpui::px(12.)
+            };
+            let area = Bounds::from_corners(
+                point(left, chart.rect.top()),
+                point(limit, chart.rect.bottom()),
+            );
+            let row_at =
+                |i: usize| point(area.center().x, area.top() + gpui::px(37. + i as f32 * 27.));
+            plots::bubble(area, row_at(0), title, p, w, cx);
+            for (i, index) in visible.enumerate() {
+                let reading = &rows[index];
+                let track = &self.tracks[reading.track];
+                let ink = color(track.slot, p);
+                let marker = chart.at(reading.x, reading.value.min(scene.values.1));
+                w.paint_quad(
+                    fill(
+                        Bounds::new(
+                            marker - point(gpui::px(3.), gpui::px(3.)),
+                            size(gpui::px(6.), gpui::px(6.)),
+                        ),
+                        ink,
+                    )
+                    .corner_radii(gpui::px(3.)),
+                );
+                let name = super::shorten(&track.name.replace("  ", " "), 9, 23);
+                let mut text = format!(
+                    "{}  {name}   ·   {}",
+                    reading.track + 1,
+                    unit.text(reading.value)
+                );
+                if let Some(slowest) = reading.slowest {
+                    text += &lang.message("   ·   slowest {}", [unit.text(slowest)]);
+                }
+                // The run at the pointer has an edge in its color.
+                let border = if index == closest { ink } else { p.border };
+                plots::bubble(area, row_at(i + 1), text, Palette { border, ..p }, w, cx);
+            }
+        }
     }
 }
 
+/// The depth at the pointer, or that of a label a few pixels beside it. Nobody hits P99 exactly.
+fn snapped(chart: Chart, across: Span, pointer: Pixels) -> f64 {
+    let pointer = f32::from(pointer);
+    let is_close = |depth: &f64| (chart.x.position(*depth) - pointer).abs() <= 5.0;
+    let label = landmarks(across).find(is_close);
+    label.unwrap_or_else(|| chart.x.value(pointer))
+}
+
+fn crossing(a: Mark, b: Mark, limit: f64) -> Option<f64> {
+    if (a.value > limit) == (b.value > limit) {
+        return None;
+    }
+    let fraction = (limit - a.value) / (b.value - a.value);
+    Some(a.x + (b.x - a.x) * fraction)
+}
+
+/// Keep the line broken at each gap. All extremes are retained in the band,
+/// even when a single very slow frame shares its pixel with many neighbours.
+fn paint_curve(
+    chart: Chart,
+    curve: &Curve,
+    values: Span,
+    slot: usize,
+    color: Hsla,
+    w: &mut Window,
+) {
+    let band = curve.has_band();
+    let mut points = Vec::new();
+    let dots = f32::from(chart.rect.size.width) > curve.marks.len() as f32 * 8.;
+    let every = (curve.marks.len() / 12).max(1);
+    let mut marker_x = chart.rect.left() - gpui::px(12.);
+    for (index, mark) in curve.marks.iter().enumerate() {
+        if !mark.joined && !points.is_empty() {
+            plots::trace(&points, color, w);
+            points.clear();
+        }
+        let pt = chart.at(mark.x, mark.value.clamp(values.0, values.1));
+        if band && mark.high > mark.low && mark.low < values.1 {
+            let top = chart.at(mark.x, mark.high.min(values.1));
+            let bottom = chart.at(mark.x, mark.low.min(values.1));
+            // The line on top hides a band that is no higher than itself.
+            if bottom.y - top.y > gpui::px(1.6) {
+                w.paint_quad(fill(
+                    Bounds::new(top, size(gpui::px(1.6), bottom.y - top.y)),
+                    color.opacity(0.4),
+                ));
+            }
+        }
+        if mark.high > values.1 && pt.x - marker_x >= gpui::px(12.) {
+            marker_x = pt.x;
+            let top = point(pt.x, chart.rect.top());
+            plots::trace(
+                &[
+                    top + point(gpui::px(-3.), gpui::px(4.)),
+                    top,
+                    top + point(gpui::px(3.), gpui::px(4.)),
+                ],
+                color,
+                w,
+            );
+        }
+        // A clipped plateau would look like a measured value. End each
+        // segment where it crosses the limit, resuming only on re-entry.
+        if index > 0
+            && mark.joined
+            && let Some(x) = crossing(curve.marks[index - 1], *mark, values.1)
+        {
+            points.push(chart.at(x, values.1));
+        }
+        if mark.value > values.1 {
+            plots::trace(&points, color, w);
+            points.clear();
+            continue;
+        }
+        if dots || (slot >= COLORS && index % every == 0) {
+            let square = |x: f32, y: f32, width: f32, height: f32| {
+                fill(
+                    Bounds::new(
+                        pt - point(gpui::px(x), gpui::px(y)),
+                        size(gpui::px(width), gpui::px(height)),
+                    ),
+                    color,
+                )
+            };
+            match symbol(slot) {
+                "●" => plots::trace(&[pt], color, w),
+                "■" => w.paint_quad(square(2.5, 2.5, 5., 5.)),
+                "◆" => {
+                    plots::trace(
+                        &[
+                            pt - point(gpui::px(0.), gpui::px(3.)),
+                            pt + point(gpui::px(3.), gpui::px(0.)),
+                            pt + point(gpui::px(0.), gpui::px(3.)),
+                            pt - point(gpui::px(3.), gpui::px(0.)),
+                            pt - point(gpui::px(0.), gpui::px(3.)),
+                        ],
+                        color,
+                        w,
+                    );
+                }
+                _ => {
+                    w.paint_quad(square(3., 1., 6., 2.));
+                    w.paint_quad(square(1., 3., 2., 6.));
+                }
+            }
+        }
+        points.push(pt);
+    }
+    plots::trace(&points, color, w);
+}
+
+pub(super) fn show(
+    state: &mut Curves,
+    runs: &[(&str, &Run)],
+    timing: Timing,
+    revision: u64,
+    lang: Language,
+    cx: &mut Context<Desktop>,
+) -> Div {
+    let p = colors(cx);
+    let ready = state.prepare(runs, timing, revision);
+    if !ready {
+        cx.notify();
+    }
+    if state.tracks.is_empty() {
+        return note(lang.text("No runs to compare."), p);
+    }
+    let opts = state.options;
+    let mut controls = wrap();
+    for view in View::ALL {
+        controls = controls.child(button(
+            view.label(),
+            lang.text(view.label()),
+            view == opts.view,
+            true,
+            cx,
+            move |s| {
+                s.charts.curves.options.view = view;
+                s.charts.curves.gesture = Default::default();
+            },
+        ));
+    }
+    if opts.view == View::LShape {
+        for unit in [Unit::Ms, Unit::Fps] {
+            controls = controls.child(button(
+                unit.label(),
+                lang.text(match unit {
+                    Unit::Ms => "Show as ms",
+                    Unit::Fps => "Show as FPS",
+                }),
+                unit == opts.percentile_unit,
+                true,
+                cx,
+                move |s| s.charts.curves.options.percentile_unit = unit,
+            ));
+        }
+    } else {
+        controls = controls.child(button(
+            "offsets",
+            lang.text("Offsets"),
+            opts.aligning,
+            true,
+            cx,
+            |s| {
+                let opts = &mut s.charts.curves.options;
+                opts.aligning = !opts.aligning;
+            },
+        ));
+        if state.tracks.iter().any(|track| track.offset_s != 0.) {
+            controls = controls.child(button(
+                "reset-offsets",
+                lang.text("Reset offsets"),
+                false,
+                true,
+                cx,
+                |s| {
+                    for t in &mut s.charts.curves.tracks {
+                        t.offset_s = 0.;
+                    }
+                },
+            ));
+        }
+    }
+    if opts.view == View::Trend {
+        controls = controls.child(note(lang.text("Window (s)"), p)).child(
+            crate::desktop::input::commit_field(
+                "trend-window",
+                opts.window_s.to_string(),
+                (lang.text("Window (s)"), "0.1–30"),
+                92.,
+                cx,
+                |s, value| {
+                    if let Some(window) = s.typed_number(&value, 0.1..=30.) {
+                        s.charts.curves.options.window_s = window;
+                    }
+                },
+            ),
+        );
+    }
+    controls = controls.child(
+        button(
+            "full-scale",
+            lang.text("Full scale"),
+            opts.full_scale,
+            true,
+            cx,
+            |s| {
+                let options = &mut s.charts.curves.options;
+                options.full_scale = !options.full_scale;
+            },
+        )
+        .tooltip(tip(lang.text(
+            "Include every peak on the vertical axis, even the slowest frames.",
+        ))),
+    );
+    if state.tracks.iter().any(|t| t.hidden) {
+        controls = controls.child(button(
+            "show-all-curves",
+            lang.text("Show all runs"),
+            false,
+            true,
+            cx,
+            |s| {
+                for t in &mut s.charts.curves.tracks {
+                    t.hidden = false;
+                }
+            },
+        ));
+    }
+    if state.zoom[opts.view.axis()].is_some() {
+        controls = controls.child(button(
+            "reset-zoom",
+            lang.text("Reset zoom"),
+            false,
+            true,
+            cx,
+            |s| s.charts.curves.zoom(None),
+        ));
+    }
+    let mut legend = wrap();
+    for (index, track) in state.tracks.iter().enumerate() {
+        let title = format!("{}  ·  {}", index + 1, track.name);
+        let focus = state.focus.clone();
+        let mut item = row().gap(px(7.)).min_w(px(250.)).flex_1().child(
+            row()
+                .id(("legend", index))
+                .role(gpui::Role::Button)
+                .aria_label(title.clone())
+                .reachable(p)
+                .cursor_pointer()
+                .rounded(px(7.))
+                .p(px(7.))
+                .flex_1()
+                .min_w(px(0.))
+                .hover(move |h| h.bg(p.hover))
+                .when(track.hidden, |r| r.opacity(0.55))
+                .on_hover(move |over, w, _| {
+                    if *over {
+                        focus.set(Some(index));
+                    } else if focus.get() == Some(index) {
+                        focus.set(None);
+                    }
+                    w.refresh();
+                })
+                .on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| {
+                    if s.charts.curves.tracks.len() > index {
+                        let alone = e.modifiers().control;
+                        s.charts.curves.click(index, e.click_count() == 2, alone);
+                        cx.notify();
+                    }
+                }))
+                .child(label(symbol(track.slot), 14., color(track.slot, p)))
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(2.))
+                        .child(label(title, 13., p.text))
+                        .child(note(track.facts(lang), p)),
+                )
+                .children(focus::mark(cx)),
+        );
+        if opts.aligning && opts.view != View::LShape {
+            item = item
+                .child(crate::desktop::input::commit_field(
+                    ("track-offset", index),
+                    track.offset_s.to_string(),
+                    (
+                        lang.message("Offset of run {} (s)", [(index + 1).to_string()]),
+                        "0",
+                    ),
+                    84.,
+                    cx,
+                    move |s, value| {
+                        if let Some(offset) = s.typed_number(&value, -MAX_OFFSET_S..=MAX_OFFSET_S)
+                            && let Some(t) = s.charts.curves.tracks.get_mut(index)
+                        {
+                            t.offset_s = offset;
+                        }
+                    },
+                ))
+                .child(note("s", p));
+        }
+        legend = legend.child(item);
+    }
+    let snapshot = state.clone();
+    let wheel = state.gesture.clone();
+    let chart = plots::brush("comparison-plot", &state.gesture, cx, |s, r| {
+        s.charts.curves.zoom(r)
+    })
+    .on_scroll(cx.listener(move |s, event: &gpui::ScrollEvent, _, cx| {
+        let Some(plot) = wheel.chart() else { return };
+        let delta = event.delta.pixel_delta(px(26.), plot.rect.size);
+        let sideways = delta.x.abs() > delta.y.abs();
+        if !plot.rect.contains(&event.position) || (!event.modifiers.control && !sideways) {
+            return;
+        }
+        let fixed = plot.x.value(event.position.x.into());
+        let factor = if event.modifiers.control {
+            (f64::from(f32::from(delta.y)) * 0.006).exp()
+        } else {
+            1.
+        };
+        let shift = if sideways {
+            f64::from(delta.x / plot.rect.size.width)
+        } else {
+            0.
+        };
+        s.charts.curves.scroll(fixed, factor, shift);
+        cx.stop_propagation();
+        cx.notify();
+    }))
+    .child(plots::Fitted::new(
+        398.,
+        canvas(
+            |bounds, w, _| w.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hit, w, cx| {
+                snapshot.paint(bounds, hit.is_hovered(w), lang, w, cx);
+            },
+        )
+        .size_full(),
+    ));
+    card(p).child(controls).child(note(lang.text(opts.view.description()),p)).child(chart)
+    .child(note(lang.text("Drag or Ctrl + scroll to zoom. Double-click to reset. Click a run to hide it. Double-click or Ctrl + click to isolate it."),p))
+    .child(legend)
+}
 /// A range of at least `least` within `whole`, around the middle of the given one.
 fn confined((from, to): Span, whole: Span, least: f64) -> Span {
     let length = (to - from).max(least).min(whole.1 - whole.0);
@@ -1354,570 +1706,6 @@ fn confined((from, to): Span, whole: Span, least: f64) -> Span {
     // Not `clamp`, which panics when rounding puts one end past the other.
     let start = start.min(whole.1 - length).max(whole.0);
     (start, start + length)
-}
-
-/// Maps values onto a stretch of the screen.
-#[derive(Clone, Copy, Debug)]
-struct Axis {
-    values: Span,
-    pixels: (f32, f32),
-}
-
-impl Axis {
-    /// Both ranges must have a length.
-    fn new(values: Span, pixels: (f32, f32)) -> Self {
-        Self { values, pixels }
-    }
-
-    fn position(&self, value: f64) -> f32 {
-        let share = (value - self.values.0) / (self.values.1 - self.values.0);
-        let length = f64::from(self.pixels.1 - self.pixels.0);
-        (f64::from(self.pixels.0) + share * length) as f32
-    }
-
-    /// The value at a position. Beyond either end it is the value of that end.
-    fn value(&self, position: f32) -> f64 {
-        let length = f64::from(self.pixels.1 - self.pixels.0);
-        let share = (f64::from(position - self.pixels.0) / length).clamp(0.0, 1.0);
-        self.values.0 + share * (self.values.1 - self.values.0)
-    }
-
-    /// How much one point on the screen stands for.
-    fn per_point(&self) -> f64 {
-        let length = f64::from(self.pixels.1 - self.pixels.0);
-        ((self.values.1 - self.values.0) / length).abs()
-    }
-}
-
-/// The plot with its axes, laid out for one pass.
-struct Canvas<'a> {
-    painter: &'a Painter,
-    /// The plot together with its labels.
-    chart: Rect,
-    area: Rect,
-    across: Axis,
-    up: Axis,
-    view: View,
-    unit: Unit,
-}
-
-impl Canvas<'_> {
-    fn place(&self, x: f64, value: f64) -> Pos2 {
-        let y = self.up.position(value);
-        let y = y.max(self.area.top() - FAR).min(self.area.bottom() + FAR);
-        pos2(self.across.position(x), y)
-    }
-
-    /// A line one physical pixel wide.
-    fn hairline(&self, color: Color32) -> Stroke {
-        Stroke::new(1.0 / self.painter.pixels_per_point(), color)
-    }
-
-    fn paint_grid(&self) {
-        let (painter, area) = (self.painter, self.area);
-        let pal = for_painter(painter);
-        let grid = self.hairline(pal.border);
-
-        let rows = f64::from(area.height() / 40.0).clamp(2.0, 8.0);
-        let step = round_step(self.up.values.1 - self.up.values.0, rows);
-        let left = area.left() - 8.0;
-        for value in multiples(self.up.values, step) {
-            let y = self.up.position(value);
-            painter.hline(area.x_range(), y, grid);
-            let text = number(value, decimals(step));
-            painter.text(
-                pos2(left, y),
-                Align2::RIGHT_CENTER,
-                text,
-                label_font(),
-                pal.muted,
-            );
-        }
-        let above = pos2(left, area.top() - 13.0);
-        painter.text(
-            above,
-            Align2::RIGHT_CENTER,
-            self.unit.label(),
-            label_font(),
-            pal.muted,
-        );
-
-        // Labels in the order of their importance. One that would touch another is left out.
-        let labels: Vec<(f64, String)> = if self.view == View::LShape {
-            landmarks(self.across.values)
-                .map(|depth| (depth, percentile_text(depth, self.unit)))
-                .collect()
-        } else {
-            let (from, to) = self.across.values;
-            let most = f64::from(area.width() / 80.0).clamp(1.0, 12.0);
-            let step = time_step(to - from, most);
-            multiples((from, to), step)
-                .map(|time_s| (time_s, time_text(time_s, clock(to), decimals(step))))
-                .collect()
-        };
-        let mut taken: Vec<(f32, f32)> = Vec::new();
-        for (value, text) in labels {
-            let x = self.across.position(value);
-            let galley = painter.layout_no_wrap(text, label_font(), pal.muted);
-            let width = galley.size().x;
-            let start = (x - 0.5 * width)
-                .min(self.chart.right() - width)
-                .max(self.chart.left());
-            let end = start + width;
-            if taken.iter().any(|t| start < t.1 + 10.0 && end > t.0 - 10.0) {
-                continue;
-            }
-            taken.push((start, end));
-            painter.vline(x, area.y_range(), grid);
-            painter.galley(pos2(start, area.bottom() + 6.0), galley, pal.muted);
-        }
-        painter.hline(area.x_range(), area.bottom(), self.hairline(pal.axis));
-    }
-
-    fn paint_curves(&self, scene: &Scene, tracks: &[Track], focus: Option<usize>) {
-        let painter = self.painter.with_clip_rect(self.area.expand(1.0));
-        let count = scene.curves.len();
-        let is_drawn = |index: &usize| scene.curves.iter().any(|c| c.track == *index);
-        let focus = focus.filter(is_drawn);
-        // The run in focus lies on top of the others.
-        let mut order: Vec<&Curve> = scene.curves.iter().collect();
-        order.sort_by_key(|curve| focus == Some(curve.track));
-
-        let strength = |track: usize| match focus {
-            Some(index) if index != track => 0.2,
-            _ => 1.0,
-        };
-        // The more bands overlap, the fainter they are.
-        let faint = (0.6 / (count as f32).sqrt()).clamp(0.16, 0.5);
-        for curve in &order {
-            if curve.has_band() {
-                let color = Look::of(tracks[curve.track].slot, &painter).color;
-                let is_focus = focus == Some(curve.track);
-                let opacity = if is_focus { 0.5 } else { faint };
-                let band = self.band(&curve.marks, color, opacity, strength(curve.track));
-                painter.add(band);
-            }
-        }
-        for curve in &order {
-            let slot = tracks[curve.track].slot;
-            let opacity = strength(curve.track);
-            let width = match focus {
-                Some(index) if index == curve.track => 2.4,
-                _ if count > 12 => 1.2_f32,
-                _ => 1.6,
-            };
-            let color = Look::of(slot, &painter).color.gamma_multiply(opacity);
-            self.paint_line(&painter, &curve.marks, Stroke::new(width, color));
-            if self.has_room_for_dots(&curve.marks) {
-                for mark in &curve.marks {
-                    painter.circle_filled(self.place(mark.x, mark.value), 2.0, color);
-                }
-            }
-            self.paint_symbols(&painter, &curve.marks, slot, opacity);
-        }
-    }
-
-    /// Whether these are single frames, far enough apart to give each of them a dot.
-    fn has_room_for_dots(&self, marks: &[Mark]) -> bool {
-        let is_frames = matches!(self.view, View::FrameTime | View::Fps);
-        let [first, .., last] = marks else {
-            return false;
-        };
-        let length = self.across.position(last.x) - self.across.position(first.x);
-        is_frames && length >= 8.0 * (marks.len() - 1) as f32
-    }
-
-    /// The area from the fastest to the slowest frame of every column.
-    ///
-    /// Ordinary noise stays faint. The further the slowest frame is from the average of its column,
-    /// the more solid is that edge, so that a single long frame stands out between the bands of the
-    /// other runs. epaint only fills convex shapes, so this is a strip of triangles.
-    fn band(&self, marks: &[Mark], color: Color32, faint: f32, strength: f32) -> Mesh {
-        let feather = 1.0 / self.painter.pixels_per_point();
-        let mut mesh = Mesh::default();
-        mesh.reserve_vertices(4 * marks.len());
-        mesh.reserve_triangles(6 * marks.len());
-        let mut add = |x: f32, mark: &Mark, joined: bool| {
-            let ratio = match self.unit {
-                Unit::Ms => mark.high / mark.value,
-                Unit::Fps => mark.value / mark.low,
-            };
-            let solid = ((ratio - 1.4) / 1.1).clamp(0.0, 1.0) as f32;
-            let slow = color.gamma_multiply(strength * (faint + (0.95 - faint) * solid));
-            let fast = color.gamma_multiply(strength * faint);
-            let (above, below) = match self.unit {
-                Unit::Ms => (slow, fast),
-                Unit::Fps => (fast, slow),
-            };
-            // Equal frames still make a line.
-            let (top, bottom) = (self.place(mark.x, mark.high), self.place(mark.x, mark.low));
-            let spare = (0.5 * (1.0 - (bottom.y - top.y))).max(0.0);
-            let (top, bottom) = (top.y - spare, bottom.y + spare);
-
-            let next = mesh.vertices.len() as u32;
-            mesh.colored_vertex(pos2(x, top - feather), Color32::TRANSPARENT);
-            mesh.colored_vertex(pos2(x, top), above);
-            mesh.colored_vertex(pos2(x, bottom), below);
-            mesh.colored_vertex(pos2(x, bottom + feather), Color32::TRANSPARENT);
-            if joined {
-                for corner in next - 4..next - 1 {
-                    mesh.add_triangle(corner, corner + 1, corner + 4);
-                    mesh.add_triangle(corner + 1, corner + 4, corner + 5);
-                }
-            }
-        };
-        for mark in marks {
-            let x = self.across.position(mark.x);
-            if mark.joined {
-                add(x, mark, true);
-            } else {
-                // A column without neighbours still has a width.
-                add(x - 0.5, mark, false);
-                add(x + 0.5, mark, true);
-            }
-        }
-        mesh
-    }
-
-    fn paint_line(&self, painter: &Painter, marks: &[Mark], stroke: Stroke) {
-        for stretch in marks.chunk_by(|_, mark| mark.joined) {
-            let mut points: Vec<Pos2> = stretch
-                .iter()
-                .map(|mark| self.place(mark.x, mark.value))
-                .collect();
-            // Equal points in a row have no direction, and epaint would turn them into NaN.
-            points.dedup();
-            if let [point] = points.as_slice() {
-                painter.circle_filled(*point, stroke.width.max(2.0), stroke.color);
-            } else {
-                painter.line(points, stroke);
-            }
-        }
-    }
-
-    fn paint_symbols(&self, painter: &Painter, marks: &[Mark], slot: usize, opacity: f32) {
-        const APART: f32 = 96.0;
-        let look = Look::of(slot, painter);
-        if look.symbol == Symbol::None {
-            return;
-        }
-        // Each run begins elsewhere, so that the symbols of close curves do not hide each other.
-        let mut x = self.area.left() + APART * ((slot * 5 % 13 + 1) as f32 / 14.0);
-        let mut is_marked = false;
-        while x < self.area.right() {
-            let at = self.across.value(x);
-            let next = marks.partition_point(|mark| mark.x < at);
-            if let Some(mark) = marks.get(next) {
-                let point = self.place(mark.x, mark.value);
-                if point.x - x <= 6.0 {
-                    look.paint_symbol(painter, point, opacity);
-                    is_marked = true;
-                }
-            }
-            x += APART;
-        }
-        // A curve that is shorter than the distance between two symbols needs one all the same.
-        if !is_marked && let Some(mark) = marks.last() {
-            look.paint_symbol(painter, self.place(mark.x, mark.value), opacity);
-        }
-    }
-
-    /// Marks the peaks that the axis leaves out and writes where it ends.
-    fn paint_cut(&self, scene: &Scene, tracks: &[Track]) {
-        let muted = for_painter(self.painter).muted;
-        let limit = self.up.values.1;
-        let top = self.area.top();
-        for curve in &scene.curves {
-            let color = Look::of(tracks[curve.track].slot, self.painter).color;
-            let mut free = f32::NEG_INFINITY;
-            // Neighbouring columns beyond the edge are one peak.
-            let is_same = |a: &Mark, b: &Mark| (a.high > limit) == (b.high > limit);
-            for stretch in curve.marks.chunk_by(is_same) {
-                let highest = stretch.iter().max_by(|a, b| a.high.total_cmp(&b.high));
-                if let Some(peak) = highest.filter(|mark| mark.high > limit) {
-                    let x = self.across.position(peak.x);
-                    if x >= free {
-                        self.painter.add(arrow(pos2(x, top), color));
-                        free = x + 7.0;
-                    }
-                }
-            }
-        }
-        let limit = number(limit, usize::from(limit < 100.0));
-        let text = format!("peaks above {limit} {}", self.unit.label());
-        let galley = self.painter.layout_no_wrap(text, label_font(), muted);
-        let left = self.area.right() - galley.size().x;
-        let middle = top - 13.0;
-        self.painter
-            .add(arrow(pos2(left - 9.0, middle - 3.0), muted));
-        let corner = pos2(left, middle - 0.5 * galley.size().y);
-        self.painter.galley(corner, galley, muted);
-    }
-
-    fn paint_range(&self, (from, to): Span) {
-        let pal = for_painter(self.painter);
-        let (left, right) = (self.across.position(from), self.across.position(to));
-        let marked = Rect::from_x_y_ranges(left..=right, self.area.y_range());
-        self.painter
-            .rect_filled(marked, 0.0, pal.text.gamma_multiply(0.08));
-        for x in [left, right] {
-            self.painter
-                .vline(x, self.area.y_range(), self.hairline(pal.muted));
-        }
-    }
-}
-
-/// A small triangle that points up to `tip`.
-fn arrow(tip: Pos2, color: Color32) -> Shape {
-    let corners = vec![tip, tip + vec2(3.5, 6.0), tip + vec2(-3.5, 6.0)];
-    Shape::convex_polygon(corners, color, Stroke::NONE)
-}
-
-/// Runs beyond the palette repeat its colors with a symbol on the line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Symbol {
-    None,
-    Circle,
-    Square,
-    Triangle,
-}
-
-/// How a run looks in the plot, the legend and the readout.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Look {
-    color: Color32,
-    symbol: Symbol,
-}
-
-impl Look {
-    /// How the run in a slot looks on the page of `painter`. It keeps the slot in every theme.
-    fn of(slot: usize, painter: &Painter) -> Self {
-        const SYMBOLS: [Symbol; 4] = [
-            Symbol::None,
-            Symbol::Circle,
-            Symbol::Square,
-            Symbol::Triangle,
-        ];
-        let pal = for_painter(painter);
-        let others = if is_dark(painter) { ON_DARK } else { ON_LIGHT };
-        Self {
-            color: match slot % COLORS {
-                0 => pal.trace,
-                1 => pal.alternate,
-                index => others[index - 2],
-            },
-            symbol: SYMBOLS[slot / COLORS % SYMBOLS.len()],
-        }
-    }
-
-    fn paint_symbol(self, painter: &Painter, center: Pos2, opacity: f32) {
-        let fill = self.color.gamma_multiply(opacity);
-        // An edge in the color of the card keeps the symbol apart from the lines below it.
-        let edge = Stroke::new(1.5_f32, for_painter(painter).panel);
-        match self.symbol {
-            Symbol::None => {}
-            Symbol::Circle => {
-                painter.circle(center, 3.5, fill, edge);
-            }
-            Symbol::Square => {
-                let square = Rect::from_center_size(center, Vec2::splat(6.5));
-                painter.rect(square, 0.0, fill, edge, StrokeKind::Outside);
-            }
-            Symbol::Triangle => {
-                let corners = [vec2(0.0, -4.5), vec2(4.5, 3.5), vec2(-4.5, 3.5)];
-                let corners = corners.iter().map(|corner| center + *corner).collect();
-                painter.add(Shape::convex_polygon(corners, fill, edge));
-            }
-        }
-    }
-
-    /// A short piece of the line, from `start` to the right.
-    fn paint_key(self, painter: &Painter, start: Pos2, width: f32, opacity: f32) {
-        let stroke = Stroke::new(2.5_f32, self.color.gamma_multiply(opacity));
-        painter.hline(start.x..=start.x + width, start.y, stroke);
-        self.paint_symbol(painter, start + vec2(0.5 * width, 0.0), opacity);
-    }
-}
-
-/// A line of the readout.
-#[derive(Default)]
-struct Row {
-    look: Option<Look>,
-    name: String,
-    value: String,
-    slowest: String,
-    is_nearest: bool,
-}
-
-/// Paints a table beside the pointer. Its painter is that of a layer above the page, so it may
-/// leave the plot, but it stays in the window.
-fn paint_table(painter: &Painter, pointer: Pos2, title: String, rows: &[Row]) {
-    const PADDING: Vec2 = vec2(10.0, 8.0);
-    const LINE: f32 = 17.0;
-    const KEY: f32 = 22.0;
-    const GAP: f32 = 14.0;
-
-    let pal = for_painter(painter);
-    let title = painter.layout_no_wrap(title, value_font(), pal.text);
-    let cells: Vec<[Arc<Galley>; 3]> = rows
-        .iter()
-        .map(|row| {
-            let ink = if row.is_nearest { pal.text } else { pal.muted };
-            let value = if row.look.is_some() {
-                pal.text
-            } else {
-                pal.muted
-            };
-            [
-                truncated(painter, &row.name, label_font(), ink, 190.0),
-                painter.layout_no_wrap(row.value.clone(), label_font(), value),
-                painter.layout_no_wrap(row.slowest.clone(), label_font(), pal.muted),
-            ]
-        })
-        .collect();
-    let widths: [f32; 3] = std::array::from_fn(|column| {
-        let widths = cells.iter().map(|line| line[column].size().x);
-        widths.fold(0.0, f32::max)
-    });
-    // Where the numbers of both columns end.
-    let value_end = KEY + widths[0] + GAP + widths[1];
-    let slowest_end = value_end + GAP + widths[2];
-    let end = if widths[2] > 0.0 {
-        slowest_end
-    } else {
-        value_end
-    };
-
-    let head = title.size().y + 5.0;
-    let size = vec2(end.max(title.size().x), head + LINE * rows.len() as f32);
-    let window = painter.clip_rect().shrink(4.0);
-    let frame = beside(pointer, size + 2.0 * PADDING, window);
-    let (fill, edge) = if is_dark(painter) {
-        (pal.base.gamma_multiply(0.96), pal.border)
-    } else {
-        // White on white needs a shadow, as below the tooltips of the other charts.
-        let shadow = painter.ctx().style().visuals.popup_shadow;
-        painter.add(shadow.as_shape(frame, 6.0));
-        (pal.panel, pal.edge)
-    };
-    let edge = Stroke::new(1.0 / painter.pixels_per_point(), edge);
-    painter.rect(frame, 6.0, fill, edge, StrokeKind::Inside);
-
-    let origin = frame.min + PADDING;
-    painter.galley(origin, title, pal.text);
-    for (index, (row, line)) in rows.iter().zip(cells).enumerate() {
-        let middle = origin.y + head + LINE * (index as f32 + 0.5);
-        if let Some(look) = row.look {
-            look.paint_key(painter, pos2(origin.x, middle), 14.0, 1.0);
-        }
-        let [name, value, slowest] = line;
-        for (galley, x) in [
-            (name, KEY),
-            (value.clone(), value_end - value.size().x),
-            (slowest.clone(), slowest_end - slowest.size().x),
-        ] {
-            let corner = pos2(origin.x + x, middle - 0.5 * galley.size().y);
-            painter.galley(corner, galley, pal.text);
-        }
-    }
-}
-
-/// A place beside the pointer, at its right if there is room, and inside of the window.
-fn beside(pointer: Pos2, size: Vec2, window: Rect) -> Rect {
-    const GAP: f32 = 16.0;
-    let right = pointer.x + GAP;
-    let x = if right + size.x <= window.right() {
-        right
-    } else {
-        pointer.x - GAP - size.x
-    };
-    let y = pointer.y - 0.5 * size.y;
-    let min = pos2(
-        x.min(window.right() - size.x).max(window.left()),
-        y.min(window.bottom() - size.y).max(window.top()),
-    );
-    Rect::from_min_size(min, size)
-}
-
-/// A run in the legend.
-fn entry(ui: &mut Ui, track: &Track, size: Vec2) -> Response {
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    if ui.is_rect_visible(rect) {
-        let (painter, pal) = (ui.painter_at(rect), colors(ui));
-        if response.hovered() || response.has_focus() {
-            painter.rect_filled(rect, 6.0, pal.above);
-        }
-        if response.has_focus() {
-            let ring = Stroke::new(1.0_f32, pal.trace);
-            painter.rect_stroke(rect, 6.0, ring, StrokeKind::Inside);
-        }
-        let is_off = track.hidden || track.is_empty();
-        // Dark ink on white fades sooner than white on a dark card.
-        let faded = if is_dark(&painter) { 0.35 } else { 0.5 };
-        let opacity = if is_off { faded } else { 1.0 };
-        let middle = rect.center().y;
-        let start = pos2(rect.left() + 8.0, middle);
-        Look::of(track.slot, &painter).paint_key(&painter, start, 18.0, opacity);
-
-        let remark = if track.is_empty() {
-            "no data".to_owned()
-        } else if track.offset_s != 0.0 {
-            let sign = if track.offset_s > 0.0 { "+" } else { "" };
-            format!("{sign}{} s", trimmed(track.offset_s, 3))
-        } else {
-            String::new()
-        };
-        let remark = painter.layout_no_wrap(remark, label_font(), pal.muted);
-        let left = rect.left() + 34.0;
-        let end = rect.right() - 8.0 - remark.size().x;
-        let ink = pal.text.gamma_multiply(opacity);
-        let name = truncated(&painter, &track.name, value_font(), ink, end - 6.0 - left);
-        painter.galley(pos2(left, middle - 0.5 * name.size().y), name, ink);
-        painter.galley(pos2(end, middle - 0.5 * remark.size().y), remark, pal.muted);
-    }
-    response.widget_info(|| {
-        let (is_shown, name) = (!track.hidden, track.name.as_str());
-        WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), is_shown, name)
-    });
-    response
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_ui(|ui| {
-            ui.label(track.name.as_str());
-            let facts = RichText::new(track.facts()).size(12.0);
-            ui.label(facts.color(colors(ui).muted));
-        })
-}
-
-use crate::desktop::option;
-
-fn note(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.0).color(colors(ui).muted));
-}
-
-/// Whether the page of `painter` has its dark theme.
-fn is_dark(painter: &Painter) -> bool {
-    painter.ctx().style().visuals.dark_mode
-}
-
-fn label_font() -> FontId {
-    FontId::proportional(11.0)
-}
-
-fn value_font() -> FontId {
-    FontId::proportional(13.0)
-}
-
-/// A text in one line that ends with an ellipsis if it is too wide.
-fn truncated(
-    painter: &Painter,
-    text: &str,
-    font: FontId,
-    color: Color32,
-    width: f32,
-) -> Arc<Galley> {
-    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = TextWrapping::truncate_at_width(width.max(1.0));
-    painter.layout_job(job)
 }
 
 /// The smallest step of 1, 2 or 5 times a power of ten that divides `length` into at most `most`
@@ -1983,6 +1771,14 @@ fn percentile_text(depth: f64, unit: Unit) -> String {
         Unit::Fps => slower,
     };
     format!("P{}", trimmed(percent, decimals))
+}
+
+/// [`percentile_text`] with the share of the frames beyond it, which is the same in both units.
+fn percentile_title(depth: f64, unit: Unit, lang: Language) -> String {
+    let slower = 100.0 * share(depth);
+    let slower = trimmed(slower, percent_decimals(slower));
+    let name = percentile_text(depth, unit);
+    lang.message("{}  ·  {}% of the frames are slower", [name, slower])
 }
 
 /// Decimals for two digits of a small percentage.
@@ -2052,8 +1848,6 @@ fn time_text(seconds: f64, clock: bool, decimals: usize) -> String {
 mod tests {
     use super::*;
     use crate::model::Frame;
-    use egui::epaint::Primitive;
-    use egui::{CentralPanel, Context, Event, Modifiers, RawInput, Rgba, Theme};
 
     /// Equal but for the rounding of double operations.
     #[track_caller]
@@ -2086,6 +1880,18 @@ mod tests {
 
     fn series(intervals: &[f64]) -> Series {
         Series::new(&run(intervals), Timing::Present)
+    }
+
+    /// The same intervals, each frame at the start of its own. CapFrameX and PresentMon 2 stamp a
+    /// row with the start of the CPU work.
+    fn started(intervals: &[f64]) -> Series {
+        let mut time_s = 0.0;
+        let samples = intervals.iter().map(|ms| {
+            let sample = (time_s, *ms);
+            time_s += ms / 1000.0;
+            sample
+        });
+        Series::from_samples(samples.collect(), 0.0)
     }
 
     /// Intervals of 6 to 10 ms with a spike now and then, the same on every machine.
@@ -2273,6 +2079,136 @@ mod tests {
     }
 
     #[test]
+    fn a_freeze_has_its_low_rate_when_a_row_carries_the_start_of_its_frame() {
+        let mut intervals = vec![10.0; 1000];
+        intervals[500] = 3000.0;
+        // The game stands still from 5 to 8 s, whichever end of an interval the source stamps.
+        for series in [started(&intervals), series(&intervals)] {
+            assert!(series.gaps.is_empty());
+            assert!((series.rolling_fps(4.25, 1.0).unwrap() - 100.0).abs() < 1.0);
+            assert!((series.rolling_fps(4.75, 1.0).unwrap() - 75.0).abs() < 1.0);
+            assert!(series.rolling_fps(6.5, 1.0).is_some_and(|fps| fps < 1.0));
+            assert!(series.rolling_fps(7.75, 1.0).unwrap() < 30.0);
+            assert!((series.rolling_fps(8.75, 1.0).unwrap() - 100.0).abs() < 1.0);
+            // The curve has no hole, and its bottom is as long as the freeze less the window.
+            let marks = series.trend(1.0, series.extent().unwrap(), 500);
+            assert!(marks[1..].iter().all(|mark| mark.joined));
+            let low = marks.iter().filter(|mark| mark.value < 1.0);
+            let low: Vec<f64> = low.map(|mark| mark.x).collect();
+            assert!((low[0] - 5.5).abs() < 0.1 && (low[low.len() - 1] - 7.5).abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn a_freeze_of_a_frame_generation_pair_is_where_it_was() {
+        // Both frames of a pair have the start of the rendered one, which CapFrameX spreads.
+        let mut start_s = 0.0;
+        let mut samples = Vec::new();
+        for pair in 0..400 {
+            let work_ms = if pair == 200 { 3000.0 } else { 20.0 };
+            samples.extend([(start_s, work_ms - 0.1), (start_s + 1e-4, 0.1)]);
+            start_s += work_ms / 1000.0;
+        }
+        let series = Series::from_samples(samples, 0.0);
+        assert!(series.gaps.is_empty());
+        assert!((series.rolling_fps(3.4, 1.0).unwrap() - 100.0).abs() < 1.0);
+        assert!(series.rolling_fps(5.5, 1.0).is_some_and(|fps| fps < 1.0));
+        assert!((series.rolling_fps(7.6, 1.0).unwrap() - 100.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_drop_shows_in_the_trend_of_a_long_run() {
+        for at in [60_100, 60_150, 60_350] {
+            let mut intervals = vec![10.0; 120_000];
+            intervals[at] = 500.0;
+            let series = series(&intervals);
+            let marks = series.trend(1.0, series.extent().unwrap(), 464);
+            assert!(marks.len() <= 466);
+            let (lowest, highest) = marks
+                .iter()
+                .fold(NOTHING, |found, mark| widened(found, (mark.low, mark.high)));
+            // Half of the window stands still, and the frame itself counts as well.
+            assert!((lowest - 51.0).abs() < 1e-6, "frame {at}: {lowest} FPS");
+            assert!((highest - 100.0).abs() < 1e-6);
+            assert!(
+                marks
+                    .iter()
+                    .all(|mark| mark.low <= mark.value && mark.value <= mark.high)
+            );
+        }
+    }
+
+    #[test]
+    fn the_moving_average_never_leaves_the_values_of_its_turns() {
+        let intervals = jittered(6000);
+        for series in [series(&intervals), started(&intervals)] {
+            for window_s in [0.1, 1.0, 7.0] {
+                let (from_s, to_s) = series.extent().unwrap();
+                let marks = series.trend(window_s, (from_s, to_s), 23);
+                let (lowest, highest) = marks
+                    .iter()
+                    .fold(NOTHING, |found, mark| widened(found, (mark.low, mark.high)));
+                let sampled = (0..50_000).filter_map(|step| {
+                    let time_s = from_s + (to_s - from_s) * f64::from(step) / 49_999.0;
+                    series.rolling_fps(time_s, window_s)
+                });
+                let (low, high) = sampled.fold(NOTHING, |found, fps| widened(found, (fps, fps)));
+                assert!(
+                    lowest <= low + 1e-6 && highest >= high - 1e-6,
+                    "{window_s} s"
+                );
+                // Nor is any of them an invention.
+                assert!(low - lowest < 1.5 && highest - high < 1.5, "{window_s} s");
+            }
+        }
+    }
+
+    #[test]
+    fn zooming_does_not_walk_along_the_run_again() {
+        let series = series(&jittered(20_000));
+        let (from_s, to_s) = series.extent().unwrap();
+        let _ = series.trend(1.0, (from_s, to_s), 900);
+        let known = series.turns(1.0).points.as_ptr();
+        for part in 2..50 {
+            let end_s = from_s + (to_s - from_s) / f64::from(part);
+            assert!(!series.trend(1.0, (from_s, end_s), 900).is_empty());
+            assert_eq!(series.turns(1.0).points.as_ptr(), known);
+        }
+        // Another window has other turns.
+        let _ = series.trend(2.0, (from_s, to_s), 900);
+        assert_eq!(series.turns(2.0).window_s, 2.0);
+    }
+
+    #[test]
+    fn a_hole_narrower_than_a_column_breaks_the_trend_and_hides_no_drop() {
+        // 20 minutes at 100 FPS without the time from 600 to 602 s, and 20 ms frames before it.
+        let mut samples = Vec::new();
+        let mut time_s = 0.0;
+        while time_s < 1200.0 {
+            let ms = if (599.5..600.0).contains(&time_s) {
+                20.0
+            } else {
+                10.0
+            };
+            time_s += ms / 1000.0;
+            if (599.995..601.995).contains(&time_s) {
+                time_s += 2.0;
+            }
+            samples.push((time_s, ms));
+        }
+        let series = Series::from_samples(samples, 0.0);
+        assert_eq!(series.gaps.len(), 1);
+        for columns in [100, 200, 464, 1200] {
+            let marks = series.trend(1.0, series.extent().unwrap(), columns);
+            assert!(marks.is_sorted_by(|a, b| a.x <= b.x));
+            assert_eq!(marks.iter().filter(|mark| !mark.joined).count(), 2);
+            assert!(marks.iter().all(|mark| !(600.01..601.97).contains(&mark.x)));
+            let lowest = marks.iter().map(|mark| mark.low).fold(f64::MAX, f64::min);
+            assert!(lowest < 67.0, "{columns} columns: {lowest} FPS");
+        }
+    }
+
+    #[test]
     fn broken_values_are_left_out_and_late_rows_sorted_in() {
         let samples = vec![
             (5.02, 10.0),
@@ -2350,26 +2286,28 @@ mod tests {
         fn slots(tracks: &[Track]) -> Vec<usize> {
             tracks.iter().map(|track| track.slot).collect()
         }
-        let mut tracks = adopt(Vec::new(), ["a", "b", "b", "c"]);
+        let mut tracks = adopt(Vec::new(), [("a", 1), ("b", 2), ("b", 3), ("c", 4)]);
         assert_eq!(slots(&tracks), [0, 1, 2, 3]);
         tracks[2].hidden = true;
         tracks[3].offset_s = 1.5;
 
-        let tracks = adopt(tracks, ["new", "c", "b", "b"]);
+        let tracks = adopt(tracks, [("new", 5), ("c", 4), ("b", 2), ("b", 3)]);
         assert_eq!(slots(&tracks), [0, 3, 1, 2]);
         assert_eq!(tracks[1].offset_s, 1.5);
         let hidden: Vec<bool> = tracks.iter().map(|track| track.hidden).collect();
         assert_eq!(hidden, [false, false, false, true]);
 
-        let many: Vec<String> = (0..32).map(|index| format!("run {index}")).collect();
-        let tracks = adopt(tracks, many.iter().map(String::as_str));
+        let tracks = adopt(tracks, (10..42).map(|recording| ("run", recording)));
         assert_eq!(slots(&tracks), (0..32).collect::<Vec<usize>>());
-        let ctx = Context::default();
-        let painter = ctx.debug_painter();
-        for theme in [Theme::Dark, Theme::Light] {
-            ctx.set_theme(theme);
-            let looks = tracks.iter().map(|track| Look::of(track.slot, &painter));
-            let looks: Vec<Look> = looks.collect();
+        for mode in [
+            crate::desktop::Appearance::Dark,
+            crate::desktop::Appearance::Light,
+        ] {
+            let p = Palette::new(mode);
+            let looks: Vec<_> = tracks
+                .iter()
+                .map(|track| (color(track.slot, p), symbol(track.slot)))
+                .collect();
             for (index, look) in looks.iter().enumerate() {
                 assert!(!looks[..index].contains(look), "{index} looks like another");
             }
@@ -2377,9 +2315,49 @@ mod tests {
     }
 
     #[test]
+    fn an_offset_stays_with_its_recording_when_two_have_the_same_label() {
+        let (first, second) = (run(&[10.0; 200]), run(&[20.0; 200]));
+        let label = "Game  /  1";
+        let mut curves = Curves::default();
+        assert!(curves.prepare(&[(label, &first), (label, &second)], Timing::Present, 1));
+        curves.tracks[0].offset_s = 2.0;
+        curves.tracks[0].hidden = true;
+        let settings = |curves: &Curves| {
+            let tracks = curves.tracks.iter();
+            let tracks = tracks.map(|track| (track.offset_s, track.hidden, track.slot));
+            tracks.collect::<Vec<_>>()
+        };
+        // "Use as baseline" on the second one.
+        assert!(curves.prepare(&[(label, &second), (label, &first)], Timing::Present, 2));
+        assert_eq!(settings(&curves), [(0.0, false, 1), (2.0, true, 0)]);
+        // Another timing and another name change nothing.
+        let renamed = [(label, &second), ("Before the update", &first)];
+        assert!(curves.prepare(&renamed, Timing::Display, 3));
+        assert_eq!(settings(&curves), [(0.0, false, 1), (2.0, true, 0)]);
+        assert_eq!(curves.tracks[1].name, "Before the update");
+        // The first one is unpinned.
+        assert!(curves.prepare(&[(label, &second)], Timing::Present, 4));
+        assert_eq!(settings(&curves), [(0.0, false, 1)]);
+    }
+
+    #[test]
+    fn a_recording_that_is_in_the_list_twice_goes_by_its_name() {
+        let mut tracks = adopt(Vec::new(), [("original", 1), ("copy", 1)]);
+        tracks[0].offset_s = 1.0;
+        tracks[1].offset_s = 2.0;
+        let offsets =
+            |tracks: &[Track]| -> Vec<f64> { tracks.iter().map(|track| track.offset_s).collect() };
+        let tracks = adopt(tracks, [("copy", 1), ("original", 1)]);
+        assert_eq!(offsets(&tracks), [2.0, 1.0]);
+        // With new names they keep their order.
+        let tracks = adopt(tracks, [("a", 1), ("b", 1), ("c", 1)]);
+        assert_eq!(offsets(&tracks), [2.0, 1.0, 0.0]);
+    }
+
+    #[test]
     fn a_double_click_shows_a_run_alone_and_the_next_one_all_again() {
         let mut curves = Curves {
-            tracks: adopt(Vec::new(), ["a", "b", "c"]),
+            tracks: adopt(Vec::new(), [("a", 1), ("b", 2), ("c", 3)]),
             ..Curves::default()
         };
         let hidden = |curves: &Curves| {
@@ -2470,6 +2448,74 @@ mod tests {
         let several = curves.readings(0.045, 0.006);
         assert_close(several[0].value, 50.0);
         assert_close(several[0].slowest.unwrap(), 1000.0 / 30.0);
+    }
+
+    #[test]
+    fn a_list_without_room_for_all_runs_shows_those_at_the_pointer() {
+        let reading = |track: usize| Reading {
+            track,
+            x: 0.0,
+            value: 100.0 - track as f64,
+            slowest: None,
+        };
+        let readings: Vec<Reading> = (0..20).map(reading).collect();
+        let listed = |level, most| listed(&readings, level, most).unwrap();
+        assert_eq!(listed(200.0, 12), (0..12, 0));
+        assert_eq!(listed(90.2, 12), (4..16, 10));
+        assert_eq!(listed(0.0, 12), (8..20, 19));
+        assert_eq!(listed(81.0, 1), (19..20, 19));
+        // All of them fit.
+        assert_eq!(listed(90.2, 20), (0..20, 10));
+        assert_eq!(listed(90.2, 50), (0..20, 10));
+        assert_eq!(super::listed(&[], 1.0, 12), None);
+    }
+
+    #[test]
+    fn the_pointer_of_the_l_shape_snaps_to_a_label() {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(398.)));
+        let across = (0.0, 4.0);
+        let chart = Chart::new(bounds, across, (0.0, 50.0)).unwrap();
+        let p99 = px(chart.x.position(2.0));
+        assert_eq!(snapped(chart, across, p99 + px(4.)), 2.0);
+        assert_eq!(snapped(chart, across, p99 - px(4.)), 2.0);
+        assert_eq!(
+            percentile_title(2.0, Unit::Ms, Language::English),
+            "P99  ·  1% of the frames are slower"
+        );
+        assert_eq!(
+            percentile_title(2.0, Unit::Fps, Language::English),
+            "P1  ·  1% of the frames are slower"
+        );
+        assert_eq!(
+            percentile_title(3.0, Unit::Ms, Language::English),
+            "P99.9  ·  0.1% of the frames are slower"
+        );
+        // Further away the pointer has a place of its own.
+        let beside = snapped(chart, across, p99 - px(20.));
+        assert!((1.9..1.95).contains(&beside), "{beside}");
+        assert_eq!(
+            percentile_title(beside, Unit::Ms, Language::English),
+            "P98.8  ·  1.2% of the frames are slower"
+        );
+    }
+
+    #[test]
+    fn the_readout_of_a_long_trend_names_the_drop_in_its_pixel() {
+        let mut intervals = vec![10.0; 120_000];
+        intervals[60_150] = 500.0;
+        let run = run(&intervals);
+        let mut curves = Curves::default();
+        curves.prepare(&[("run", &run)], Timing::Present, 1);
+        curves.options.view = View::Trend;
+        let at = |x: f64, reach: f64| {
+            let reading = curves.readings(x, reach)[0];
+            (reading.value.round(), reading.slowest.map(f64::round))
+        };
+        // The freeze lies between 601.5 and 602 s.
+        assert_eq!(at(599.5, 2.0), (100.0, Some(51.0)));
+        assert_eq!(at(590.0, 2.0), (100.0, Some(100.0)));
+        // Zoomed in, the average at the pointer says it all.
+        assert_eq!(at(601.75, 0.1), (51.0, None));
     }
 
     #[test]
@@ -2564,315 +2610,173 @@ mod tests {
     }
 
     #[test]
-    fn a_readout_stays_in_the_window_and_off_the_pointer() {
-        let window = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0));
-        let size = vec2(100.0, 40.0);
-        assert!(beside(pos2(100.0, 100.0), size, window).left() > 100.0);
-        assert!(beside(pos2(380.0, 100.0), size, window).right() < 380.0);
-        assert_eq!(beside(pos2(100.0, 2.0), size, window).top(), 0.0);
-        let tiny = Rect::from_min_size(Pos2::ZERO, vec2(90.0, 30.0));
-        assert_eq!(beside(pos2(45.0, 15.0), size, tiny).min, Pos2::ZERO);
-    }
-
-    /// Shows the graphs without a window. egui decides from the pass before what the pointer is
-    /// over, so everything has to be shown once before it reacts.
-    struct Stage {
-        ctx: Context,
-        curves: Curves,
-        time: f64,
-        width: f32,
-    }
-
-    /// What a pass painted.
-    struct Painted {
-        area: Rect,
-        texts: Vec<String>,
-        inks: Vec<Color32>,
-        circles: usize,
-        vertices: usize,
-    }
-
-    impl Stage {
-        fn new(width: f32) -> Self {
-            Self {
-                ctx: Context::default(),
-                curves: Curves::default(),
-                time: 1.0,
-                width,
-            }
-        }
-
-        fn view(&mut self, view: View) {
-            self.curves.options.view = view;
-        }
-
-        /// Fails if anything would reach the screen without a proper place.
-        fn show(&mut self, runs: &[(&str, &Run)], events: Vec<Event>) -> Painted {
-            self.time += 1.0 / 60.0;
-            let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 1600.0))),
-                time: Some(self.time),
-                events,
-                ..RawInput::default()
-            };
-            let (curves, width) = (&mut self.curves, self.width);
-            let mut area = Rect::NOTHING;
-            let output = self.ctx.run(input, |ctx| {
-                CentralPanel::default().show(ctx, |ui| {
-                    ui.set_width(width);
-                    area = curves.show(ui, runs, Timing::Present, 1);
-                });
-            });
-            let texts = output.shapes.iter().filter_map(|clipped| {
-                if let Shape::Text(text) = &clipped.shape {
-                    Some(text.galley.text().to_owned())
-                } else {
-                    None
-                }
-            });
-            let texts = texts.collect();
-            let mut inks = Vec::new();
-            for clipped in &output.shapes {
-                // Debug builds of egui mark uneven layouts with a text of their own.
-                if let Shape::Text(text) = &clipped.shape
-                    && text.galley.text() != "Unaligned"
-                {
-                    let sections = text.galley.job.sections.iter();
-                    inks.extend(sections.map(|section| section.format.color));
-                }
-            }
-            let is_circle =
-                |clipped: &&egui::epaint::ClippedShape| matches!(clipped.shape, Shape::Circle(_));
-            let circles = output.shapes.iter().filter(is_circle).count();
-            let mut vertices = 0;
-            for clipped in self.ctx.tessellate(output.shapes, output.pixels_per_point) {
-                if let Primitive::Mesh(mesh) = clipped.primitive {
-                    vertices += mesh.vertices.len();
-                    let is_placed = mesh.vertices.iter().all(|v| v.pos.is_finite());
-                    assert!(is_placed, "a vertex without a place at width {width}");
-                }
-            }
-            Painted {
-                area,
-                texts,
-                inks,
-                circles,
-                vertices,
-            }
-        }
-    }
-
-    fn moved(position: Pos2) -> Event {
-        Event::PointerMoved(position)
-    }
-
-    fn button(position: Pos2, pressed: bool) -> Event {
-        Event::PointerButton {
-            pos: position,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        }
-    }
-
-    #[test]
-    fn any_runs_paint_in_every_view_at_any_width() {
-        let empty = Run::default();
-        let single = run(&[16.0]);
-        let level = run(&[16.67; 40]);
-        let normal = run(&jittered(3000));
-        let mut broken = run(&jittered(40));
-        broken.frames[3].present_ms = None;
-        broken.frames[4].present_ms = Some(f64::NAN);
-        broken.frames[5].time_s = f64::INFINITY;
-        broken.frames[6].time_s = 900.0;
-        broken.frames[7].present_ms = Some(1e-6);
-        broken.frames[8].present_ms = Some(86_400_000.0);
-        let lists: [Vec<(&str, &Run)>; 5] = [
-            vec![],
-            vec![("empty", &empty)],
-            vec![("single", &single)],
-            vec![("broken", &broken), ("empty", &empty)],
-            vec![
-                ("normal", &normal),
-                ("level", &level),
-                ("single", &single),
-                (
-                    "a name that is much too long for any legend, \nwith a new line",
-                    &normal,
-                ),
-            ],
-        ];
-        for runs in &lists {
-            for view in View::ALL {
-                for width in [1.0, 90.0, 660.0, 1040.0] {
-                    let mut stage = Stage::new(width);
-                    stage.view(view);
-                    stage.curves.options.aligning = true;
-                    let area = stage.show(runs, vec![]).area;
-                    assert_eq!(area == Rect::NOTHING, runs.is_empty());
-                    if !runs.is_empty() {
-                        for share in [0.0, 0.4, 1.0] {
-                            let x = area.left() + share * area.width();
-                            stage.show(runs, vec![moved(pos2(x, area.center().y))]);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn many_long_runs_stay_cheap_to_paint() {
         let long = run(&jittered(30_000));
-        let names: Vec<String> = (0..32).map(|index| format!("run {index}")).collect();
-        let runs: Vec<(&str, &Run)> = names.iter().map(|name| (name.as_str(), &long)).collect();
-        let mut stage = Stage::new(1040.0);
+        let names: Vec<String> = (0..32).map(|i| format!("run {i}")).collect();
+        let runs: Vec<(&str, &Run)> = names.iter().map(|n| (n.as_str(), &long)).collect();
+        let mut state = Curves::default();
         for view in View::ALL {
-            stage.view(view);
-            // It takes a few passes to prepare them.
+            state.options.view = view;
             for _ in 0..5 {
-                stage.show(&runs, vec![]);
+                state.prepare(&runs, Timing::Present, 1);
             }
-            let is_ready = |track: &Track| track.series.is_some();
-            assert!(stage.curves.tracks.iter().all(is_ready));
-            let scene = stage.curves.scene.as_ref().unwrap();
+            assert!(state.tracks.iter().all(|track| track.series.is_some()));
+            let across = state.visible(state.whole());
+            state.refresh(across, 1040.);
+            let cache = state.scene.borrow();
+            let scene = cache.as_ref().unwrap();
+            let marks: usize = scene.curves.iter().map(|c| c.marks.len()).sum();
             assert_eq!(scene.curves.len(), 32);
-            let marks: usize = scene.curves.iter().map(|curve| curve.marks.len()).sum();
             assert!(marks <= MAX_COLUMNS + 2 * 32, "{view:?}: {marks} marks");
-            let painted = stage.show(&runs, vec![]);
-            assert!(painted.vertices < 400_000, "{} vertices", painted.vertices);
         }
     }
 
-    #[test]
-    fn the_readout_lists_the_runs_under_the_pointer() {
-        let (fast, slow) = (run(&[10.0; 3000]), run(&[20.0; 1500]));
-        let runs = [("fast", &fast), ("slow", &slow)];
-        let mut stage = Stage::new(900.0);
-        let expected = [
-            (View::LShape, ["10.00 ms", "20.00 ms"]),
-            (View::FrameTime, ["10.00 ms", "20.00 ms"]),
-            (View::Fps, ["100.0 fps", "50.0 fps"]),
-            (View::Trend, ["100.0 fps", "50.0 fps"]),
-        ];
-        for (view, values) in expected {
-            stage.view(view);
-            let area = stage.show(&runs, vec![]).area;
-            let painted = stage.show(&runs, vec![moved(area.center())]);
-            for value in values {
-                let is_listed = painted.texts.iter().any(|text| text == value);
-                assert!(is_listed, "{view:?} without {value}: {:?}", painted.texts);
+    /// The graphs of some runs in a window that is only simulated.
+    #[cfg(debug_assertions)]
+    struct Panel(gpui::Entity<Desktop>, Vec<Run>);
+
+    #[cfg(debug_assertions)]
+    impl gpui::Render for Panel {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let names = (1..=self.1.len()).map(|number| format!("run {number}"));
+            let names: Vec<String> = names.collect();
+            let runs: Vec<(&str, &Run)> = names.iter().map(String::as_str).zip(&self.1).collect();
+            self.0.update(cx, |s, cx| {
+                begin_frame(Palette::new(crate::desktop::Appearance::Dark), cx);
+                show(
+                    &mut s.charts.curves,
+                    &runs,
+                    Timing::Present,
+                    1,
+                    s.prefs.language,
+                    cx,
+                )
+            })
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn the_readout_lists_the_runs_at_the_pointer_and_ctrl_shows_one_alone(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::Modifiers;
+        let app = cx.new(|_| Desktop::default());
+        app.update(cx, |s, _| s.charts.curves.options.view = View::FrameTime);
+        let runs = (0..20)
+            .map(|track| run(&[10.0 + f64::from(track); 300]))
+            .collect();
+        let view = app.clone();
+        let (_, mut window) = cx.add_window_view(move |_, cx| {
+            cx.observe(&view, |_, _, cx| cx.notify()).detach();
+            Panel(view, runs)
+        });
+        let p = Palette::new(crate::desktop::Appearance::Dark);
+        for (height, listed) in [(852., READOUT_ROWS), (640., 8)] {
+            window.simulate_resize(size(px(1100.), px(height)));
+            cx.run_until_parked_with_frame();
+            for track in [0_usize, 10, 19] {
+                let chart = app.read_with(cx, |s, _| s.charts.curves.gesture.chart());
+                let run = chart.unwrap().at(1.0, 10.0 + track as f64);
+                window.simulate_mouse_move(run, None, Modifiers::none());
+                cx.run_until_parked_with_frame();
+                let mut bubbles: Vec<_> = window.update(|window, _| {
+                    let height = px(26.).scale(window.scale_factor());
+                    let quads = window.painted_quads().into_iter();
+                    let bubbles = quads.filter(|quad| {
+                        quad.background.as_solid() == Some(p.panel)
+                            && quad.bounds.size.height == height
+                    });
+                    bubbles
+                        .map(|quad| (quad.bounds.origin.y, quad.border_color))
+                        .collect()
+                });
+                // Each of them consists of several quads.
+                bubbles.sort_by_key(|bubble| bubble.0);
+                bubbles.dedup();
+                let edges: Vec<Hsla> = bubbles.into_iter().map(|bubble| bubble.1).collect();
+                // A title and the rows, one of which has the color of the run at the pointer.
+                assert_eq!(edges.len(), listed + 1, "run {track} at {height}");
+                let marked: Vec<_> = edges.iter().filter(|edge| **edge != p.border).collect();
+                assert_eq!(marked, [&color(track, p)]);
             }
         }
-        // A hidden run is not listed, and the pointer beside the plot asks for nothing.
-        stage.curves.tracks[1].hidden = true;
-        let area = stage.show(&runs, vec![]).area;
-        let painted = stage.show(&runs, vec![moved(area.center())]);
-        assert!(painted.texts.iter().any(|text| text == "100.0 fps"));
-        assert!(!painted.texts.iter().any(|text| text == "50.0 fps"));
-        stage.show(&runs, vec![moved(pos2(1300.0, 1500.0))]);
-        let painted = stage.show(&runs, vec![]);
-        assert!(!painted.texts.iter().any(|text| text == "100.0 fps"));
-    }
 
-    /// The contrast of two colors, as WCAG defines it.
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        let luminance = |color: Color32| {
-            let color = Rgba::from(color);
-            0.2126 * color.r() + 0.7152 * color.g() + 0.0722 * color.b()
+        let third = window
+            .debug_bounds("3  ·  run 3")
+            .expect("a legend")
+            .center();
+        let control = Modifiers {
+            control: true,
+            ..Modifiers::none()
         };
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        let mut click = |modifiers| {
+            window.simulate_click(third, modifiers);
+            cx.run_until_parked_with_frame();
+            app.read_with(cx, |s, _| {
+                let tracks = s.charts.curves.tracks.iter().enumerate();
+                let shown = tracks.filter(|(_, track)| !track.hidden);
+                shown.map(|(index, _)| index).collect::<Vec<usize>>()
+            })
+        };
+        assert_eq!(click(control), [2]);
+        assert_eq!(click(control), (0..20).collect::<Vec<usize>>());
+        assert_eq!(click(Modifiers::none()).len(), 19);
     }
 
     #[test]
-    fn runs_and_texts_stand_out_in_both_themes() {
-        let (fast, slow) = (run(&[10.0; 3000]), run(&[20.0; 1500]));
-        let runs = [("fast", &fast), ("slow", &slow)];
-        let mut stage = Stage::new(900.0);
-        // There and back, since the curves and the layouts of the texts are kept.
-        for theme in [Theme::Dark, Theme::Light, Theme::Dark] {
-            stage.ctx.set_theme(theme);
-            let painter = stage.ctx.debug_painter();
-            let pal = for_painter(&painter);
-            for slot in 0..COLORS {
-                let ink = Look::of(slot, &painter).color;
-                let ratio = contrast(ink, pal.panel);
-                assert!(ratio >= 3.5, "{theme:?}: {ratio} for run {slot}");
-                // The first series uses neutral ink. Keep the unmarked
-                // comparison lines distinct from it, even in grayscale.
-                if slot > 0 {
-                    assert!(contrast(ink, pal.trace) >= 1.5, "{theme:?}: run {slot}");
+    fn wheel_zoom_fixes_the_pointer_and_reset_restores_the_extent() {
+        let run = run(&[10.; 101]);
+        let mut state = Curves::default();
+        state.prepare(&[("run", &run)], Timing::Present, 1);
+        state.options.view = View::FrameTime;
+        state.scroll(0.25, 2., 0.);
+        let (from, to) = state.visible(state.whole());
+        assert_close(from, 0.125);
+        assert_close(to, 0.625);
+        state.zoom(None);
+        assert_eq!(state.visible(state.whole()), state.whole());
+    }
+
+    #[test]
+    fn clipped_curves_meet_the_edge_without_drawing_false_plateaus() {
+        let a = Mark::point(5., 10., 1., true);
+        let b = Mark::point(7., 30., 1., true);
+        assert_eq!(crossing(a, b, 20.), Some(6.));
+        assert_eq!(crossing(b, a, 20.), Some(6.));
+        assert_eq!(crossing(a, b, 5.), None);
+        assert_eq!(crossing(a, b, 35.), None);
+    }
+
+    #[test]
+    fn the_runs_stand_out_from_the_page_and_from_the_first_one() {
+        // As WCAG defines it.
+        fn luminance(color: Hsla) -> f32 {
+            let linear = |part: f32| {
+                if part <= 0.04045 {
+                    part / 12.92
+                } else {
+                    ((part + 0.055) / 1.055).powf(2.4)
                 }
+            };
+            let color = color.to_rgb();
+            0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+        }
+        fn contrast(a: Hsla, b: Hsla) -> f32 {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        }
+        for mode in [
+            crate::desktop::Appearance::Dark,
+            crate::desktop::Appearance::Light,
+        ] {
+            let p = Palette::new(mode);
+            for slot in 0..COLORS {
+                let ink = color(slot, p);
+                assert!(contrast(ink, p.panel) >= 3.5, "{mode:?}: run {slot}");
+                let first = contrast(ink, color(0, p));
+                assert!(slot == 0 || first >= 1.5, "{mode:?}: run {slot}, {first}");
             }
-
-            let area = stage.show(&runs, vec![]).area;
-            let painted = stage.show(&runs, vec![moved(area.center())]);
-            assert!(painted.texts.iter().any(|text| text == "10.00 ms"));
-            // The options bring their own ink.
-            let inks = [pal.text, pal.muted, Color32::PLACEHOLDER];
-            let is_known = painted.inks.iter().all(|ink| inks.contains(ink));
-            assert!(is_known, "{theme:?}: {:?}", painted.inks);
         }
-    }
-
-    #[test]
-    fn frames_get_dots_only_where_they_have_room() {
-        let (short, long) = (run(&[10.0; 100]), run(&[10.0; 6001]));
-        let runs = [("short", &short), ("long", &long)];
-        let mut stage = Stage::new(900.0);
-        stage.view(View::FrameTime);
-        // All frames of the short run lie within a few points.
-        assert_eq!(stage.show(&runs, vec![]).circles, 0);
-        stage.curves.zoom[0] = Some((0.0, 0.5));
-        assert!(stage.show(&runs, vec![]).circles >= 100);
-    }
-
-    #[test]
-    fn a_drag_zooms_in_and_a_double_click_shows_everything_again() {
-        let run = run(&[10.0; 6001]);
-        let runs = [("run", &run)];
-        let mut stage = Stage::new(900.0);
-        stage.view(View::FrameTime);
-        let area = stage.show(&runs, vec![]).area;
-        let at = |share: f32| pos2(area.left() + share * area.width(), area.center().y);
-        stage.show(&runs, vec![moved(at(0.25))]);
-        stage.show(&runs, vec![button(at(0.25), true)]);
-        stage.show(&runs, vec![moved(at(0.4))]);
-        stage.show(&runs, vec![moved(at(0.5))]);
-        assert_eq!(stage.curves.zoom, [None, None]);
-        stage.show(&runs, vec![button(at(0.5), false)]);
-        let (from, to) = stage.curves.zoom[0].expect("a zoom");
-        assert!(
-            (from - 15.0).abs() < 0.2 && (to - 30.0).abs() < 0.2,
-            "{from} to {to}"
-        );
-
-        // Far enough from the drag in time to count as clicks of their own.
-        stage.time += 5.0;
-        for pressed in [true, false, true, false] {
-            assert!(stage.curves.zoom[0].is_some());
-            stage.show(&runs, vec![button(at(0.5), pressed)]);
-        }
-        assert_eq!(stage.curves.zoom, [None, None]);
-    }
-
-    #[test]
-    fn the_wheel_with_ctrl_zooms_around_the_pointer() {
-        let run = run(&[10.0; 6001]);
-        let runs = [("run", &run)];
-        let mut stage = Stage::new(900.0);
-        stage.view(View::Trend);
-        let area = stage.show(&runs, vec![]).area;
-        let quarter = pos2(area.left() + 0.25 * area.width(), area.center().y);
-        stage.show(&runs, vec![moved(quarter)]);
-        stage.show(&runs, vec![Event::Zoom(2.0)]);
-        let (from, to) = stage.curves.zoom[0].expect("a zoom");
-        // Of 60 s, 30 are left, and the moment at 15 s stays a quarter from the left.
-        assert!((to - from - 30.0).abs() < 0.1, "{from} to {to}");
-        assert!((from - 7.5).abs() < 0.2, "{from} to {to}");
-        stage.show(&runs, vec![Event::Zoom(0.1)]);
-        assert_eq!(stage.curves.zoom[0], None);
     }
 }

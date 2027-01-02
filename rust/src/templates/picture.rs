@@ -8,14 +8,13 @@ use std::fmt;
 use std::io::Cursor;
 use std::sync::Arc;
 
+use crate::overlay::paint::Painter;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use egui::epaint::TextureManager;
-use egui::mutex::{Mutex, RwLock};
-use egui::{
-    Color32, ColorImage, Context, Rect, TextureFilter, TextureHandle, TextureId, TextureOptions,
-    pos2, vec2,
-};
+use epaint::TextureManager;
+use epaint::mutex::{Mutex, RwLock};
+use epaint::textures::{TextureFilter, TextureOptions};
+use epaint::{Color32, ColorImage, Rect, TextureHandle, TextureId, pos2, vec2};
 use png::{ColorType, Transformations};
 use serde::de::{Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -205,7 +204,7 @@ impl Picture {
 
     /// The texture for a context, which loads it when it asks for the first time. None if textures
     /// of this size are too large for it.
-    pub fn texture(&self, ctx: &Context) -> Option<TextureId> {
+    pub fn texture(&self, ctx: &Painter) -> Option<TextureId> {
         let manager = ctx.tex_manager();
         let mut textures = self.textures.lock();
         for texture in textures.iter() {
@@ -214,7 +213,7 @@ impl Picture {
             }
         }
 
-        let limit = ctx.input(|input| input.max_texture_side);
+        let limit = ctx.max_texture_side();
         if self.image.size.iter().any(|&side| side > limit) {
             return None;
         }
@@ -257,7 +256,8 @@ impl fmt::Debug for Picture {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use egui::{RawInput, TexturesDelta};
+    use crate::overlay::paint::Artboard;
+    use epaint::textures::TexturesDelta;
 
     use super::*;
 
@@ -352,9 +352,9 @@ pub(super) mod tests {
 
     /// The texture a context has for a picture in one pass, and what the pass loads and frees
     /// besides its fonts.
-    fn pass(ctx: &Context, picture: Option<&Picture>) -> (Option<TextureId>, TexturesDelta) {
+    fn pass(ctx: &Artboard, picture: Option<&Picture>) -> (Option<TextureId>, TexturesDelta) {
         let mut texture = None;
-        let output = ctx.run(RawInput::default(), |ctx| {
+        let output = ctx.draw(1., Rect::EVERYTHING, |ctx| {
             texture = picture.and_then(|picture| picture.texture(ctx));
         });
         let mut delta = output.textures_delta;
@@ -596,7 +596,7 @@ pub(super) mod tests {
     #[test]
     fn each_context_loads_a_picture_once_and_frees_it() {
         let picture = picture(3);
-        let contexts = [(); 2].map(|()| Context::default());
+        let contexts = [(); 2].map(|()| Artboard::default());
         let textures = contexts.each_ref().map(|ctx| {
             let (texture, delta) = pass(ctx, Some(&picture));
             let texture = texture.unwrap();
@@ -625,7 +625,7 @@ pub(super) mod tests {
     #[test]
     fn a_picture_leaves_the_context_that_loaded_it_first() {
         let picture = picture(3);
-        let contexts = [(); MAX_CONTEXTS + 1].map(|()| Context::default());
+        let contexts = [(); MAX_CONTEXTS + 1].map(|()| Artboard::default());
         for ctx in &contexts {
             pass(ctx, Some(&picture)).0.unwrap();
         }
@@ -641,13 +641,9 @@ pub(super) mod tests {
 
     #[test]
     fn a_texture_that_a_context_cannot_take_is_not_loaded() {
-        let ctx = Context::default();
-        let input = RawInput {
-            max_texture_side: Some(1024),
-            ..RawInput::default()
-        };
+        let ctx = Artboard::new(1024);
         let mut loaded = [false; 2];
-        let _ = ctx.run(input, |ctx| {
+        ctx.draw(1., Rect::EVERYTHING, |ctx| {
             loaded = [1024, 1025].map(|width| picture(width).texture(ctx).is_some());
         });
         assert_eq!(loaded, [true, false]);

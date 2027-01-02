@@ -290,6 +290,15 @@ try
 
     # --- Options of package.ps1 ------------------------------------------------------------------
 
+    Test-That 'same-version registry and Git notices have distinct labels' {
+        $crate = @{ name = 'async-task'; version = '4.8.0'; source = 'registry+https://github.com/rust-lang/crates.io-index' }
+        Assert-Equal (Get-NoticeLabel $crate) 'async-task 4.8.0'
+        $crate.source = 'git+https://example.org/task?rev=abc#' + ('a' * 40)
+        Assert-Equal (Get-NoticeLabel $crate) "async-task 4.8.0 ($($crate.source))"
+        $crate.source = 'git+https://example.org/task?rev=abc'
+        Assert-Throws { Get-NoticeLabel $crate } 'Unexpected dependency source'
+    }
+
     foreach ($address in '', 'timestamp.example', 'ftp://timestamp.example', 'C:\server', '\\server\share', 'http://user:secret@timestamp.example')
     {
         Test-That "the timestamp server '$address' is refused" {
@@ -304,6 +313,9 @@ try
     # would not find cargo, so a mistake in it cannot start a build here.
     $server = 'http://timestamp.example'
     $options = [ordered]@{
+        'build only with a signing request' = @{ BuildOnly = $true; PublisherThumbprint = $pinned; TimestampUrl = $server }, 'BuildOnly cannot sign'
+        'build only with a missing timestamp' = @{ BuildOnly = $true; TimestampUrl = '' }, 'BuildOnly cannot sign'
+        'build only with a staging folder' = @{ BuildOnly = $true; OutputRoot = 'target' }, 'BuildOnly cannot sign'
         'an empty publisher' = @{ PublisherThumbprint = ''; TimestampUrl = $server }, '40 hexadecimal digits'
         'an unusable publisher' = @{ PublisherThumbprint = 'RustCapX'; TimestampUrl = $server }, '40 hexadecimal digits'
         'a timestamp server without a publisher' = @{ TimestampUrl = $server; Offline = $true }, '40 hexadecimal digits'

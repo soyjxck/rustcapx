@@ -1,7 +1,8 @@
 //! Whether a recording is a full repetition of its benchmark.
 //!
-//! Only evidence disqualifies one: frames that cover clearly less than the requested time, events
-//! that Windows, PresentMon or the native source found missing, and rows that nobody could read.
+//! Only evidence disqualifies one: frames that cover clearly less than the requested time, a gap
+//! between them that no frame time covers, events that Windows, PresentMon or the native source
+//! found missing, and rows that nobody could read.
 //! Both live sources report them in the `capture` entry of [`Session::metadata`]. An example replay
 //! has no such entry, so its frames decide alone.
 //!
@@ -84,6 +85,10 @@ pub(super) fn inspect(
     let mut reasons = Vec::new();
     if requested_s - length_s > spare_s {
         reasons.push(coverage.clone());
+    }
+    let (gaps, gaps_s) = crate::recording::uncovered(&run.frames);
+    if gaps > 0 {
+        reasons.push(format!("{gaps_s:.1} s are missing between the frames"));
     }
     reasons.extend(losses(session, report));
     reasons.extend(unreadable_rows(session, report));
@@ -191,6 +196,7 @@ fn too_many(uncertain: u64, total: u64) -> bool {
 /// The first sentence of a quoted message like "PresentMon: warning: 12 ETW events were lost."
 /// PresentMon begins each of its messages about losses with their number.
 fn console_loss(warning: &str) -> Option<String> {
+    let warning = warning.strip_prefix(edit::BEFORE_CUT).unwrap_or(warning);
     let message = warning.strip_prefix("PresentMon: warning: ")?;
     let (count, what) = message.split('.').next()?.split_once(' ')?;
     let is_loss = what.contains("lost") || what.contains("overflowed");

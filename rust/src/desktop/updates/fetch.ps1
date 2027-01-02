@@ -23,7 +23,6 @@ function Invoke-RustCapXFetch($Client, [string]$Work, [string]$Url, [string]$Siz
     if ($feed) {
         $file = 'feed.json'
         $limit = 3MB
-        $timeout = 20000
     } else {
         $part = '(?:0|[1-9][0-9]{0,4})'
         $pattern = '\Ahttps://github\.com/soyjxck/rustcapx/releases/download/v(?<version>' +
@@ -39,21 +38,26 @@ function Invoke-RustCapXFetch($Client, [string]$Work, [string]$Url, [string]$Siz
         if ($Url.EndsWith('.sig', [StringComparison]::Ordinal)) {
             if ($limit -ne 64) { throw 'Invalid signature size' }
             $file = 'payload.sig'
-            $timeout = 20000
         } else {
             $file = 'payload.zip'
-            $timeout = 90000
         }
     }
+    # Wait-RustCapXRead ends a download that stalls. One that keeps receiving data may be as
+    # slow as 4 KB/s. Job::time_limit in windows.rs has to stay above this.
+    $timeout = 20000 + [int]($limit / 4)
 
+    # Windows can give TEMP with 8.3 names, such as RUNNER~1. Expand them and check
+    # the folder they stand for. Any other shorthand is refused, before and after that.
     $Work = $Work.Replace('/', '\')
-    if ($Work -cnotmatch '\A[A-Za-z]:\\[^:]+\z' -or [IO.Path]::GetFullPath($Work) -cne $Work -or
+    $written = '\A[A-Za-z]:(?:\\[^:\\]*[^:\\. ])+\\?\z'
+    if ($Work -cmatch $written) { $Work = [IO.Path]::GetFullPath($Work) }
+    if ($Work -cnotmatch $written -or
         [IO.DriveInfo]::new($Work.Substring(0, 3)).DriveType -notin 'Fixed', 'Removable', 'Ram') {
-        throw 'Expected a local download directory'
+        throw [IO.DirectoryNotFoundException]::new('Expected a local download directory')
     }
     for ($dir = [IO.DirectoryInfo]::new($Work); $null -ne $dir; $dir = $dir.Parent) {
         if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw 'Missing or redirected directory'
+            throw [IO.DirectoryNotFoundException]::new('Missing or redirected directory')
         }
     }
     $path = [IO.Path]::Combine($Work, $file)
@@ -116,6 +120,8 @@ if ($MyInvocation.InvocationName -ne '.') {
             $code = Invoke-RustCapXFetch $client $env:RUSTCAPX_UPDATE_WORK $env:RUSTCAPX_UPDATE_URL $env:RUSTCAPX_UPDATE_SIZE
         } finally { $client.Dispose() }
         exit $code
+    } catch [IO.DirectoryNotFoundException] {
+        exit 45
     } catch {
         # Errors can include private, short-lived GitHub storage URLs.
         exit 1

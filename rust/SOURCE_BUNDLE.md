@@ -25,10 +25,13 @@ ends with exit code 1. The checks of the checkout come before the first file is 
 
 ## Build the extracted copy
 
-Change to the folder in the last line of the output. These commands build beside the copy, so that its source
-files stay as they are:
+Use Rust 1.100 or newer for Windows x64 MSVC, Visual Studio C++ tools and a Windows SDK with `fxc.exe`. Change to
+the folder in the last line of the output. The archive includes Cargo manifests and
+the lockfile. Fetch dependencies once on a connected system if the Cargo cache is cold.
+The remaining commands work offline and build beside the extracted copy.
 
 ```powershell
+cargo fetch --locked --target x86_64-pc-windows-msvc
 cargo build --workspace --bins --locked --offline -j 1 --target-dir ..\build
 cargo test --workspace --all-targets --all-features --locked --offline -j 1 --target-dir ..\build -- --test-threads=1
 python -B rust/tools/verify_metrics.py --cli ..\build\debug\rustcapx-cli.exe
@@ -36,8 +39,19 @@ python -B rust/tools/check_pacing.py --cli ..\build\debug\rustcapx-cli.exe
 python -B rust/tools/source_bundle.py --verify .
 ```
 
-`--offline` needs every locked crate in the cargo cache. The last command shows that neither the build nor the
-tests changed, added or removed a source file.
+The last command checks that the build and tests left the extracted files unchanged.
+The desktop uses the same GPUI tag as RustBurner. The verifier checks the two direct
+manifest declarations and the exact names, versions and full Git source IDs in Cargo.lock.
+
+| Git source | Required revision |
+|---|---|
+| [soyjxck/gpui](https://github.com/soyjxck/gpui), tag `v0.3.0-hibiki.1` | `dde808e1b48e916968a8e87d6299a87b57ff9852` |
+| [Veykril/async-task](https://github.com/Veykril/async-task), required by the GPUI scheduler | `e91a66cfe9fbdbebe189d86a30d7957cececdc71` |
+
+Cargo also locks a registry copy of `async-task 4.8.0`. Preserve both distinct sources.
+The two Git repositories remain external to the ZIP. The adapted RustBurner editor
+and UI helpers carry the [original MIT text](notices/RustBurner-MIT.txt) in the ZIP.
+Check the [Windows notice inventory and redistribution limits](REDISTRIBUTION.md) before shipping binaries.
 
 ## Check a bundle later
 
@@ -48,14 +62,14 @@ python -B rust/tools/source_bundle.py --verify <ZIP or extracted folder>
 This only reads and extracts nothing. A ZIP needs its `.sha256` file beside it. In an extracted folder, a
 `target` folder beside a `Cargo.toml` is skipped.
 
-To find out whether a portable ZIP was built from the same sources, run the `verify_package.py` of the
-extracted copy on it.
+Check legacy portable ZIPs with the verifier from their original trusted source revision.
+The [GPUI packaging checks](PACKAGING.md) require the Windows x64 MSVC build to match the reviewed inventory.
 
 ## What is in it
 
 | Part | Files |
 |---|---|
-| Root | `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `RUST_MIGRATION.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md` `.gitignore`, `.gitattributes` and optional `rust-toolchain.toml` |
+| Root | `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `RUST_MIGRATION.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `.gitignore`, `.gitattributes` and optional `rust-toolchain.toml` |
 | `.github/` | Windows CI workflow, issue and pull request templates, and sponsor links |
 | `rust/` | Rust, C and C++ source, Cargo files, Markdown, Python and PowerShell scripts, the application manifest, the license notices and the manifest of the Vulkan layer |
 | `docs/index.html`, `docs/.nojekyll`, `docs/site/` | The static GitHub Pages site and its individually listed styles, script, icon, web fonts and license. |
@@ -78,9 +92,12 @@ Keep private compatibility inputs and the repository containing them private.
 From a complete checkout of the proposed public repository, run
 `python -B rust/tools/check_public_history.py`. The audit checks all local refs, rejects inherited
 fixtures, compares the committed files with the source bundle, and looks for private paths and common
-credential patterns. Shallow clones are rejected. Review the author identity and the actual contents
+credential patterns. Commit authors, committers and taggers must use approved no-reply addresses.
+Shallow clones are rejected. Review the author identity and the actual contents
 yourself. The check cannot see unfetched refs, server-side data or every possible secret.
 If a fixture changes, review both versions before revising the historical fixture policy.
+Keep replaced, reviewed screenshot and font hashes by path in `check_public_history.py`. Only
+the current hashes in `source_bundle.py` apply to HEAD and the source ZIP.
 
 ## What the script refuses
 
@@ -91,8 +108,9 @@ If a fixture changes, review both versions before revising the historical fixtur
 - a symbolic link or a junction in any of these paths, also as `target`
 - any binary file except the two Host Grotesk faces in TTF and WOFF2 formats and the two reviewed Analysis PNGs. Each is checked by exact name and SHA-256. Both the site and the source archive include the fonts’ SIL Open Font License.
 - a text with the path of the checkout or of your user folder
-- a crate that is neither in the bundle nor from crates.io, and a `Cargo.lock` that does not fit the packages
-  in `rust/`
+- an external dependency outside crates.io and the exact Git pins above, a missing or
+  malformed registry checksum, a dependency override or a mismatch between the local
+  packages and `Cargo.lock`
 - a `.cargo` folder in the root. cargo applies it to the extracted copy too, and it can hold access tokens.
 - files that change while the script reads them
 

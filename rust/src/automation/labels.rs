@@ -18,7 +18,7 @@ pub const UNITS: &str = "V A W Hz MHz GHz °C % RPM L/h B KB MB GB MiB GiB B/s K
 const TERMS: &str = "
     12v 3d 3v 5v a active activity alarm allocated ambient amplification analog attenuation
     available average avg bandwidth battery board budget bus busy c °c capacity case ccd ccds
-    channel charge charged chip chipset clock compute computing conductivity control controller
+    channel charge charged chip chipset clock codec compute computing conductivity control controller
     coolant copy core cores cpu current d2d d3d data decode dedicated degradation designed digital
     dimm discharge dissipated distance download downloaded dram drive e edge effective efficiency
     electrical encode energy engine estimated excl external fabric fan fans fclk flow flowmeter
@@ -71,6 +71,7 @@ mod tests {
             "GPU Memory Total",
             "RAM Total",
             "GPU1 Core",
+            "GPU1 Video Codec Engine",
             "CPU Package (Tctl/Tdie)",
             "Core #13 LPE Distance to TjMax",
             "Core #1 P Thread #2",

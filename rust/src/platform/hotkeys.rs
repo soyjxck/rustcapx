@@ -2,8 +2,8 @@
 //! key is ever seen.
 //!
 //! They live on a thread of their own, which sleeps until one is pressed. On the UI thread they
-//! would get lost: its event loop (winit) takes every message from the thread's queue and drops
-//! the ones that belong to no window.
+//! would get lost: its message loop (GPUI) takes every message from the thread's queue, and the
+//! ones that belong to no window go nowhere.
 
 use super::{Action, Key, Modifiers, Shortcut, Shortcuts};
 use anyhow::{Context, Result};
@@ -101,6 +101,18 @@ impl Hotkeys {
     /// Returns the oldest queued press, without waiting for one.
     pub fn poll(&self) -> Option<Action> {
         self.actions.try_recv().ok()
+    }
+
+    /// Nothing is registered. What the sender gets counts as pressed.
+    #[cfg(test)]
+    pub(crate) fn simulated() -> (Self, SyncSender<Action>) {
+        let (press, actions) = mpsc::sync_channel(8);
+        let keys = Self {
+            actions,
+            thread_id: 0,
+            thread: None,
+        };
+        (keys, press)
     }
 }
 

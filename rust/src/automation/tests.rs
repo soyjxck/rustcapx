@@ -456,10 +456,92 @@ fn a_run_is_analyzed_as_a_whole_or_in_part() {
     let part = analyze(json!({ "session": 2, "run": 1, "start_s": 1, "end_s": 2.0 }));
     assert_eq!(part["range"], json!({ "start_s": 1.0, "end_s": 2.0 }));
     assert_eq!(part["statistics"]["valid"], 101);
-    // An open end reaches to the last sensor sample, which is later than the last frame.
+    // An open end reaches to the last frame, although the sensors were read once more after it.
     let rest = analyze(json!({ "session": 2, "start_s": 9.0, "end_s": null }));
-    assert_eq!(rest["range"], json!({ "start_s": 9.0, "end_s": 10.0 }));
+    assert_eq!(rest["range"], json!({ "start_s": 9.0, "end_s": 9.99 }));
     assert_eq!(rest["statistics"]["valid"], 100);
+}
+
+#[test]
+fn a_reported_time_leads_back_to_its_frame() {
+    let mut session = steady(10.0);
+    // Half of these times are reported too early and half too late, some of them by half a step.
+    for (index, frame) in session.runs[0].frames.iter_mut().enumerate() {
+        frame.time_s += [0.000_04, 0.000_06, 0.000_05, 0.000_15][index % 4];
+    }
+    for index in [0, 250, 501, 502, 503, 999] {
+        session.runs[0].frames[index].present_ms = Some(100.0);
+    }
+    let sessions = [session];
+    let ask = |tool: &str, arguments: Value| call(&sessions, tool, arguments).unwrap();
+    let found = ask("rustcapx_freezes", json!({ "session": 1 }));
+    assert_eq!(found["matches"], 6);
+    for row in found["rows"].as_array().unwrap() {
+        let at = json!({ "session": 1, "start_s": row[0], "end_s": row[0] });
+        for tool in ["rustcapx_freezes", "rustcapx_frame_samples"] {
+            let again = ask(tool, at.clone());
+            assert_eq!(again["rows"], json!([row]), "{tool}");
+            // The answer names the range that was asked for, not the one that allows for rounding.
+            assert_eq!(
+                again["range"],
+                json!({ "start_s": row[0], "end_s": row[0] })
+            );
+        }
+    }
+
+    // What one table calls a stretch has the same frames in all others.
+    let slow = ask("rustcapx_low_fps_windows", json!({ "session": 1 }));
+    assert_eq!(slow["matches"], 4);
+    for row in slow["rows"].as_array().unwrap() {
+        let part = json!({ "session": 1, "start_s": row[0], "end_s": row[1] });
+        let part = ask("rustcapx_analyze_run", part);
+        assert_eq!(part["statistics"]["valid"], row[2], "{row}");
+    }
+    let whole = ask(
+        "rustcapx_frame_samples",
+        json!({ "session": 1, "max_rows": 10 }),
+    );
+    for rows in whole["rows"].as_array().unwrap().windows(2) {
+        let part = json!({ "session": 1, "start_s": rows[0][0], "end_s": rows[1][0] });
+        assert_eq!(
+            ask("rustcapx_frame_samples", part)["frames"],
+            101,
+            "{rows:?}"
+        );
+    }
+    let listed = ask("rustcapx_list_sessions", json!({}));
+    let (first, last) = (&listed["rows"][0][3], &listed["rows"][0][4]);
+    for bounds in [
+        json!({ "start_s": first }),
+        json!({ "end_s": last }),
+        json!({ "start_s": last }),
+    ] {
+        let mut part = bounds.clone();
+        part["session"] = json!(1);
+        let frames = if bounds["start_s"] == *last { 1 } else { 1000 };
+        assert_eq!(
+            ask("rustcapx_analyze_run", part)["statistics"]["valid"],
+            frames,
+            "{bounds}"
+        );
+    }
+}
+
+#[test]
+fn a_reported_duration_reaches_its_own_threshold() {
+    let mut session = steady(10.0);
+    session.runs[0].frames[250].present_ms = Some(199.999_6);
+    let sessions = [session];
+    for (tool, threshold) in [
+        ("rustcapx_freezes", "threshold_ms"),
+        ("rustcapx_low_fps_windows", "min_duration_ms"),
+    ] {
+        let found = call(&sessions, tool, json!({ "session": 1 })).unwrap();
+        assert_eq!(found["longest_ms"], 200.0);
+        let again = json!({ "session": 1, threshold: found["longest_ms"] });
+        let again = call(&sessions, tool, again).unwrap();
+        assert_eq!(again["matches"], 1, "{tool}");
+    }
 }
 
 #[test]
@@ -1217,15 +1299,43 @@ fn sensors_are_summarized_under_known_names() {
     let sessions = [steady(10.0)];
     let summarize = |arguments: Value| call(&sessions, "rustcapx_sensor_summary", arguments);
     // The last of the eleven samples comes after the last frame.
-    let power = json!([1, "GPU Power", "power", "W", 9, 1, 95.0, 95.0, 95.0, 95.0]);
+    let power = json!([
+        1,
+        "GPU Power",
+        "power",
+        "W",
+        9,
+        1,
+        95.0,
+        95.0,
+        95.0,
+        95.0,
+        0.9,
+        1.0
+    ]);
     // The serial number of the drive is withheld, its temperature is not.
-    let drive = json!([2, null, "temperature", "°C", 10, 0, 41.5, 41.5, 41.5, 41.5]);
-    let load = json!([3, "GPU Core", "load", "%", 0, null, null, null, null, null]);
+    let drive = json!([
+        2,
+        null,
+        "temperature",
+        "°C",
+        10,
+        0,
+        41.5,
+        41.5,
+        41.5,
+        41.5,
+        1.0,
+        0.0
+    ]);
+    let load = json!([
+        3, "GPU Core", "load", "%", 0, null, null, null, null, null, null, null
+    ]);
 
     let all = summarize(json!({ "session": 1 })).unwrap();
     assert_eq!(all["sensors"], 3);
     assert_eq!(all["rows"], json!([power, drive, load]));
-    assert_eq!(all["columns"].as_array().unwrap().len(), 10);
+    assert_eq!(all["columns"].as_array().unwrap().len(), 12);
     let one = summarize(json!({ "session": 1, "kind": "temperature" })).unwrap();
     assert_eq!(one["rows"], json!([drive]));
     let page = summarize(json!({ "session": 1, "offset": 1, "max_rows": 1 })).unwrap();
@@ -1238,6 +1348,28 @@ fn sensors_are_summarized_under_known_names() {
 
     let error = summarize(json!({ "session": 1, "kind": "Drive" })).unwrap_err();
     assert!(error.contains("temperature"), "{error}");
+}
+
+#[test]
+fn a_sensor_that_stopped_early_has_a_low_coverage() {
+    let mut session = steady(10.0);
+    session.runs[0].sensors[1].samples.truncate(3);
+    let sessions = [session];
+    for arguments in [
+        json!({ "session": 1 }),
+        json!({ "session": 1, "start_s": 0 }),
+    ] {
+        let answer = call(&sessions, "rustcapx_sensor_summary", arguments).unwrap();
+        let columns = answer["columns"].as_array().unwrap();
+        let cell = |name: &str| {
+            let column = columns.iter().position(|column| column == name);
+            answer["rows"][1][column.unwrap()].as_f64().unwrap()
+        };
+        // None of its samples is missing, but most of the run has none.
+        assert_eq!((cell("valid"), cell("missing")), (3.0, 0.0));
+        assert!(cell("coverage") < 0.3, "{answer}");
+        assert!(cell("longest_gap_s") > 7.0, "{answer}");
+    }
 }
 
 #[test]
@@ -1279,18 +1411,143 @@ fn readings_around_the_frames_only_count_if_asked_for() {
         let answer = call(sessions, "rustcapx_sensor_summary", arguments).unwrap();
         answer["rows"][0].clone()
     };
-    let during = json!([1, "GPU Power", "power", "W", 10, 0, 95.0, 95.0, 95.0, 95.0]);
+    let during = json!([
+        1,
+        "GPU Power",
+        "power",
+        "W",
+        10,
+        0,
+        95.0,
+        95.0,
+        95.0,
+        95.0,
+        1.0,
+        0.0
+    ]);
     assert_eq!(power(&session, json!({ "session": 1 })), during);
     // The app says the same about this run.
     let app = crate::sensor_export::summarize(&session.runs[0], None)[0].unwrap();
     assert_eq!((app.valid, app.missing, app.mean), (10, 0, 95.0));
 
-    let whole = json!([1, "GPU Power", "power", "W", 21, 0, 11.0, 51.0, 95.0, 95.0]);
+    let whole = json!([
+        1,
+        "GPU Power",
+        "power",
+        "W",
+        21,
+        0,
+        11.0,
+        51.0,
+        95.0,
+        95.0,
+        1.0,
+        0.0
+    ]);
     let range = json!({ "session": 1, "start_s": -5, "end_s": 15 });
     assert_eq!(power(&session, range), whole);
     // Without frames there is no time to limit the readings to.
     session.runs[0].frames.clear();
     assert_eq!(power(&session, json!({ "session": 1 })), whole);
+}
+
+#[test]
+fn an_end_left_out_is_that_of_the_run_and_not_of_the_sensor_log() {
+    // The PC idles for five minutes before the first frame and for one after the last.
+    let mut session = steady(10.0);
+    let samples = (-300_i32..=70).map(|second| Sample {
+        time_s: f64::from(second),
+        value: Some(if (0..10).contains(&second) {
+            300.0
+        } else {
+            30.0
+        }),
+    });
+    session.runs[0].sensors[0].samples = samples.collect();
+    let ask = |session: &Session, tool: &str, mut arguments: Value| {
+        arguments["session"] = json!(1);
+        call(std::slice::from_ref(session), tool, arguments)
+    };
+    for (bounds, range, readings) in [
+        (
+            json!({ "end_s": 5 }),
+            json!({ "start_s": 0.0, "end_s": 5.0 }),
+            6,
+        ),
+        (
+            json!({ "start_s": 5 }),
+            json!({ "start_s": 5.0, "end_s": 9.99 }),
+            5,
+        ),
+    ] {
+        let summary = ask(&session, "rustcapx_sensor_summary", bounds.clone()).unwrap();
+        assert_eq!(summary["range"], range);
+        assert_eq!(summary["rows"][0][4], readings, "{summary}");
+        assert_eq!(summary["rows"][0][7], 300.0, "{summary}");
+        let mut timeline = bounds;
+        timeline["sensor"] = json!(1);
+        let timeline = ask(&session, "rustcapx_sensor_timeline", timeline).unwrap();
+        assert_eq!(timeline["samples"], readings);
+    }
+    // Whoever wants the readings around the run names both ends.
+    let before = json!({ "end_s": -1 });
+    let error = ask(&session, "rustcapx_sensor_summary", before).unwrap_err();
+    assert!(error.contains("the run lasts from 0 to 9.99 s"), "{error}");
+    let before = json!({ "start_s": -300, "end_s": -1 });
+    let before = ask(&session, "rustcapx_sensor_summary", before).unwrap();
+    assert_eq!(before["rows"][0][7], 30.0);
+
+    // A log alone has no other times than its own.
+    session.runs[0].frames.clear();
+    let log = ask(&session, "rustcapx_sensor_summary", json!({ "end_s": -1 })).unwrap();
+    assert_eq!(log["range"], json!({ "start_s": -300.0, "end_s": -1.0 }));
+    assert_eq!(log["rows"][0][4], 300);
+}
+
+/// JSON Schema knows no difference between 1 and 1.0, and there are clients that always send the
+/// second one.
+#[test]
+fn a_whole_number_may_have_a_fraction_of_zero() {
+    let sessions = [steady(10.0), steady(5.0)];
+    for (tool, integers, floats) in [
+        (
+            "rustcapx_list_sessions",
+            json!({ "offset": 1, "max_rows": 1 }),
+            json!({ "offset": 1.0, "max_rows": 1.0 }),
+        ),
+        (
+            "rustcapx_analyze_run",
+            json!({ "session": 2, "run": 1, "start_s": 1, "end_s": 2 }),
+            json!({ "session": 2.0, "run": 1.0, "start_s": 1.0, "end_s": 2.0 }),
+        ),
+        (
+            "rustcapx_frame_samples",
+            json!({ "session": 1, "max_rows": 50 }),
+            json!({ "session": 1.0, "max_rows": 5e1 }),
+        ),
+        (
+            "rustcapx_sensor_timeline",
+            json!({ "session": 1, "sensor": 2, "offset": 0 }),
+            json!({ "session": 1.0, "sensor": 2.0, "offset": -0.0 }),
+        ),
+        (
+            "rustcapx_compare_runs",
+            json!({ "runs": [{ "session": 1 }, { "session": 2, "run": 1 }] }),
+            json!({ "runs": [{ "session": 1.0 }, { "session": 2.0, "run": 1.0 }] }),
+        ),
+    ] {
+        let expected = call(&sessions, tool, integers).unwrap();
+        assert_eq!(call(&sessions, tool, floats), Ok(expected), "{tool}");
+    }
+    for wrong in [1.5, -1.0, 1e300] {
+        let wrong = json!({ "session": wrong });
+        let error = call(&sessions, "rustcapx_analyze_run", wrong).unwrap_err();
+        assert!(error.contains("argument session"), "{error}");
+    }
+
+    let ping = r#"{"jsonrpc":"2.0","id":3.0,"method":"ping"}"#.to_owned();
+    let pong = json!({ "jsonrpc": "2.0", "id": 3.0, "result": {} });
+    assert_eq!(converse(&[], &[ping]), [pong]);
 }
 
 #[test]

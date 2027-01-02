@@ -11,14 +11,14 @@ use std::path::PathBuf;
 mod labels;
 mod library;
 mod live;
-#[cfg(feature = "desktop")]
+#[cfg(all(windows, feature = "desktop"))]
 mod preferences;
 mod protocol;
 #[cfg(test)]
 mod tests;
 mod tools;
 
-/// The most captures one server keeps in memory.
+/// The most captures one server loads when it starts.
 const MAX_SESSIONS: usize = 64;
 
 /// Longest request in bytes. A call needs a fraction of it, but clients may send their icons along.
@@ -51,11 +51,11 @@ struct Options {
     #[arg(long)]
     allow_sensors: bool,
     /// Grant read access to visual settings in this preferences.json.
-    #[cfg(feature = "desktop")]
+    #[cfg(all(windows, feature = "desktop"))]
     #[arg(long)]
     profile: Option<PathBuf>,
     /// Also allow edits to the visual settings of the selected profile.
-    #[cfg(feature = "desktop")]
+    #[cfg(all(windows, feature = "desktop"))]
     #[arg(long, requires = "profile")]
     allow_visual_edits: bool,
 }

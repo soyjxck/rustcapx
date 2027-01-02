@@ -14,7 +14,7 @@ const BARS: [(u8, f32, f32, bool); 8] = [
     (4, 8., 12., true),
 ];
 
-/// Pixel-aligned left, top, right and bottom edges for both Windows and egui.
+/// Pixel-aligned left, top, right and bottom edges for Windows and the GPUI desktop.
 pub(crate) fn strokes(left: f32, center_y: f32, pitch: f32) -> [([f32; 4], bool); 8] {
     let bar = (pitch * 2. / 3.).round();
     let top = (center_y - (4. * pitch + bar) / 2.).round();
@@ -102,12 +102,21 @@ mod tests {
                 .join(" ");
             let glyph = format!(r#"fill="{fill}" d="{path}""#);
             for svg in [
-                include_str!("../../docs/site/mark.svg"),
+                include_str!("mark.svg"),
                 include_str!("../../docs/media/header.svg"),
             ] {
                 assert!(svg.contains(&glyph), "Missing glyph {glyph}");
             }
         }
+    }
+
+    #[test]
+    fn the_website_has_a_copy_of_the_embedded_mark() {
+        // A release may only be compiled from files below rust/, so the master is here.
+        assert_eq!(
+            include_str!("mark.svg"),
+            include_str!("../../docs/site/mark.svg")
+        );
     }
 
     #[test]

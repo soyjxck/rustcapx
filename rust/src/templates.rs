@@ -1,5 +1,5 @@
 //! Tile designs of CapFrameX as overlay templates: reads the public `overlay-templates/*.json`
-//! files (version 1, with a `root` panel) and paints them with plain egui shapes.
+//! files (version 1, with a `root` panel) and paints them with plain epaint shapes.
 //!
 //! This is an implementation of its own, made from those files and the public notes on their format.
 //! It brings no renderer, font or picture of CapFrameX along, so a template looks similar here and
@@ -59,7 +59,9 @@
 //! - A run history does not mark outliers or say how many runs a series has, because a readout
 //!   knows neither. CapFrameX ends it with the result of all frames together, which takes more than
 //!   the metrics of the runs.
-//! - Text uses the proportional font of the app and gets smaller where it would not fit.
+//! - Text uses the proportional font of the app and gets smaller where it would not fit. Characters
+//!   that it lacks come from the fonts of Windows. Letters do not join, and no text runs from right
+//!   to left.
 //! - Anchor, margins, full width and pixel shift are up to whoever places the overlay.
 //!
 //! [`Template::warnings`] says what of this applies to a template.
@@ -70,6 +72,8 @@
 //! elements are limited before it is parsed. A heat map has at most 128 readings of its own, and each
 //! counts as an element. A picture may have 512 KiB and 2048 x 2048 pixels, and all of them together
 //! twice as many pixels. This is checked before a picture is unpacked, and only its pixels are.
+//! Panels and pictures may cover the canvas eight times over, and no drawing takes more than twice
+//! that, whatever it consists of.
 //! Numbers are held within bounds, keys only compared with known ones, and text loses characters that
 //! hide or reorder it. No path or link in a template is followed, and a format string only chooses
 //! the decimals of a number.
@@ -87,16 +91,18 @@ mod tests;
 
 use std::io::Read;
 
+use crate::overlay::fonts::SystemFont;
+use crate::overlay::paint::Painter;
 use anyhow::Result;
-use egui::{Sense, Ui, Vec2};
+use epaint::{Pos2, Rect, Vec2};
 
 use crate::overlay::Readout;
 use layout::Item;
 use readings::Live;
 
-/// The smallest scale [`Template::draw`] uses.
+/// The smallest scale template rendering uses.
 pub const MIN_SCALE: f32 = 0.05;
-/// The largest scale [`Template::draw`] uses.
+/// The largest scale template rendering uses.
 pub const MAX_SCALE: f32 = 8.0;
 
 /// A design that is ready to be drawn. Copies share its pictures.
@@ -107,6 +113,11 @@ pub struct Template {
     /// What is left out or looks different here, in sentences for the user.
     pub warnings: Vec<String>,
     size: Vec2,
+    /// Whether it shows how long the capture or the replay has run.
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    shows_clock: bool,
+    /// Those that its texts need besides the built-in ones.
+    fonts: Vec<SystemFont>,
     /// From the back to the front.
     items: Vec<Item>,
 }
@@ -123,21 +134,45 @@ impl Template {
         self.size
     }
 
-    /// Draws the template at the current position of the `ui`, where it takes [`Self::size`] times
-    /// `scale`. It neither reacts to the pointer nor asks for another frame.
-    ///
-    /// A scale outside [`MIN_SCALE`] to [`MAX_SCALE`] counts as the nearest one inside, and one that
-    /// is no number as 1.
-    pub fn draw(&self, ui: &mut Ui, values: &Readout, scale: f32) {
-        let scale = if scale.is_nan() {
-            1.0
-        } else {
-            scale.clamp(MIN_SCALE, MAX_SCALE)
-        };
-        let (rect, _) = ui.allocate_exact_size(self.size * scale, Sense::hover());
-        if ui.is_rect_visible(rect) {
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    pub(crate) fn shows_clock(&self) -> bool {
+        self.shows_clock
+    }
+
+    /// For the artboard that draws it, before it does.
+    pub(crate) fn fonts(&self) -> &[SystemFont] {
+        &self.fonts
+    }
+
+    /// Clip every element to the template. The reported bounds include empty space.
+    pub(crate) fn draw(
+        &self,
+        painter: &Painter,
+        origin: Pos2,
+        values: &Readout,
+        scale: f32,
+    ) -> Rect {
+        let scale = normalized_scale(scale);
+        let rect = Rect::from_min_size(origin, self.size * scale);
+        if painter.clip_rect().intersects(rect) {
             let live = Live::new(values);
-            paint::items(&ui.painter_at(rect), rect.min, scale, &self.items, &live);
+            paint::items(
+                &painter.with_clip_rect(rect),
+                origin,
+                scale,
+                &self.items,
+                &live,
+            );
         }
+        rect
+    }
+}
+
+/// Bounds and painting must agree even when a profile supplies an invalid scale.
+pub(crate) fn normalized_scale(scale: f32) -> f32 {
+    if scale.is_nan() {
+        1.0
+    } else {
+        scale.clamp(MIN_SCALE, MAX_SCALE)
     }
 }

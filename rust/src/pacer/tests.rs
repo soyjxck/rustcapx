@@ -45,6 +45,7 @@ fn strict_period_rounds_up_and_policy_changes_preserve_the_last_release() {
     assert_eq!(pacer.schedule.wait(&mut clock), PaceSample::default());
 }
 use serde_json::json;
+use std::cell::Cell;
 
 const NTSC: f64 = 60_000.0 / 1001.0;
 
@@ -421,6 +422,68 @@ fn results_serialize_under_their_field_names() {
     });
     let frames = simulate(100.0, &[25.0]).unwrap();
     assert_eq!(serde_json::to_value(frames).unwrap(), json!([frame]));
+}
+
+/// Windows on a PC with a free processor, as it was measured: a sleep ends 0.07 to 0.9 ms late.
+/// Time also passes while the pacer looks at the clock.
+struct Windows {
+    now: Cell<Duration>,
+    wake: Noise,
+    asleep: Duration,
+}
+
+impl Windows {
+    const LOOK: Duration = Duration::from_nanos(500);
+}
+
+impl Clock for Windows {
+    const SLACK: Duration = SystemClock::SLACK;
+
+    fn now(&self) -> Duration {
+        self.now.set(self.now.get() + Self::LOOK);
+        self.now.get()
+    }
+
+    fn sleep(&mut self, duration: Duration) {
+        let lasted = duration + us(70) + self.wake.up_to(us(830));
+        self.now.set(self.now.get() + lasted);
+        self.asleep += lasted;
+    }
+}
+
+/// The host SDK promises that frames in time keep to the limit with two policies and stay just
+/// below it with the third. Wake-ups alone would cost strict a tenth of 240 FPS and balanced as
+/// much at 1000.
+#[test]
+fn late_wake_ups_cost_no_policy_its_rate() {
+    for fps in [60.0, 144.0, 240.0, 500.0, 1000.0] {
+        for policy in [Policy::Cadence, Policy::Balanced, Policy::Strict] {
+            let mut clock = Windows {
+                now: Cell::new(START),
+                wake: Noise(3),
+                asleep: Duration::ZERO,
+            };
+            let mut schedule = Schedule::new(fps).unwrap();
+            schedule.policy = policy;
+            schedule.wait(&mut clock);
+            let began = clock.now.get();
+            for frame in 1..=fps as u64 {
+                let (before, asleep) = (clock.now.get(), clock.asleep);
+                let sample = schedule.wait(&mut clock);
+                let case = format!("{policy:?} at {fps} FPS, frame {frame}: {sample:?}");
+                assert!(sample.late_ms <= 0.0005, "{case}");
+                assert_eq!(sample.skipped_slots, 0, "{case}");
+                // The price is a millisecond of CPU time at most.
+                let awake = clock.now.get() - before - (clock.asleep - asleep);
+                assert!(awake <= SystemClock::SLACK + 2 * Windows::LOOK, "{case}");
+            }
+            let reached = fps / (clock.now.get() - began).as_secs_f64();
+            assert!(
+                (0.999 * fps..=fps).contains(&reached),
+                "{policy:?} reached {reached} of {fps} FPS"
+            );
+        }
+    }
 }
 
 /// The only test in real time, about 7 ms of it. A busy system slows it down but cannot fail it.

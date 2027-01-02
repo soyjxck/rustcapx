@@ -10,12 +10,14 @@
 //!   chain, and says so in a column of its own.
 //!
 //! Text from a record is never trusted. In the report it is always escaped, in a table it can never
-//! become a formula. The report runs no script and loads nothing.
+//! become a formula, whether a spreadsheet splits the lines at commas or at semicolons. The report
+//! runs no script and loads nothing.
 //!
 //! Every function is pure. The same record gives the same bytes, so no file says when it was made,
 //! and none of them changes the numbers: those come from [`analysis`](crate::analysis) and
 //! [`sensors`](crate::sensors). Missing readings stay empty, apart from the legacy
-//! drop flag described in [`frames_csv`].
+//! drop flag described in [`frames_csv`]. Only the day of a capture can depend on the PC: a record
+//! of CapFrameX has its time in UTC, and the day is the local one, as CapFrameX shows it.
 
 mod chart;
 mod json;
@@ -32,7 +34,11 @@ mod tests;
 
 use crate::model::{Run, Session, Timing};
 use anyhow::Result;
+#[cfg(feature = "desktop")]
+pub(crate) use plot::Histogram;
 use summary::Summary;
+
+pub(crate) use spreadsheet::text as cell_text;
 
 /// Formats derived from summary statistics. Raw frame/sensor exports and full
 /// captures are deliberately not members of this list.
@@ -83,6 +89,14 @@ pub(crate) fn selected_report(
 /// The program and version in a file.
 const GENERATOR: &str = concat!("RustCapX ", env!("CARGO_PKG_VERSION"));
 
+/// What a summary only has if whoever makes it asks for the labels.
+const LABELS: [&str; 4] = [
+    "the title and the names of programs and sensors",
+    "the processor, the graphics card and other details of the PC",
+    "the day of the capture",
+    "the graphics API, present modes, frame types and sensor types",
+];
+
 /// What a record can have and a summary never has.
 const LEFT_OUT: [&str; 9] = [
     "the comment",
@@ -117,6 +131,10 @@ pub fn summary_csv(session: &Session, timing: Timing) -> Result<Vec<u8>> {
 ///
 /// The legacy reader interprets a blank drop flag as a dropped frame. For unknown status
 /// it receives `Dropped=0`. Rust preserves that distinction via `DroppedUnknown=1`.
+///
+/// What a run keeps in a track has no column here, also if it came with every frame: the
+/// click-to-photon, input and instrumented latencies are in the
+/// [sensor export](crate::sensor_export::samples). The table says so if there is one.
 ///
 /// This is raw data: it has the name of the program, its process ID and its swap chain address.
 pub fn frames_csv(run: &Run) -> Result<Vec<u8>> {

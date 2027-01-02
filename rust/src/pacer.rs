@@ -8,7 +8,7 @@
 //! # Deadlines and misses
 //!
 //! Select [`Policy::Strict`] to require a full period between consecutive releases.
-//! A late wake-up then delays later frames and the average can run below target.
+//! A late wake-up then delays later frames and the average runs a little below target.
 //! [`Policy::Balanced`] keeps small wake-up errors on the original grid. It
 //! restarts the grid when work finishes past the deadline or a wake-up is at
 //! least a quarter period late. This bounds the catch-up after timer jitter.
@@ -17,9 +17,9 @@
 //! The first call returns at once and starts a grid with a slot every `1 / fps` seconds. A slot has
 //! room for one release. The next one is due when the next slot begins, which is its deadline.
 //!
-//! - **In time**: the work is done before the deadline. The thread sleeps and is never released
-//!   early. On a real system it wakes a little late, so `wait_ms` and `late_ms` are both above 0.
-//!   The host missed nothing.
+//! - **In time**: the work is done before the deadline. The thread waits and is never released
+//!   early. On a real system it goes on a moment after the deadline, so `wait_ms` and `late_ms` are
+//!   both above 0. The host missed nothing.
 //! - **Missed**: the work took longer. The call returns at once with a `wait_ms` of 0 and a
 //!   `late_ms` above 0. The grid does not move, so the next frame has that much less time and the
 //!   average rate stays on target.
@@ -40,15 +40,21 @@
 //!
 //! # Cost and precision
 //!
-//! The thread sleeps with [`std::thread::sleep`] and never spins. No timer resolution, priority or
-//! power setting is changed, so it is up to the system how late a thread wakes. `late_ms` shows it.
-//! On Windows the standard library sleeps on a high-resolution timer from Windows 10 1803 on.
-//! Without that timer, wake-ups follow the system tick of about 15 ms.
+//! The thread sleeps with [`std::thread::sleep`] until a millisecond before the deadline and watches
+//! the clock for the rest. Windows ends a sleep up to about that much late, half a millisecond on
+//! average, which is an eighth of a period at 240 FPS. Nothing but a look at the clock is finer.
+//! So a release comes within microseconds of its deadline and costs about 0.7 ms of CPU time, a
+//! millisecond at most.
+//!
+//! No timer resolution, priority or power setting is changed. While other threads keep all
+//! processors busy, it is up to the system when this one runs again. `late_ms` shows it. On Windows
+//! the standard library sleeps on a high-resolution timer from Windows 10 1803 on. Without that
+//! timer, wake-ups follow the system tick of about 15 ms.
 
 use anyhow::{Result, ensure};
 use serde::Serialize;
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{hint, thread};
 
 #[cfg(test)]
 mod tests;
@@ -64,7 +70,7 @@ pub enum Policy {
     /// Keep deadlines on an absolute grid. A late release can shorten the next interval.
     #[default]
     Cadence,
-    /// Leave a full period after every release. Wake-up delays reduce the average rate.
+    /// Leave a full period after every release. What a release is late lowers the average rate.
     Strict,
     /// Keep minor wake-up jitter on schedule, restarting after late work or a large oversleep.
     Balanced,
@@ -239,6 +245,9 @@ pub fn simulate_with_policy(
 
 /// Time as the pacer sees it, so that a simulation and the tests run the code of a render loop.
 trait Clock {
+    /// How late a sleep can end. The pacer asks for that much less and watches the clock for the
+    /// rest.
+    const SLACK: Duration = Duration::ZERO;
     /// Time since a fixed moment. It never goes back.
     fn now(&self) -> Duration;
     /// Blocks for about this long. The pacer looks at the clock again afterwards.
@@ -250,6 +259,10 @@ trait Clock {
 struct SystemClock(Instant);
 
 impl Clock for SystemClock {
+    /// The high-resolution timer of Windows fires every half a millisecond, and the thread has to
+    /// wake up after that. With a free processor that took 0.07 to 0.9 ms.
+    const SLACK: Duration = Duration::from_millis(1);
+
     fn now(&self) -> Duration {
         self.0.elapsed()
     }
@@ -315,7 +328,7 @@ impl Schedule {
         Ok(())
     }
 
-    fn wait(&mut self, clock: &mut impl Clock) -> PaceSample {
+    fn wait<C: Clock>(&mut self, clock: &mut C) -> PaceSample {
         let asked = clock.now();
         let Some(last) = self.last else {
             self.last = Some(Release {
@@ -340,7 +353,12 @@ impl Schedule {
         let mut now = asked;
         // Usually one sleep. Another one follows only if the system ended it early.
         while now < due {
-            clock.sleep(due - now);
+            let nap = (due - now).saturating_sub(C::SLACK);
+            if nap.is_zero() {
+                hint::spin_loop();
+            } else {
+                clock.sleep(nap);
+            }
             now = clock.now();
         }
         let late = now - due;

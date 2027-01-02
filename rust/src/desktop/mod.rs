@@ -1,38 +1,40 @@
 //! Desktop composition. Unsafe OS bindings stay in platform-specific backends.
 mod analytics;
 mod budgets;
+mod crash;
 mod cues;
 mod dashboard;
 mod designs;
 mod exchange;
-#[cfg(windows)]
 mod game_media;
 mod game_profiles;
 mod index;
+mod input;
 mod language;
 mod library;
+mod list;
 mod live;
 mod pacing;
+mod picker;
 mod playback;
+mod range;
 mod records;
+mod redraw;
 mod screenshots;
+mod scrollbar;
 mod series;
 mod settings;
+mod shell;
 mod spacing;
 mod startup;
-mod theme;
-#[cfg(windows)]
+pub(crate) mod ui;
 mod updates;
+#[cfg(test)]
+mod workflows;
 
 pub use designs::dashboards::Dashboard;
 pub use settings::Appearance;
 pub(crate) use settings::visual_preferences;
-pub(crate) use theme::option;
-
-use egui::{
-    Align, CentralPanel, Color32, Context, Frame, Key, Label, Layout, Margin, Modifiers, RichText,
-    ScrollArea, SidePanel, TopBottomPanel, Ui, ViewportCommand,
-};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,7 +46,6 @@ use crate::{
 use live::Live;
 use records::*;
 use settings::{Preferences, Profile};
-use theme::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
@@ -100,21 +101,26 @@ impl Page {
     }
 }
 
+/// A write may take this long before the exit prompt offers to close without it.
+const STALLED: Duration = Duration::from_secs(15);
+
 struct Notice {
     text: String,
     error: bool,
     created: Instant,
+    /// The files it names because they could not be opened.
+    unopened: Vec<String>,
 }
 
 pub struct Desktop {
+    shell: shell::Shell,
     prefs: Preferences,
     profile: Profile,
     game_profiles: game_profiles::Editor,
-    #[cfg(windows)]
     updates: updates::Updates,
-    applied_appearance: Option<Appearance>,
+    shortcut_editor: Option<platform::Action>,
+    shutdown_on_drop: bool,
     remember_appearance: bool,
-    fonts_active: bool,
     page: Page,
     records: Vec<Record>,
     current: Selection,
@@ -142,8 +148,9 @@ pub struct Desktop {
     discard_record: Option<Id>,
     edit_dialog: Option<library::EditDetails>,
     screenshot: Option<screenshots::Request>,
-    #[cfg(windows)]
     game_media: game_media::State,
+    file_dialog: picker::Picker,
+    redraw: redraw::Redraw,
     confirm_close: bool,
     allow_close: bool,
     close_wait: Option<Instant>,
@@ -164,14 +171,14 @@ impl Default for Desktop {
             prior_version: false,
         };
         Self {
+            shell: shell::Shell::default(),
             prefs: Preferences::default(),
             profile: Profile::default(),
             game_profiles: game_profiles::Editor::default(),
-            #[cfg(windows)]
             updates: updates::Updates::default(),
-            applied_appearance: None,
+            shortcut_editor: None,
+            shutdown_on_drop: false,
             remember_appearance: false,
-            fonts_active: false,
             page: Page::Analysis,
             records: vec![demo],
             current: Selection { record: 1, run: 0 },
@@ -199,8 +206,9 @@ impl Default for Desktop {
             discard_record: None,
             edit_dialog: None,
             screenshot: None,
-            #[cfg(windows)]
             game_media: game_media::State::default(),
+            file_dialog: picker::Picker::default(),
+            redraw: redraw::Redraw::default(),
             confirm_close: false,
             allow_close: false,
             close_wait: None,
@@ -260,6 +268,10 @@ impl Desktop {
         self.prefs.appearance = appearance;
     }
 
+    fn scroll_to_top(&self) {
+        self.shell.scroll.set_offset(Default::default());
+    }
+
     fn navigate(&mut self, page: Page) {
         if page == Page::Library && self.page != page {
             self.refresh_library();
@@ -291,13 +303,43 @@ impl Desktop {
             text: message.into(),
             error: false,
             created: Instant::now(),
+            unopened: Vec::new(),
         });
+    }
+    /// The same, unless the notice still names files that could not be opened. They may belong to
+    /// the same batch, and nothing else tells about them.
+    fn mention(&mut self, message: &str) {
+        if self.notice.as_ref().is_none_or(|n| n.unopened.is_empty()) {
+            self.inform(message);
+        }
     }
     fn fail(&mut self, error: anyhow::Error) {
         self.notice = Some(Notice {
             text: format!("{error:#}"),
             error: true,
             created: Instant::now(),
+            unopened: Vec::new(),
+        });
+    }
+    /// Every file of a batch is a job of its own. One notice names all that failed.
+    fn fail_to_open(&mut self, file: &Unopened) {
+        let mut unopened = self.notice.take().map_or_else(Vec::new, |n| n.unopened);
+        unopened.push(format!("{}: {}", format_path(&file.path), file.reason()));
+        let text = if unopened.len() == 1 {
+            file.to_string()
+        } else {
+            let count = unopened.len().to_string();
+            let title = self
+                .prefs
+                .language
+                .message("{} files could not be opened.", [count]);
+            format!("{title}\n{}", unopened.join("\n"))
+        };
+        self.notice = Some(Notice {
+            text,
+            error: true,
+            created: Instant::now(),
+            unopened,
         });
     }
     fn selected(&self) -> &Record {
@@ -370,33 +412,13 @@ impl Desktop {
             .push(Job::Browse(self.library.start(&self.prefs.recordings)));
     }
     fn media_busy(&self) -> bool {
-        #[cfg(windows)]
-        {
-            self.game_media.busy()
-        }
-        #[cfg(not(windows))]
-        {
-            false
-        }
+        self.game_media.busy()
     }
 
-    fn picker<T>(&mut self, open: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
-        anyhow::ensure!(
-            !self.live.busy() && !self.media_busy(),
-            "Stop the current session before opening a system file dialog. You can still drop a recording here."
-        );
-        let result = open();
-        // The native picker runs a nested message loop. A shortcut pressed
-        // there must never start a recording once the dialog has closed.
-        self.handle_hotkeys(true);
-        result
-    }
-    fn open_dialog(&mut self) {
-        match self.picker(platform::open_file) {
-            Ok(Some(path)) => self.enqueue_paths(vec![path]),
-            Ok(None) => (),
-            Err(e) => self.fail(e),
-        }
+    fn open_dialog(&mut self, cx: &mut gpui::Context<Self>) {
+        self.pick(platform::Pick::Data, cx, |app, path| {
+            app.enqueue_paths(vec![path]);
+        });
     }
     fn enqueue_paths(&mut self, paths: Vec<PathBuf>) {
         self.enqueue_paths_as(paths, OpenMode::Analyze);
@@ -410,7 +432,8 @@ impl Desktop {
         }
         let mut batch = std::collections::HashSet::new();
         for p in paths.into_iter().take(index::MAX_BATCH) {
-            if !batch.insert(p.clone()) {
+            // A double click asks twice before the first read has begun.
+            if !batch.insert(p.clone()) || self.jobs.opening(&p, mode) {
                 continue;
             }
             let previous = self
@@ -423,6 +446,7 @@ impl Desktop {
         }
     }
     fn dispatch(&mut self, result: anyhow::Result<Completed>) {
+        self.redraw.result_arrived();
         match result {
             Ok(Completed::Exchange(result)) => self.exchange_result(*result),
             Ok(Completed::Machine(info)) => self.machine = Some(info),
@@ -448,7 +472,7 @@ impl Desktop {
                         .find(|r| !r.prior_version && r.path.as_ref() == Some(&p))
                     {
                         old.prior_version = true;
-                        self.inform("Opened a new snapshot. The earlier copy and its pins remain in the workspace.");
+                        self.mention("Opened a new snapshot. The earlier copy and its pins remain in the workspace.");
                     }
                     self.insert(Arc::unwrap_or_clone(session), Some(p), false, false);
                 }
@@ -458,7 +482,7 @@ impl Desktop {
                         let selection = Selection { record, run };
                         if !self.pins.contains(&selection) {
                             if self.pins.len() >= 32 {
-                                self.inform("Comparing the first 32 runs. Other runs remain open in the workspace.");
+                                self.mention("Comparing the first 32 runs. Other runs remain open in the workspace.");
                                 break;
                             }
                             self.pin(selection);
@@ -499,466 +523,114 @@ impl Desktop {
                 }
             }
             Ok(Completed::Exported(p)) => self.inform(format!("Exported {}", p.display())),
-            Err(e) => self.fail(e),
+            Err(e) => match e.downcast::<Unopened>() {
+                Ok(file) => self.fail_to_open(&file),
+                Err(e) => self.fail(e),
+            },
         }
     }
     fn global_action(&mut self, action: platform::Action, modal: bool) {
         match action {
-            platform::Action::Capture if modal && self.live.busy() => self.live.stop(),
-            platform::Action::Capture if !modal => {
-                self.capture_shortcut();
-            }
+            platform::Action::Capture if modal => self.blocked_shortcut(),
+            platform::Action::Capture => self.capture_shortcut(),
             platform::Action::Overlay if self.opaque => (),
             platform::Action::Overlay => self.overlay_pressed(modal),
-            _ => (),
         }
     }
     fn handle_hotkeys(&mut self, modal: bool) {
+        // What is pressed while a file dialog is open is meant for the dialog.
+        let dropped = self.picking();
         while let Some(action) = self.hotkeys.as_ref().and_then(|keys| keys.poll()) {
-            self.global_action(action, modal);
+            if !dropped {
+                self.global_action(action, modal);
+            }
         }
         while let Some(action) = self.overlay_key.as_ref().and_then(|keys| keys.poll()) {
-            self.global_action(action, modal);
+            if !dropped {
+                self.global_action(action, modal);
+            }
         }
     }
+    /// Whether a prompt or a file dialog waits for the user.
     fn modal(&self) -> bool {
-        self.confirm_close
+        self.picking()
+            || self.confirm_close
             || self.export_dialog.is_some()
             || self.edit_dialog.is_some()
             || self.discard_record.is_some()
     }
-    fn handle_input(&mut self, ctx: &Context) {
-        if self.large_view {
-            self.large_view = !self.modal()
-                && self.large_view_available()
-                && !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-            return;
-        }
-        if self.modal() {
-            return;
-        }
-        let dropped = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .filter_map(|f| f.path.clone())
-                .collect::<Vec<_>>()
-        });
-        if !dropped.is_empty() {
-            self.enqueue_paths(dropped);
-        }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
-            self.open_dialog();
-        }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S))
-            && !self.jobs.writing()
-            && matches!(
-                self.page,
-                Page::Analysis | Page::Library | Page::Sensors | Page::Compare
-            )
-        {
-            self.save(self.current.record);
-        }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::E)) {
-            self.start_export();
-        }
-        for (page, key) in Page::ALL.into_iter().zip([
-            Key::Num1,
-            Key::Num2,
-            Key::Num3,
-            Key::Num4,
-            Key::Num5,
-            Key::Num6,
-            Key::Num7,
-            Key::Num8,
-            Key::Num9,
-        ]) {
-            if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, key)) {
-                self.navigate(page);
-            }
-        }
-    }
 
-    /// Red stands for a live session. A replay only reads a recording.
-    fn session_color(&self, ui: &Ui) -> Color32 {
-        let pal = colors(ui);
-        if self.live.replaying() {
-            pal.muted
-        } else if self.live.monitoring() {
-            pal.good
-        } else {
-            pal.red
+    /// Drive work from the UI thread even when Direct3D presentation is suspended.
+    /// A close request may need an explicit response before the window can go away.
+    fn tick(&mut self, closing: bool) -> bool {
+        self.keep_settings(closing);
+        if self.allow_close || self.drive_updates(closing) {
+            return self.allow_close;
         }
-    }
-
-    fn sidebar(&mut self, ui: &mut Ui) {
-        let lang = self.prefs.language;
-        ui.spacing_mut().item_spacing.y = 2.;
-        brand(ui);
-        ui.add_space(6.);
-        let height = ((ui.available_height() - 72.) / Page::ALL.len() as f32 - 2.).clamp(43., 56.);
-        for i in [0, 1, 2, 3, 4, 5, 7, 8, 6] {
-            let page = Page::ALL[i];
-            let item = nav_item(ui, page, self.page == page, height, lang);
-            match page {
-                Page::Capture if self.live.busy() => {
-                    nav_live(ui, item.rect, self.session_color(ui))
-                }
-                Page::Compare if !self.pins.is_empty() => nav_count(ui, item.rect, self.pins.len()),
-                _ => (),
-            }
-            if item
-                .on_hover_text(format!("{}   Alt + {}", lang.text(page.label()), i + 1))
-                .clicked()
-            {
-                self.navigate(page);
-            }
-        }
-        if ui.available_height() >= 46. {
-            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                if self.live.busy() {
-                    let caption = if self.live.replaying() {
-                        lang.text("Replay")
-                    } else {
-                        lang.text("Live FPS")
-                    };
-                    rail_value(
-                        ui,
-                        &number(self.live.readout.fps, 1),
-                        caption,
-                        self.session_color(ui),
-                    )
-                    .on_hover_text(if self.live.replaying() {
-                        lang.text("Frames per second in the replay")
-                    } else {
-                        lang.text("Frames per second in the current monitoring or capture session")
-                    });
-                } else {
-                    let fps = self.prefs.target;
-                    let digits = usize::from((fps.fract()).abs() >= 0.05);
-                    rail_value(
-                        ui,
-                        &format!("{fps:.digits$}"),
-                        lang.text("Ref. FPS"),
-                        colors(ui).text,
-                    )
-                    .on_hover_text(lang.text(
-                        "Frame budget for analysis and pacing simulations. No limit is applied.",
-                    ));
-                }
-            });
-        }
-    }
-
-    fn header(&mut self, ui: &mut Ui) {
-        let lang = self.prefs.language;
-        let pal = colors(ui);
-        ui.horizontal_centered(|ui| {
-            let title = if self.page == Page::Capture && self.live.busy() {
-                if self.live.replaying() {
-                    lang.text("Offline replay")
-                } else if self.live.monitoring() {
-                    lang.text("Monitoring")
-                } else {
-                    lang.text("Recording")
-                }
-            } else {
-                lang.text(self.page.title())
-            };
-            heading(
-                ui,
-                title,
-                if ui.ctx().content_rect().width() < 1080. {
-                    22.
-                } else {
-                    25.
-                },
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(mode) = appearance_button(ui, self.prefs.appearance, lang) {
-                    self.choose_appearance(ui, mode);
-                }
-                if self.live.busy() {
-                    let (title, tone) = if self.live.replaying() {
-                        (lang.text("Stop replay"), Tone::Plain)
-                    } else if self.live.switching() {
-                        (lang.text("Cancel recording"), Tone::Stop)
-                    } else if self.live.monitoring() {
-                        (lang.text("Stop monitoring"), Tone::Stop)
-                    } else {
-                        (lang.text("Stop capture"), Tone::Stop)
-                    };
-                    if ui.add(tool(Glyph::Stop, title, tone)).clicked() {
-                        self.live.stop();
-                    }
-                    badge(ui, &self.live.status(), self.session_color(ui));
-                } else if self.page != Page::Capture
-                    && ui
-                        .add(tool(Glyph::Record, lang.text("New capture"), Tone::Primary))
-                        .clicked()
-                {
-                    self.navigate(Page::Capture);
-                }
-                self.large_view_button(ui);
-                if matches!(
-                    self.page,
-                    Page::Analysis | Page::Sensors | Page::Library | Page::Compare
-                ) {
-                    if ui
-                        .add(tool(Glyph::Export, lang.text("Export…"), Tone::Plain))
-                        .on_hover_text(lang.text("Ctrl + E"))
-                        .clicked()
-                    {
-                        self.start_export();
-                    }
-                    if ui.available_width() > 118.
-                        && ui
-                            .add_enabled(
-                                !self.jobs.writing(),
-                                tool(Glyph::Save, lang.text("Save copy"), Tone::Plain),
-                            )
-                            .on_hover_text(
-                                lang.text("Ctrl + S  ·  New file in your recordings folder"),
-                            )
-                            .clicked()
-                    {
-                        self.save(self.current.record);
-                    }
-                }
-                if ui.available_width() > 156.
-                    && ui
-                        .add(tool(Glyph::Open, lang.text("Open record…"), Tone::Plain))
-                        .on_hover_text(
-                            lang.text(
-                                "Ctrl + O, or drop CSV and JSON files anywhere in the window",
-                            ),
-                        )
-                        .clicked()
-                {
-                    self.open_dialog();
-                }
-                // What is left between the title and the buttons. The page below stays put.
-                if let Some(message) = self.jobs.status() {
-                    let message = lang.text(message);
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add_space(8.);
-                        dot(ui, pal.neutral);
-                        let text = RichText::new(message).size(13.).color(pal.muted);
-                        ui.add(Label::new(text).truncate());
-                    });
-                }
-            });
-        });
-    }
-
-    /// Errors stay until someone dismisses them.
-    fn show_notice(&mut self, ctx: &Context) {
-        let Some(n) = &self.notice else {
-            return;
-        };
-        let dismissed = toast(ctx, &n.text, n.error);
-        if dismissed || (!n.error && n.created.elapsed() > Duration::from_secs(9)) {
-            self.notice = None;
-        }
-    }
-
-    /// Paint one frame. Headless tests call this method directly with synthetic records.
-    pub fn draw(&mut self, ctx: &Context) {
-        if self.applied_appearance.is_none() {
-            setup(ctx);
-        }
-        if self.applied_appearance != Some(self.prefs.appearance) {
-            self.prefs.appearance.apply(ctx);
-            self.applied_appearance = Some(self.prefs.appearance);
-        }
-        if !self.fonts_active {
-            self.fonts_active = activate_fonts(ctx);
-        }
-        let closing = ctx.input(|i| i.viewport().close_requested());
-        // Polling consumes a completed job, including its error. If the user
-        // asked to close while it was pending, show the result before exiting.
-        let closing_media = closing && self.media_busy();
-        #[cfg(windows)]
-        {
-            if closing {
-                self.game_media.stop_for_exit();
-            }
-            let lang = self.prefs.language;
-            let visible = self.page == Page::Capture && !self.large_view && !self.modal();
-            if let Some(result) = self.game_media.poll(ctx, visible, &|s| lang.text(s)) {
-                self.close_wait = None;
-                self.abandon_writes = false;
-                match result {
-                    Ok(message) => self.inform(message),
-                    Err(error) => self.fail(error),
-                }
-            }
-        }
+        let closing_media = self.poll_media(closing);
         if closing && self.live.playback.is_some() {
             self.live.stop();
         }
-        if closing
-            && !self.allow_close
+        let unfinished = closing
             && (self.live.busy()
                 || self.jobs.writing()
                 || self.jobs.editing()
                 || self.screenshot.is_some()
                 || closing_media
                 || self.records.iter().any(|r| r.unsaved)
-                || self.edit_dialog.is_some())
-        {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            if ctx.input(|i| i.viewport().minimized == Some(true)) {
-                // A close request can come from the taskbar while the
-                // confirmation prompt and any reason for it are invisible.
-                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(ViewportCommand::Focus);
-            }
+                || self.edit_dialog.is_some()
+                || self.profile.behind());
+        if unfinished {
             self.confirm_close = true;
             self.live.cancel_handoff();
             if !self.live.recording() {
                 self.live.stop();
             }
         }
-        self.poll_screenshot(ctx);
         if let Some(result) = self.jobs.poll() {
             self.close_wait = None;
             self.abandon_writes = false;
             self.dispatch(result);
         }
-        self.handle_hotkeys(self.modal() || closing || self.allow_close);
-        self.live.minimized = ctx.input(|i| i.viewport().minimized == Some(true))
-            && !closing
-            && !self.modal()
-            && self.screenshot.is_none();
-        #[cfg(windows)]
-        self.detect_game(ctx, closing);
+        self.handle_hotkeys(self.modal() || closing);
+        self.detect_game(closing);
         let minimized = self.live.minimized;
         if self.companion_open() {
             self.live.minimized = false;
         }
         self.advance_capture();
         self.live.minimized = minimized;
-        self.handle_input(ctx);
-        if self.jobs.busy() || self.live.needs_repaint() {
-            ctx.request_repaint_after(Duration::from_millis(90));
-        } else if self.notice.as_ref().is_some_and(|n| !n.error) {
-            ctx.request_repaint_after(Duration::from_secs(1));
+        if self.modal() || !self.large_view_available() {
+            self.large_view = false;
         }
-        // Keep timers, shortcuts, background writes and the separate HUD
-        // running without rebuilding hidden charts on every capture tick.
-        if self.live.minimized {
-            self.update_hud(ctx);
-            return;
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|n| !n.error && n.created.elapsed() > Duration::from_secs(9))
+        {
+            self.notice = None;
         }
-        if self.large_view {
-            self.draw_large_view(ctx);
-            self.show_notice(ctx);
-            self.update_hud(ctx);
-            return;
-        }
-        let window = ctx.content_rect().size();
-        let (compact, short) = (window.x < 1080., window.y < 700.);
-        let margin: i8 = if short || compact { 10 } else { 14 };
-        let edge = f32::from(margin);
-        let rail = if compact { 82. } else { 86. };
-        backdrop(ctx);
-        #[cfg(windows)]
-        self.game_media
-            .status_bar(ctx, &|s| self.prefs.language.text(s));
-        SidePanel::left("workspace")
-            .resizable(false)
-            .show_separator_line(false)
-            .exact_width(rail + edge)
-            .frame(Frame::new().inner_margin(Margin {
-                left: margin,
-                top: margin,
-                bottom: margin,
-                right: 0,
-            }))
-            .show(ctx, |ui| {
-                let area = ui.max_rect();
-                ui.painter().rect_filled(area, 24, for_context(ctx).panel);
-                Frame::new()
-                    .inner_margin(Margin::symmetric(7, 8))
-                    .show(ui, |ui| {
-                        ui.set_width(rail - 14.);
-                        self.sidebar(ui);
-                    });
-            });
-        TopBottomPanel::top("header")
-            .show_separator_line(false)
-            .exact_height(36. + edge * 2.)
-            .frame(Frame::new().inner_margin(Margin::symmetric(margin, 0)))
-            .show(ctx, |ui| self.header(ui));
-        CentralPanel::default().frame(Frame::new()).show(ctx, |ui| {
-            // Keep the scroll bar in the outer margin rather than over the charts.
-            let width = (ui.available_width() - 2. * edge).max(0.);
-            let space = Margin {
-                left: margin,
-                right: 0,
-                top: 0,
-                bottom: margin,
-            };
-            ScrollArea::vertical()
-                .id_salt(("page", self.page))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    Frame::new().inner_margin(space).show(ui, |ui| {
-                        ui.set_width(width);
-                        ui.spacing_mut().item_spacing.y = 10.;
-                        match self.page {
-                            Page::Capture => self.capture_page(ui),
-                            Page::Library => self.library_page(ui),
-                            Page::Analysis => self.analysis_page(ui),
-                            Page::Compare => self.compare_page(ui),
-                            Page::Sensors => self.sensor_page(ui),
-                            Page::Overlay => self.overlay_page(ui),
-                            Page::Pacer => self.pacer_page(ui),
-                            Page::Exchange => self.exchange_page(ui),
-                            Page::Settings => self.settings_page(ui),
-                        }
-                    });
-                });
-        });
-        self.show_notice(ctx);
-        if self.confirm_close {
-            self.exit_prompt(ctx);
-        } else if self.export_dialog.is_some() {
-            self.export_prompt(ctx);
-        } else if self.edit_dialog.is_some() {
-            self.edit_prompt(ctx);
-        } else if let Some(id) = self.discard_record {
-            self.discard_prompt(ctx, id);
-        }
-        if !self.modal() && ctx.input(|i| !i.raw.hovered_files.is_empty()) {
-            drop_target(ctx, self.prefs.language);
-        }
-        self.update_hud(ctx);
+        // The window's X also closes a prompt that has nothing left to wait for.
+        closing && !unfinished && !self.install_on_exit()
     }
-
-    fn update_hud(&mut self, ctx: &Context) {
-        self.update_companion(ctx);
+    fn update_hud(&mut self, focused: bool) {
         if !self.opaque && self.live.show_hud() {
             if let Err(error) = self.designs.show(
-                ctx,
+                focused,
                 &self.prefs.layout,
                 &self.live.readout,
                 self.live.replaying(),
-                #[cfg(windows)]
                 self.live.hud_target(),
             ) {
                 self.designs.hide();
                 self.live.hud = false;
                 self.live.stop_game_monitor();
                 self.fail(error.context("Could not show the floating overlay"));
-                ctx.request_repaint();
             }
         } else {
             self.designs.hide();
         }
     }
-
     // Never turn a timeout into implicit permission to discard a recording.
     // Offer an escape for a stalled write only while this prompt stays open.
     fn write_stalled(&mut self, waiting: bool, now: Instant) -> bool {
@@ -967,257 +639,37 @@ impl Desktop {
             self.abandon_writes = false;
             return false;
         }
-        now.saturating_duration_since(*self.close_wait.get_or_insert(now))
-            >= Duration::from_secs(15)
-    }
-
-    fn exit_prompt(&mut self, ctx: &Context) {
-        let pal = for_context(ctx);
-        let stalled = self.write_stalled(
-            !self.live.busy()
-                && (self.jobs.writing() || self.screenshot.is_some() || self.media_busy()),
-            Instant::now(),
-        );
-        // Choices of one width below each other. Their labels differ too much for a tidy row.
-        let choose = |ui: &mut Ui, button: egui::Button<'static>| {
-            ui.add_sized([ui.available_width(), 32.], button).clicked()
-        };
-        let frame = panel_frame(for_context(ctx)).inner_margin(20);
-        let response = egui::Modal::new("exit_prompt".into()).frame(frame).show(ctx, |ui| {
-            ui.set_width(400.);
-            if self.live.busy() {
-                section(ui, "A session is in progress");
-                small(ui, "Stop to finish the session before closing. Monitor-only sessions discard their frames.");
-                ui.add_space(4.);
-                if choose(ui, action(ui, "Stop and finish")) {
-                    self.live.stop();
-                }
-            } else if self.jobs.writing() || self.screenshot.is_some() || self.media_busy() {
-                section(ui, "Finishing file operations");
-                ui.horizontal_wrapped(|ui| {
-                    dot(ui, pal.gold);
-                    small(ui, "Keep the window open until pending files have been written.");
-                });
-                if stalled {
-                    ui.colored_label(pal.red, "Closing now can lose pending recordings, edits and exports. A file being sent may still arrive.");
-                    ui.checkbox(&mut self.abandon_writes, "I accept losing unsaved data");
-                    let close = ui.add_enabled_ui(self.abandon_writes, |ui| {
-                        choose(ui, secondary("Close without finishing"))
-                    });
-                    if close.inner {
-                        self.allow_close = true;
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
-                }
-            } else {
-                let dirty = self.records.iter().filter(|r| r.unsaved).map(|r| r.id).collect::<Vec<_>>();
-                if dirty.is_empty() && self.edit_dialog.is_none() && !self.jobs.editing() {
-                    section(ui, "Ready to close");
-                    if choose(ui, action(ui, "Close RustCapX")) {
-                        self.allow_close = true;
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
-                } else {
-                    section(ui, "Keep unsaved changes?");
-                    small(ui, "Closing now discards unsaved copies and pending edits. Original records are unchanged.");
-                    if self.jobs.editing() {
-                        small(ui, "An edit is still in progress. Wait to save its result.");
-                    }
-                    ui.add_space(4.);
-                    if !dirty.is_empty() && choose(ui, action(ui, "Save unsaved records")) {
-                        for id in dirty {
-                            self.save(id);
-                        }
-                    }
-                    if choose(ui, secondary("Discard changes and close")) {
-                        self.allow_close = true;
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
-                }
-                if let Some(n) = &self.notice
-                    && n.error
-                {
-                    ui.colored_label(pal.red, &n.text);
-                }
-            }
-            if choose(ui, secondary("Return to workspace")) {
-                self.confirm_close = false;
-            }
-        });
-        if response.should_close() {
-            self.confirm_close = false;
-        }
-        if !self.confirm_close {
-            self.write_stalled(false, Instant::now());
-        }
+        now.saturating_duration_since(*self.close_wait.get_or_insert(now)) >= STALLED
     }
 }
+pub use analytics::{curves, report, synchronization};
+#[cfg(feature = "preview")]
+pub use screenshots::Preview;
 pub use startup::launch;
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn a_close_request_from_the_taskbar_makes_the_unsaved_prompt_visible() {
-        let ctx = Context::default();
         let mut app = Desktop::default();
-        app.records[0].unsaved = true;
-        let mut raw = egui::RawInput::default();
-        let window = raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
-        window.minimized = Some(true);
-        window.events.push(egui::ViewportEvent::Close);
-        let result = ctx.run(raw, |ctx| app.draw(ctx));
-        let commands = &result.viewport_output[&egui::ViewportId::ROOT].commands;
+        app.insert(example(), None, true, true);
+        app.live.minimized = true;
+        assert!(!app.tick(true));
         assert!(app.confirm_close && !app.allow_close);
-        assert!(commands.contains(&ViewportCommand::CancelClose));
-        assert!(commands.contains(&ViewportCommand::Minimized(false)));
-        assert!(commands.contains(&ViewportCommand::Focus));
     }
-
     #[test]
-    fn windows_theme_changes_preserve_the_selected_palette_and_the_active_session() {
-        let ctx = Context::default();
+    fn theme_switch_preserves_the_active_session() {
         let mut app = Desktop::default();
-        app.prefs.source = settings::Source::Replay;
-        app.prefs.delay_s = 60;
-        app.toggle_capture();
-        for choice in [Appearance::Dark, Appearance::Light, Appearance::Dark] {
+        app.preview_playback_at(12.).unwrap();
+        let before = app.current;
+        for choice in [Appearance::Light, Appearance::Dark] {
             app.set_appearance(choice);
-            let dark = choice == Appearance::Dark;
-            let title = if dark {
-                egui::SystemTheme::Dark
-            } else {
-                egui::SystemTheme::Light
-            };
-            for (index, system) in [egui::Theme::Dark, egui::Theme::Light]
-                .into_iter()
-                .enumerate()
-            {
-                let raw = egui::RawInput {
-                    system_theme: Some(system),
-                    ..Default::default()
-                };
-                let frame = ctx.run(raw, |ctx| app.draw(ctx));
-                let commands = &frame.viewport_output[&egui::ViewportId::ROOT].commands;
-                assert_eq!(
-                    commands.contains(&ViewportCommand::SetTheme(title)),
-                    index == 0
-                );
-                assert_eq!(
-                    ctx.style().visuals.panel_fill,
-                    crate::palette::palette(dark).base
-                );
-                assert!(app.live.busy());
-                #[cfg(debug_assertions)]
-                assert!(!ctx.style().debug.show_unaligned);
-            }
+            assert_eq!(app.prefs.appearance, choice);
+            assert_eq!(app.current, before);
+            assert!(app.live.replaying());
+            assert_eq!(app.live.readout.elapsed_s, 12.);
         }
     }
-
-    /// Every text of one pass and the place it takes.
-    fn labels(ctx: &Context, app: &mut Desktop, size: egui::Vec2) -> Vec<(String, egui::Rect)> {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-            ..Default::default()
-        };
-        let output = ctx.run(input, |ctx| app.draw(ctx));
-        let texts = output.shapes.iter().filter_map(|s| match &s.shape {
-            egui::Shape::Text(text) => {
-                let place = s.shape.visual_bounding_rect();
-                Some((text.galley.text().to_owned(), place))
-            }
-            _ => None,
-        });
-        texts.collect()
-    }
-
-    #[test]
-    fn the_window_frame_fits_the_smallest_window_on_every_page() {
-        let size = egui::vec2(940., 640.);
-        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-        for (live, page) in Page::ALL.iter().flat_map(|&p| [(false, p), (true, p)]) {
-            let ctx = Context::default();
-            let mut app = Desktop::default();
-            if live {
-                // A session puts its state and a stop button beside the others.
-                app.prefs.source = settings::Source::Replay;
-                app.prefs.delay_s = 60;
-                app.toggle_capture();
-                assert!(app.live.busy());
-            }
-            app.select_page(page);
-            let _ = labels(&ctx, &mut app, size);
-            let found = labels(&ctx, &mut app, size);
-            let (side, rest): (Vec<_>, Vec<_>) = found.iter().partition(|(_, r)| r.max.x < 94.);
-            for label in ["RustCapX", "Settings", "Pacer", "Share"] {
-                let mut hits = side.iter().filter(|(text, _)| text == label);
-                assert!(
-                    hits.any(|(_, r)| window.contains_rect(*r)),
-                    "{label} on {page:?}: {side:?}"
-                );
-            }
-            if !live {
-                assert!(
-                    rest.iter()
-                        .any(|(s, r)| s == "Open record…" && window.contains_rect(*r)),
-                    "Missing open action on {page:?}"
-                );
-            }
-            let header: Vec<_> = rest.iter().filter(|(_, r)| r.max.y < 50.).collect();
-            assert!(!header.is_empty(), "{page:?}");
-            for (i, a) in header.iter().enumerate() {
-                assert!(window.contains_rect(a.1), "{page:?}: {a:?}");
-                for b in &header[i + 1..] {
-                    assert!(!a.1.intersects(b.1), "{page:?}: {a:?} {b:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_notice_floats_above_the_page_and_moves_nothing() {
-        let size = egui::vec2(940., 640.);
-        let ctx = Context::default();
-        let mut app = Desktop::default();
-        // Scroll bars fade in over several passes.
-        for _ in 0..20 {
-            let _ = labels(&ctx, &mut app, size);
-        }
-        let before = labels(&ctx, &mut app, size);
-        app.fail(anyhow::anyhow!("Could not write the file"));
-        // A floating area only measures itself in its first pass.
-        let _ = labels(&ctx, &mut app, size);
-        let after = labels(&ctx, &mut app, size);
-        assert!(before.iter().all(|label| after.contains(label)));
-        for label in ["Could not write the file", "Dismiss"] {
-            let place = after.iter().find(|(text, _)| text == label);
-            let (_, place) = place.expect("the message is visible");
-            assert!(place.max.x < size.x && place.max.y < size.y, "{place:?}");
-        }
-        assert!(app.notice.is_some(), "an error waits for the user");
-    }
-
-    #[test]
-    fn hovering_files_are_welcome_unless_a_prompt_is_open() {
-        let ctx = Context::default();
-        let hover = |app: &mut Desktop| {
-            let input = egui::RawInput {
-                hovered_files: vec![egui::HoveredFile::default()],
-                ..Default::default()
-            };
-            let output = ctx.run(input, |ctx| app.draw(ctx));
-            output.shapes.iter().any(|s| match &s.shape {
-                egui::Shape::Text(text) => text.galley.text() == "Drop to open",
-                _ => false,
-            })
-        };
-        let mut app = Desktop::default();
-        assert!(hover(&mut app));
-        app.start_export();
-        assert!(!hover(&mut app));
-    }
-
     #[test]
     fn stalled_write_escape_is_delayed_explicit_and_reset_when_dismissed() {
         let mut app = Desktop::default();
@@ -1280,75 +732,91 @@ mod tests {
         assert!(!app.find(a).unwrap().unsaved);
     }
 
-    #[test]
-    fn every_page_can_render_offline_without_graphics_or_live_providers() {
-        let ctx = Context::default();
-        let mut app = Desktop::default();
-        for page in Page::ALL {
-            app.select_page(page);
-            let data = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1090., 720.),
-                )),
+    /// Works through all jobs, as the loop does.
+    fn finish_jobs(app: &mut Desktop) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while app.jobs.busy() {
+            assert!(Instant::now() < until);
+            match app.jobs.poll() {
+                Some(result) => app.dispatch(result),
+                None => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+    }
+
+    fn recording(title: &str) -> Session {
+        Session {
+            title: title.into(),
+            runs: vec![crate::model::Run {
+                frames: vec![Default::default()],
                 ..Default::default()
-            };
-            let output = ctx.run(data, |ctx| app.draw(ctx));
-            assert!(!output.shapes.is_empty(), "{page:?}");
-            assert!(!app.live.busy() && !app.jobs.busy());
+            }],
+            ..Default::default()
         }
     }
 
     #[test]
-    fn paused_record_playback_is_available_on_both_pages_without_any_live_provider() {
+    fn a_second_click_on_open_does_not_open_the_file_twice() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("run.json");
+        crate::storage::save_archive(&path, &recording("run")).unwrap();
         let mut app = Desktop::default();
-        app.preview_playback_at(12.).unwrap();
-        let ctx = Context::default();
-        for page in [Page::Capture, Page::Overlay] {
-            app.select_page(page);
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(940., 640.),
-                )),
-                ..Default::default()
-            };
-            let result = ctx.run(input, |ctx| app.draw(ctx));
-            assert!(!result.shapes.is_empty());
-            assert_eq!(app.live.readout.elapsed_s, 12.);
-            assert!(app.live.replaying() && !app.jobs.busy());
-            assert!(!app.live.needs_repaint() && !app.live.hud);
+        app.enqueue_paths(vec![path.clone()]);
+        app.enqueue_paths(vec![path.clone()]);
+        // Now the file is being read, or has just been.
+        if let Some(result) = app.jobs.poll() {
+            app.dispatch(result);
         }
+        app.enqueue_paths(vec![path.clone()]);
+        finish_jobs(&mut app);
+        assert_eq!(
+            app.records.len(),
+            2,
+            "the built-in example and one copy of the file"
+        );
+        assert!(app.records.iter().all(|record| !record.prior_version));
+        assert!(app.notice.is_none());
+        // Later it selects the open record, and a comparison can ask for the same file.
+        app.select(Selection { record: 1, run: 0 });
+        app.enqueue_paths(vec![path.clone()]);
+        app.enqueue_paths_as(vec![path], OpenMode::Compare);
+        finish_jobs(&mut app);
+        assert_eq!((app.records.len(), app.current.record), (2, 2));
+        assert_eq!(app.pins.len(), app.selected().data.runs.len());
     }
 
     #[test]
-    fn detailed_views_fit_compact_windows_and_do_not_open_live_providers() {
+    fn every_file_of_a_batch_that_cannot_be_opened_is_named() {
+        let folder = tempfile::tempdir().unwrap();
+        let [first, second, good, third] =
+            ["first.csv", "second.csv", "good.json", "third.json"].map(|n| folder.path().join(n));
+        std::fs::write(&first, b"").unwrap();
+        std::fs::write(&third, br#"{"runs":[]}"#).unwrap();
+        crate::storage::save_archive(&good, &recording("before")).unwrap();
         let mut app = Desktop::default();
-        let ctx = Context::default();
-        for open in [
-            Desktop::show_report,
-            Desktop::show_graphs,
-            Desktop::show_budgets,
-            Desktop::show_sync,
-            Desktop::show_consistency,
-        ] {
-            open(&mut app);
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(940., 640.),
-                )),
-                ..Default::default()
-            };
-            let result = ctx.run(input, |ctx| app.draw(ctx));
-            assert!(!result.shapes.is_empty());
-            assert!(
-                result
-                    .shapes
-                    .iter()
-                    .all(|shape| shape.clip_rect.is_finite())
-            );
-            assert!(!app.live.busy() && !app.jobs.busy() && app.hotkeys.is_none());
+        app.enqueue_paths(vec![good.clone()]);
+        finish_jobs(&mut app);
+        std::fs::remove_file(&good).unwrap();
+        crate::storage::save_archive(&good, &recording("after")).unwrap();
+
+        app.enqueue_paths(vec![first.clone(), second, good, third]);
+        finish_jobs(&mut app);
+        assert_eq!(app.records.len(), 3, "the good one is a new snapshot");
+        let notice = app.notice.take().unwrap();
+        assert!(notice.error);
+        let lines: Vec<&str> = notice.text.lines().collect();
+        assert_eq!(lines[0], "3 files could not be opened.");
+        for (line, name) in lines[1..]
+            .iter()
+            .zip(["first.csv", "second.csv", "third.json"])
+        {
+            let reason = line.strip_prefix(&format!("{name}: ")).unwrap();
+            assert!(!reason.contains(name) && reason.len() > 5, "{line}");
         }
+        // A new batch starts a new list, and a single file has its full path.
+        app.enqueue_paths(vec![first.clone()]);
+        finish_jobs(&mut app);
+        let text = &app.notice.as_ref().unwrap().text;
+        assert!(text.contains(&first.display().to_string()) && text.lines().count() == 1);
     }
 }

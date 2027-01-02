@@ -1,21 +1,35 @@
 //! From a record to a session.
 
+use super::footprint::Footprint;
 use super::{
-    Gaps, IDENTITY, INFO, NATIVE, PMD, PRESENT_MODES, ROOT, RTSS_FRAME_TIMES, RecordDetails,
-    RunDetails, TICKS_PER_MS, unit,
+    CAPFRAMEX_DEPTH, Gaps, IDENTITY, INFO, NATIVE, OwnClock, PMD, PRESENT_MODES, ROOT,
+    RTSS_FRAME_TIMES, RecordDetails, RunDetails, TICKS_PER_MS, unit,
 };
+use crate::edit;
 use crate::model::{Frame, Metadata, Run, Sample, SensorTrack, Session, StreamId};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 /// Compact column arrays can expand into many owned frames or samples. Account
 /// across all runs *before* expanding, including padding on a shared sensor clock.
-/// This bounds the main expanded vectors, not total process memory or JSON metadata.
+/// What the text itself becomes before that, see [`Footprint`], has a limit of its own.
+/// Both bound the large parts, not total process memory.
 const MAX_EXPANDED: usize = 2 * 1024 * 1024 * 1024;
+
+/// How much a text may become by itself. Few bytes can stand for a hundred times as much, and the
+/// record of a long capture needs six times its size for the lists in its `Native` members.
+fn most_kept(text: usize) -> usize {
+    MAX_EXPANDED.max(8 * text)
+}
+
+/// The place of a run, of a sensor and of a fast clock while a record is read.
+pub(super) const RUN_DATA: usize = size_of::<RunData>();
+pub(super) const SENSOR_ENTRY: usize = size_of::<(String, SensorEntry)>();
+pub(super) const OWN_CLOCK: usize = size_of::<OwnClock>();
 
 struct Decode {
     remaining: usize,
@@ -68,24 +82,84 @@ const LEGACY_SENSORS: [[&str; 4]; 16] = [
 ];
 
 pub(super) fn session(bytes: &[u8]) -> Result<Session> {
-    with_limit(bytes, MAX_EXPANDED)
+    with_limits(bytes, most_kept(bytes.len()), MAX_EXPANDED)
 }
 
-fn with_limit(bytes: &[u8], remaining: usize) -> Result<Session> {
+fn with_limits(bytes: &[u8], kept: usize, expanded: usize) -> Result<Session> {
     // CapFrameX writes a byte order mark, and an editor may have saved the file as UTF-16.
     let (text, _, _) = encoding_rs::UTF_8.decode(bytes);
-    let members: super::footprint::Header =
-        serde_json::from_str(&text).context("This is not a complete JSON record")?;
-    if let Some(bytes) = members.archive_bytes() {
-        anyhow::ensure!(
-            bytes <= remaining,
-            "The expanded RustCapX archive is too large. Use a shorter recording or fewer sensor tracks"
-        );
-        return serde_json::from_str(&text).context("This session cannot be read");
-    }
+    let footprint: Footprint =
+        serde_json::from_str(&text).context("This JSON record cannot be read")?;
+    // The frames and samples of an archive are objects, which its shape already counts.
+    let (kind, most) = if footprint.is_archive {
+        ("RustCapX archive", expanded)
+    } else {
+        ("CapFrameX data", kept)
+    };
+    ensure!(
+        footprint.bytes <= most,
+        "The expanded {kind} is too large. Use a shorter recording or fewer sensor tracks"
+    );
+    let mut session = if footprint.is_archive {
+        serde_json::from_str(&text).context("This session cannot be read")?
+    } else {
+        record(&text, expanded)?
+    };
+    edit::shorten_sources(&mut session);
+    Ok(session)
+}
 
+/// Whether a saved session could be read again, see [`check`](super::check).
+pub(super) fn check(text: &[u8], session: &Session, for_capframex: bool) -> Result<()> {
+    let kept = if for_capframex {
+        most_kept(text.len())
+    } else {
+        MAX_EXPANDED
+    };
+    check_within(text, session, for_capframex, [kept, MAX_EXPANDED])
+}
+
+fn check_within(
+    text: &[u8],
+    session: &Session,
+    for_capframex: bool,
+    [kept, most]: [usize; 2],
+) -> Result<()> {
+    const DEEP: &str = "The details of this recording are nested too deeply";
+    let footprint: Footprint = match serde_json::from_slice(text) {
+        Ok(footprint) => footprint,
+        // The only error that a text from our own writer can have.
+        Err(error) => bail!("{DEEP} to open it again: {error}"),
+    };
+    ensure!(
+        footprint.depth <= CAPFRAMEX_DEPTH || !for_capframex,
+        "{DEEP} for CapFrameX. Save a RustCapX archive instead."
+    );
+    let expanded = session.runs.iter().map(expanded);
+    ensure!(
+        footprint.bytes <= kept && expanded.sum::<usize>() <= most,
+        "The saved recording would take too much memory to reopen. Save individual runs or a \
+         shorter selection."
+    );
+    Ok(())
+}
+
+/// What the reader has to [reserve](Decode::reserve) for a run.
+fn expanded(run: &Run) -> usize {
+    let samples: usize = run.sensors.iter().map(|track| track.samples.len()).sum();
+    let modes = run
+        .frames
+        .iter()
+        .filter_map(|frame| frame.present_mode.as_deref());
+    let named = modes.filter(|mode| !PRESENT_MODES.contains(mode));
+    run.frames.len() * size_of::<Frame>()
+        + samples * size_of::<Sample>()
+        + named.map(str::len).sum::<usize>()
+}
+
+fn record(text: &str, remaining: usize) -> Result<Session> {
     let record: Record =
-        serde_json::from_str(&text).context("This CapFrameX record cannot be read")?;
+        serde_json::from_str(text).context("This CapFrameX record cannot be read")?;
     let Record {
         hash,
         info,
@@ -208,6 +282,7 @@ fn read_run(
         capture,
         sensors,
         sensors2,
+        own_clocks,
         rtss,
         pmd_gpu,
         pmd_cpu,
@@ -233,15 +308,12 @@ fn read_run(
         capture.unknown.into_iter().collect(),
     );
 
-    let mut tracks = read_sensors(
-        sensors2,
-        sensors,
-        origin_s,
-        native,
-        decode,
-        &mut extras,
-        notes,
-    )?;
+    let sensors = SensorBlocks {
+        current: sensors2,
+        old: sensors,
+        own_clocks,
+    };
+    let mut tracks = read_sensors(sensors, origin_s, native, decode, &mut extras, notes)?;
     for values in [&pmd_gpu, &pmd_cpu, &pmd_system] {
         decode.reserve::<Sample>(values.0.len())?;
     }
@@ -419,14 +491,15 @@ fn frame_times(
     origin_s: f64,
     notes: &mut Vec<String>,
 ) -> Vec<f64> {
-    if !stored.is_empty() && stored.iter().all(|time| time.is_finite()) {
+    let times: Vec<f64> = stored.iter().map(|time| since(origin_s, *time)).collect();
+    if !times.is_empty() && times.iter().all(|time| time.is_finite()) {
         let early = stored.windows(2).filter(|pair| pair[1] < pair[0]).count();
         if early > 0 {
             notes.push(format!(
                 "Frames that are older than the one before: {early}"
             ));
         }
-        return stored.iter().map(|time| since(origin_s, *time)).collect();
+        return times;
     }
 
     let count = if stored.is_empty() {
@@ -496,20 +569,38 @@ fn mode_name(mode: f64, names: &[String]) -> Option<String> {
     Some(name.unwrap_or_else(|| mode.to_string()))
 }
 
-/// Reads the sensors, converted from the old block if the record has no newer one.
-fn read_sensors(
+/// The members of a run that have its sensors.
+struct SensorBlocks {
     current: Option<Sensors>,
     old: Option<Metadata>,
+    own_clocks: Vec<OwnClock>,
+}
+
+/// Reads the sensors, converted from the old block if the record has no newer one.
+fn read_sensors(
+    sensors: SensorBlocks,
     origin_s: f64,
     native: Option<&RunDetails>,
     decode: &mut Decode,
     extras: &mut Metadata,
     notes: &mut Vec<String>,
 ) -> Result<Vec<SensorTrack>> {
-    let mut old = old.unwrap_or_default();
+    let mut old = sensors.old.unwrap_or_default();
     let converted = take_legacy(&mut old);
     keep(extras, "SensorData", old.into_iter().collect());
-    let mut entries = current.map_or(converted, |sensors| sensors.0);
+    let mut entries = sensors.current.map_or(converted, |sensors| sensors.0);
+    // The axis only has the means of these.
+    let mut own: HashMap<String, (usize, Vec<f64>)> = HashMap::new();
+    let mut own_times = Vec::new();
+    for OwnClock { times, values } in sensors.own_clocks {
+        let clock = own_times.len();
+        own_times.push(times.0);
+        own.extend(
+            values
+                .into_iter()
+                .map(|(key, values)| (key, (clock, values.0))),
+        );
+    }
 
     let times = take_values(&mut entries, MEASURE_TIME);
     let gaps = take_values(&mut entries, MEASURE_GAP);
@@ -524,7 +615,19 @@ fn read_sensors(
         }
         _ => origin_s,
     };
-    decode.sensors_end = times.last().copied().or(decode.sensors_end);
+    let last = times.iter().copied().rfind(|time| time.is_finite());
+    decode.sensors_end = last.or(decode.sensors_end);
+    // Nobody can place a reading without a time, and an archive could not hold it.
+    let sample = |time_s: f64, value: Option<f64>| {
+        let value = value.filter(|value| value.is_finite());
+        Some(Sample { time_s, value }).filter(|sample| sample.time_s.is_finite())
+    };
+    let timeless = times.iter().filter(|time| !time.is_finite()).count();
+    if timeless > 0 {
+        notes.push(format!(
+            "Sensor readings without a time: {timeless}. They are left out"
+        ));
+    }
 
     let mut tracks = Vec::new();
     let mut rest = Metadata::new();
@@ -538,26 +641,35 @@ fn read_sensors(
         } = entry;
         let (name, kind) = (name.unwrap_or_default(), kind.unwrap_or_default());
         unknown.retain(|_, value| !value.is_null());
-        if times.is_empty() && !values.is_empty() {
+        let own = own.remove(&key);
+        if own.is_none() && times.is_empty() && !values.is_empty() {
             untimed += 1;
             unknown.insert("Name".to_owned(), name.into());
             unknown.insert("Type".to_owned(), kind.into());
             unknown.insert("Values".to_owned(), raw(&values));
         } else {
-            if !values.is_empty() && values.len() != times.len() {
-                uneven += 1;
-            }
-            let sample = |slot: usize| {
-                times.get(slot).map(|time| Sample {
-                    time_s: since(start_s, *time),
-                    value: values.get(slot).copied().filter(|value| value.is_finite()),
-                })
+            let at_slot = |slot: usize| {
+                let time_s = since(start_s, *times.get(slot)?);
+                sample(time_s, values.get(slot).copied())
             };
             let slots = native.and_then(|native| native.slots.get(&key));
-            decode.reserve::<Sample>(slots.map_or(times.len(), Vec::len))?;
-            let samples = match slots {
-                Some(slots) => slots.iter().filter_map(|slot| sample(*slot)).collect(),
-                None => (0..times.len()).filter_map(sample).collect(),
+            let samples = match (own, slots) {
+                (Some((clock, values)), _) => {
+                    decode.reserve::<Sample>(values.len())?;
+                    let readings = own_times[clock].iter().zip(values);
+                    readings
+                        .filter_map(|(time_s, value)| sample(*time_s, Some(value)))
+                        .collect()
+                }
+                (None, Some(slots)) => {
+                    decode.reserve::<Sample>(slots.len())?;
+                    slots.iter().filter_map(|slot| at_slot(*slot)).collect()
+                }
+                (None, None) => {
+                    uneven += usize::from(!values.is_empty() && values.len() != times.len());
+                    decode.reserve::<Sample>(times.len())?;
+                    (0..times.len()).filter_map(at_slot).collect()
+                }
             };
             let own_unit = native.and_then(|native| native.units.get(&key));
             tracks.push(SensorTrack {
@@ -648,7 +760,7 @@ fn read_pmd(
             name: name.to_owned(),
             kind: "Power".to_owned(),
             unit: "W".to_owned(),
-            samples: samples.collect(),
+            samples: samples.filter(|sample| sample.time_s.is_finite()).collect(),
         });
     }
     tracks
@@ -825,6 +937,7 @@ object! {
         "CaptureData" => capture: Option<CaptureData>,
         "SensorData" => sensors: Option<Metadata>,
         "SensorData2" => sensors2: Option<Sensors>,
+        super::TRACKS => own_clocks: Vec<OwnClock>,
         RTSS_FRAME_TIMES => rtss: Value,
         "PmdGpuPower" => pmd_gpu: Numbers,
         "PmdCpuPower" => pmd_cpu: Numbers,
@@ -893,7 +1006,7 @@ impl<'de> Deserialize<'de> for Sensors {
 
 /// An array of numbers, empty for `null`.
 #[derive(Default)]
-struct Numbers(Vec<f64>);
+pub(super) struct Numbers(Vec<f64>);
 
 impl<'de> Deserialize<'de> for Numbers {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -947,25 +1060,48 @@ impl<'de> Deserialize<'de> for Number {
 
 #[cfg(test)]
 mod limits {
+    use super::super::footprint::VALUE;
     use super::*;
+    use serde_json::json;
+
+    fn with_limit(input: &[u8], limit: usize) -> Result<Session> {
+        with_limits(input, limit, limit)
+    }
+
+    fn footprint(input: &[u8]) -> Footprint {
+        serde_json::from_slice(input).unwrap()
+    }
+
+    /// So many copies of a text with commas between them.
+    fn list(text: &str, count: usize) -> String {
+        vec![text; count].join(",")
+    }
 
     #[test]
     fn a_shared_sensor_clock_counts_missing_values_across_all_runs() {
-        let input = br#"{"Runs":[
-            {"SensorData2":{"MeasureTime":{"Values":[0,1,2]},"a":{},"b":{"Values":[5]}}},
-            {"SensorData2":{"MeasureTime":{"Values":[0,1]},"c":{}}}
-        ]}"#;
-        let need = 8 * size_of::<Sample>();
-        let session = with_limit(input, need).unwrap();
-        assert_eq!(session.runs[0].sensors[1].samples.len(), 3);
-        let error = with_limit(input, need - 1).unwrap_err();
+        let times = list("0", 1000);
+        let input = format!(
+            r#"{{"Runs":[
+                {{"SensorData2":{{"MeasureTime":{{"Values":[{times}]}},"a":{{}},"b":{{"Values":[5]}}}}}},
+                {{"SensorData2":{{"MeasureTime":{{"Values":[0,1]}},"c":{{}}}}}}
+            ]}}"#
+        );
+        let need = 2002 * size_of::<Sample>();
+        // What the text itself takes has a limit of its own.
+        assert!(footprint(input.as_bytes()).bytes < need);
+        let session = with_limit(input.as_bytes(), need).unwrap();
+        assert_eq!(session.runs[0].sensors[1].samples.len(), 1000);
+        let error = with_limit(input.as_bytes(), need - 1).unwrap_err();
         assert!(format!("{error:#}").contains("expanded CapFrameX"));
     }
 
     #[test]
     fn frame_vectors_and_repeated_mode_names_are_budgeted() {
-        let input = br#"{"Runs":[{"CaptureData":{"MsBetweenPresents":[10,10,10]}}]}"#;
-        let need = 3 * size_of::<Frame>();
+        let intervals = list("10", 1000);
+        let input =
+            format!(r#"{{"Runs":[{{"CaptureData":{{"MsBetweenPresents":[{intervals}]}}}}]}}"#);
+        let input = input.as_bytes();
+        let need = 1000 * size_of::<Frame>();
         assert!(with_limit(input, need).is_ok());
         assert!(with_limit(input, need - 1).is_err());
         let mut data = with_limit(input, need).unwrap();
@@ -974,8 +1110,159 @@ mod limits {
         }
         let mut encoded = Vec::new();
         super::super::write(&mut encoded, &data).unwrap();
-        assert!(with_limit(&encoded, need + 3 * 6).is_ok());
-        assert!(with_limit(&encoded, need + 3 * 6 - 1).is_err());
+        assert!(footprint(&encoded).bytes < need);
+        assert!(with_limit(&encoded, need + 1000 * 6).is_ok());
+        assert!(with_limit(&encoded, need + 1000 * 6 - 1).is_err());
+        // A save knows the same number before it offers the file.
+        let fits = |limit| check_within(&encoded, &data, true, [limit; 2]).is_ok();
+        assert!(fits(need + 1000 * 6) && !fits(need + 1000 * 6 - 1));
+    }
+
+    #[test]
+    fn runs_are_budgeted_before_they_are_built() {
+        for name in ["Runs", "runs", "NativeStreams"] {
+            let input = format!("{{\"{name}\":[{}]}}", list("{}", 1000));
+            let need = 1000 * (size_of::<Run>() + size_of::<RunData>());
+            assert_eq!(footprint(input.as_bytes()).bytes, need);
+            let error = with_limit(input.as_bytes(), need - 1).unwrap_err();
+            assert!(format!("{error:#}").contains("expanded CapFrameX"));
+        }
+    }
+
+    #[test]
+    fn everything_that_is_kept_or_built_is_budgeted() {
+        let zeros = list("0", 1000);
+        let objects = list(r#"{"a":0}"#, 1000);
+        let members = |value: &str| {
+            let members = (0..1000).map(|index| format!("\"{index}\":{value}"));
+            members.collect::<Vec<_>>().join(",")
+        };
+        let value = VALUE;
+        for (least, input) in [
+            // Members that nobody knows, at every place where they are kept.
+            (1000 * value, format!(r#"{{"Runs":[],"a":[{zeros}]}}"#)),
+            (
+                1000 * value,
+                format!(r#"{{"Runs":[],"Info":{{"a":[{zeros}]}}}}"#),
+            ),
+            (
+                1000 * value,
+                format!(r#"{{"Runs":[{{"Native":[{zeros}]}}]}}"#),
+            ),
+            (
+                1000 * value,
+                format!(r#"{{"Runs":[{{"CaptureData":{{"PresentFlags":[{zeros}]}}}}]}}"#),
+            ),
+            (
+                1000 * value,
+                format!(r#"{{"metadata":{{"a":[{zeros}]}},"runs":[]}}"#),
+            ),
+            (
+                1000 * value,
+                format!(r#"{{"metadata":{{}},"runs":[{{"extras":{{"a":[{zeros}]}}}}]}}"#),
+            ),
+            (
+                1000 * 11 * value,
+                format!(r#"{{"Runs":[],"a":[{objects}]}}"#),
+            ),
+            (1000 * value, format!(r#"{{"Runs":[],{}}}"#, members("0"))),
+            // Sensors without a reading, and names of frame types.
+            (
+                1000 * (SENSOR_ENTRY + size_of::<SensorTrack>()),
+                format!(r#"{{"Runs":[{{"SensorData2":{{{}}}}}]}}"#, members("{}")),
+            ),
+            (
+                1000 * OWN_CLOCK,
+                format!(r#"{{"Runs":[{{"NativeTracks":[{}]}}]}}"#, list("{}", 1000)),
+            ),
+            (
+                1000 * size_of::<(String, Vec<f64>)>(),
+                format!(
+                    r#"{{"Runs":[{{"NativeTracks":[{{"times":[],"values":{{{}}}}}]}}]}}"#,
+                    members("[]")
+                ),
+            ),
+            (
+                1000 * size_of::<Option<String>>(),
+                format!(
+                    r#"{{"Runs":[{{"CaptureData":{{"FrameType":[{}]}}}}]}}"#,
+                    list("null", 1000)
+                ),
+            ),
+            (
+                1000 * size_of::<String>(),
+                format!(
+                    r#"{{"metadata":{{}},"runs":[],"warnings":[{}]}}"#,
+                    list("\"\"", 1000)
+                ),
+            ),
+        ] {
+            let bytes = footprint(input.as_bytes()).bytes;
+            assert!(
+                (least..4 * least).contains(&bytes),
+                "{bytes}: {}",
+                &input[..60]
+            );
+            assert!(
+                with_limit(input.as_bytes(), bytes).is_ok(),
+                "{}",
+                &input[..60]
+            );
+            assert!(with_limit(input.as_bytes(), least - 1).is_err());
+            // No save may offer a file that would be refused.
+            let fits = |limit| {
+                let empty = Session::default();
+                check_within(input.as_bytes(), &empty, true, [limit, 0]).is_ok()
+            };
+            assert!(fits(bytes) && !fits(least - 1));
+        }
+        // Numbers in the arrays of a record are not kept, and the frames count later on.
+        let input = format!(r#"{{"Runs":[{{"CaptureData":{{"GpuActive":[{zeros}]}}}}]}}"#);
+        assert!(footprint(input.as_bytes()).bytes < 1000 * value);
+    }
+
+    #[test]
+    fn a_record_says_how_deep_it_is() {
+        for (depth, input) in [
+            (1, r#"{"a":0}"#.to_owned()),
+            (2, r#"{"a":[]}"#.to_owned()),
+            (4, r#"{"Info":{"a":[1,{"b":2}]}}"#.to_owned()),
+            (
+                6,
+                r#"{"Runs":[{"SensorData2":{"a":{"Values":[1]}}}]}"#.to_owned(),
+            ),
+            (
+                101,
+                format!(r#"{{"a":{}{}}}"#, "[".repeat(100), "]".repeat(100)),
+            ),
+        ] {
+            assert_eq!(footprint(input.as_bytes()).depth, depth, "{input}");
+        }
+
+        let deep = |levels: usize| {
+            let mut inner = json!(1);
+            for _ in 0..levels {
+                inner = json!([inner]);
+            }
+            let text = json!({ "metadata": { "a": inner }, "runs": [] }).to_string();
+            let check = |for_capframex| {
+                let result = check(text.as_bytes(), &Session::default(), for_capframex);
+                result.map_err(|error| error.to_string())
+            };
+            (check(true), check(false), session(text.as_bytes()).is_ok())
+        };
+        // Two levels are those of the file and its metadata.
+        assert_eq!(deep(62), (Ok(()), Ok(()), true));
+        let (record, archive, opens) = deep(63);
+        assert!(
+            record
+                .unwrap_err()
+                .contains("for CapFrameX. Save a RustCapX archive")
+        );
+        assert!(archive.is_ok() && opens);
+        assert_eq!((deep(125).1, deep(125).2), (Ok(()), true));
+        let (record, archive, opens) = deep(126);
+        assert!(!opens && record.is_err() && archive.unwrap_err().contains("too deeply"));
     }
 
     #[test]

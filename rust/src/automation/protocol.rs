@@ -1,6 +1,6 @@
 //! JSON-RPC messages, the protocol revisions and the methods they offer.
 
-#[cfg(feature = "desktop")]
+#[cfg(all(windows, feature = "desktop"))]
 use super::preferences;
 use super::{
     Options, library, live,
@@ -49,7 +49,7 @@ pub struct Server {
     library: Option<library::Library>,
     live: live::Live,
     live_count: usize,
-    #[cfg(feature = "desktop")]
+    #[cfg(all(windows, feature = "desktop"))]
     profile: Option<preferences::Preferences>,
     /// Whether `initialize` came, which older clients send before anything else.
     initialized: bool,
@@ -63,7 +63,7 @@ impl Server {
             library: None,
             live: live::Live::new(None, false),
             live_count: 0,
-            #[cfg(feature = "desktop")]
+            #[cfg(all(windows, feature = "desktop"))]
             profile: None,
         }
     }
@@ -80,7 +80,7 @@ impl Server {
             this.library = Some(folder);
         }
         this.live = live::Live::new(opts.allow_capture_pid, opts.allow_sensors);
-        #[cfg(feature = "desktop")]
+        #[cfg(all(windows, feature = "desktop"))]
         if let Some(path) = opts.profile {
             this.profile = Some(preferences::Preferences::new(
                 path,
@@ -99,7 +99,7 @@ impl Server {
         if self.library.is_some() {
             list.push(library::descriptor());
         }
-        #[cfg(feature = "desktop")]
+        #[cfg(all(windows, feature = "desktop"))]
         if let Some(profile) = &self.profile {
             list.extend(profile.list());
         }
@@ -178,9 +178,12 @@ impl Server {
         if stateless {
             result["resultType"] = json!("complete");
             result["_meta"] = json!({ META_SERVER: server_info() });
-            if method != "tools/call" && self.extra_tools().is_empty() {
+            if method != "tools/call" {
+                // The revision requires both hints, and clients refuse a list without them. Tools
+                // of a grant are only there for whoever gave it.
+                let is_granted = !self.extra_tools().is_empty();
                 result["ttlMs"] = json!(CACHE_MS);
-                result["cacheScope"] = json!("public");
+                result["cacheScope"] = json!(if is_granted { "private" } else { "public" });
             }
         }
         Ok(result)
@@ -247,12 +250,13 @@ impl Server {
         let name = params.get("name").and_then(Value::as_str);
         let name = name.unwrap_or_default();
 
-        let none = Map::new();
-        let arguments = match params.get("arguments") {
-            None | Some(Value::Null) => &none,
-            Some(Value::Object(arguments)) => arguments,
+        let mut arguments = match params.get("arguments") {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(arguments)) => arguments.clone(),
             Some(_) => return Err(Failure::new(INVALID_PARAMS, "arguments must be an object")),
         };
+        arguments.values_mut().for_each(write_integers);
+        let arguments = &arguments;
         if let Some(tool) = tools::named(name) {
             return Ok(tool_result(tool.call(&self.sessions, arguments)));
         }
@@ -270,7 +274,7 @@ impl Server {
                     .map_err(|_| "The granted library is unavailable.".into()),
             ));
         }
-        #[cfg(feature = "desktop")]
+        #[cfg(all(windows, feature = "desktop"))]
         if let Some(profile) = &mut self.profile
             && profile.list().iter().any(|d| d["name"] == name)
         {
@@ -341,7 +345,8 @@ impl Failure {
 fn is_request_id(id: &Value) -> bool {
     match id {
         Value::String(text) => text.len() <= MAX_ID_BYTES,
-        id => id.is_i64() || id.is_u64(),
+        // An integer may be written as 1.0, as in the arguments of a tool.
+        id => id.as_f64().is_some_and(|id| id.fract() == 0.0),
     }
 }
 
@@ -368,6 +373,23 @@ fn list_tools(params: &Map<String, Value>, extra: Vec<Value>) -> Result<Value, F
         .chain(extra)
         .collect();
     Ok(json!({ "tools": tools }))
+}
+
+/// Turns numbers like 1.0 into 1. To the schemas of the tools both are integers, and some clients
+/// write every number with a fraction, but nothing that reads a count takes one.
+fn write_integers(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(write_integers),
+        Value::Object(fields) => fields.values_mut().for_each(write_integers),
+        Value::Number(number) if number.is_f64() => {
+            let number = number.as_f64().unwrap_or_default();
+            // One that is too large for an i64 stays as it is. No count gets there.
+            if number.fract() == 0.0 && number.abs() < i64::MAX as f64 {
+                *value = json!(number as i64);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Wraps what a tool returned. Its errors are results too, because only those reach the model, which
@@ -449,6 +471,11 @@ mod tests {
         let mut server = Server::configured(options).unwrap();
         server.initialized = true;
         assert_eq!(server.extra_tools().len(), 5);
+        for tool in server.extra_tools() {
+            // Some clients cut or refuse longer descriptions.
+            let description = tool["description"].as_str().unwrap();
+            assert!(description.len() <= 1024, "{description}");
+        }
         assert_eq!(
             invoke(&mut server, "rustcapx_get_capture_status", json!({})).unwrap()["structuredContent"]
                 ["state"],
@@ -473,7 +500,72 @@ mod tests {
         assert_eq!(server.sessions.len(), 1);
     }
 
-    #[cfg(feature = "desktop")]
+    /// The official Python and TypeScript clients refuse a tool list without these two.
+    #[test]
+    fn cacheable_results_carry_their_hints_with_every_grant() {
+        let folder = tempfile::tempdir().unwrap();
+        let recording = folder.path().join("one.csv");
+        let bytes = include_bytes!("../../../fixtures/synthetic/recordings/SyntheticShort.csv");
+        std::fs::write(&recording, bytes).unwrap();
+        #[cfg(all(windows, feature = "desktop"))]
+        let profile = folder.path().join("preferences.json");
+        #[cfg(all(windows, feature = "desktop"))]
+        std::fs::write(&profile, b"{}").unwrap();
+        let grants = [
+            Options {
+                files: vec![recording],
+                ..Default::default()
+            },
+            Options {
+                library: Some(folder.path().into()),
+                ..Default::default()
+            },
+            Options {
+                allow_capture_pid: Some(123),
+                ..Default::default()
+            },
+            Options {
+                allow_sensors: true,
+                ..Default::default()
+            },
+            #[cfg(all(windows, feature = "desktop"))]
+            Options {
+                profile: Some(profile),
+                ..Default::default()
+            },
+        ];
+        for (index, options) in grants.into_iter().enumerate() {
+            let mut server = Server::configured(options).unwrap();
+            // Files open no tools of their own, so that list is the same for everybody.
+            let scope = if index == 0 { "public" } else { "private" };
+            for method in ["server/discover", "tools/list"] {
+                let params = json!({ "_meta": { META_VERSION: STATELESS, META_CAPABILITIES: {} } });
+                let Ok(result) = server.answer(method, Some(params)) else {
+                    panic!("{method} failed");
+                };
+                assert!(result["ttlMs"].is_u64(), "{method}: {result}");
+                assert_eq!(result["cacheScope"], scope, "{method}: {result}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_grant_takes_whole_numbers_with_a_fraction_of_zero() {
+        let mut server = Server::configured(Options {
+            allow_capture_pid: Some(123),
+            ..Default::default()
+        })
+        .unwrap();
+        server.initialized = true;
+        for (seconds, reason) in [(5.0, "unavailable at startup"), (5.5, "from 1 to 300")] {
+            let args = json!({ "duration_s": seconds });
+            let reply = invoke(&mut server, "rustcapx_start_capture", args).unwrap();
+            let text = reply["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(reason), "{seconds}: {text}");
+        }
+    }
+
+    #[cfg(all(windows, feature = "desktop"))]
     #[test]
     fn profile_grant_separates_read_access_from_editing() {
         let dir = tempfile::tempdir().unwrap();
@@ -501,6 +593,10 @@ mod tests {
             );
             if write {
                 assert!(reply.unwrap().get("structuredContent").is_some());
+                let counts = json!({"history_runs": 3.0, "graph": {"frames": 90.0}});
+                let reply = invoke(&mut server, "rustcapx_edit_overlay", counts).unwrap();
+                assert_eq!(reply["structuredContent"]["history_runs"], 3);
+                assert_eq!(reply["structuredContent"]["graph"]["frames"], 90);
             } else {
                 assert!(reply.is_err());
                 assert_eq!(std::fs::read(&path).unwrap(), b"{}");

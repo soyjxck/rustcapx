@@ -5,12 +5,12 @@
 //! presets, each painted at a scale of its own.
 
 use super::layout::{Arrangement, Item, Layout, Metric, RED, Rgb};
-use super::readout::RATES;
+use super::paint::Painter;
+use super::readout::{FRAME_TIME_S, RATES};
 use super::{Readout, graph, is_frame};
-use eframe::egui::emath::GuiRounding as _;
-use eframe::egui::{
-    self, Align, Color32, FontFamily, FontId, Galley, Id, Painter, Pos2, Rangef, Rect, Stroke,
-    StrokeKind, Vec2, pos2, vec2,
+use emath::{Align, GuiRounding as _, Rangef};
+use epaint::{
+    Color32, FontFamily, FontId, Galley, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 use std::sync::Arc;
 
@@ -50,8 +50,6 @@ const DOT: f32 = 12.0;
 
 /// Stands in for a reading that is not available.
 const MISSING: &str = "–";
-/// The frame time is the mean of the frames of this long, or its last digit would never rest.
-const FRAME_TIME_SPAN_MS: f64 = 500.0;
 
 impl Metric {
     /// Whether it is no single number and takes the whole width of the panel.
@@ -228,7 +226,8 @@ impl Metric {
     }
 
     /// The reading as text, for the editor's list. The graph has none.
-    pub(super) fn reading(self, readout: &Readout) -> String {
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    pub(crate) fn reading(self, readout: &Readout) -> String {
         match (self.number(readout), self.unit()) {
             (None, _) if self == Self::Graph => String::new(),
             (None, _) => MISSING.to_owned(),
@@ -238,12 +237,13 @@ impl Metric {
     }
 }
 
+/// The mean of the latest frames, from which the readout also takes the busy times below it.
 fn frame_time(intervals_ms: &[f64]) -> Option<f64> {
     let (mut sum, mut count) = (0.0_f64, 0.0_f64);
     for ms in intervals_ms.iter().rev().filter(|ms| is_frame(**ms)) {
         sum += ms;
         count += 1.0;
-        if sum >= FRAME_TIME_SPAN_MS {
+        if sum >= 1000.0 * FRAME_TIME_S {
             break;
         }
     }
@@ -354,8 +354,8 @@ pub(super) struct Hud {
 
 impl Hud {
     /// `None` if every metric is hidden.
-    pub fn new(ctx: &egui::Context, layout: &Layout, readout: &Readout) -> Option<Self> {
-        // Measure the whole layout under a single fonts lock. Any size
+    pub fn new(ctx: &Painter, layout: &Layout, readout: &Readout) -> Option<Self> {
+        // Measure the whole layout with a single borrow of the fonts. Any size
         // gives the same proportions, and measuring draws no glyphs.
         const SIZE: f32 = 64.0;
         let text = FontId::proportional(SIZE);
@@ -410,11 +410,10 @@ impl Hud {
     }
 
     /// Paints the HUD with its top left corner at `origin`, a unit being `unit` points long. The
-    /// graph keeps its scale under `id`.
+    /// graph keeps its scale between frames of the same renderer.
     pub fn paint(
         &self,
         painter: &Painter,
-        id: Id,
         origin: Pos2,
         unit: f32,
         layout: &Layout,
@@ -480,11 +479,13 @@ impl Hud {
                 Mark::Graph { rect, color } => {
                     let rect = area(*rect);
                     let frames = &readout.intervals_ms;
-                    let top = graph::paint(painter, id, rect, unit, *color, layout, frames);
+                    let top = graph::paint(painter, rect, unit, *color, layout, frames);
                     if let Some(top) = top
                         && rect.height() > 26.0 * unit
                     {
                         let font = FontId::proportional(GRAPH_LABEL * unit);
+                        // Saved layouts can hold a ceiling such as 8.400001.
+                        let top = (10.0 * f64::from(top)).round() / 10.0;
                         let galley = painter.layout_no_wrap(format!("{top} ms"), font, quiet);
                         text.push((rect.min, galley));
                     }
@@ -1412,18 +1413,45 @@ mod tests {
     }
 
     #[test]
+    fn a_fixed_ceiling_shows_with_one_decimal_at_most() {
+        let board = crate::overlay::paint::Artboard::default();
+        let label = |ceiling_ms: f32| {
+            let mut layout = Layout::default();
+            layout.graph.ceiling_ms = Some(ceiling_ms);
+            let frame = board.draw(1.0, Rect::EVERYTHING, |painter| {
+                let readout = readout();
+                let hud = Hud::new(painter, &layout, &readout).unwrap();
+                hud.paint(painter, Pos2::ZERO, 1.0, &layout, &readout);
+            });
+            let texts = frame.shapes.iter().filter_map(|clipped| {
+                if let epaint::Shape::Text(text) = &clipped.shape {
+                    Some(text.galley.text().to_owned())
+                } else {
+                    None
+                }
+            });
+            texts
+                .filter(|text| text.ends_with(" ms"))
+                .collect::<Vec<_>>()
+        };
+        // The first two are what the slider saved for 8.4 and 13.9 ms.
+        assert_eq!(label(8.400001), ["8.4 ms"]);
+        assert_eq!(label(13.900001), ["13.9 ms"]);
+        assert_eq!(label(33.0), ["33 ms"]);
+    }
+
+    #[test]
     fn digits_are_equally_wide_in_every_font() {
-        let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let board = crate::overlay::paint::Artboard::default();
+        board.draw(1.0, Rect::EVERYTHING, |painter| {
             for typeface in [Typeface::Interface, Typeface::Monospace] {
                 let layout = Layout {
                     numbers: typeface,
                     ..Default::default()
                 };
-                let hud = Hud::new(ctx, &layout, &readout()).unwrap();
-                let painter = ctx.debug_painter();
+                let hud = Hud::new(painter, &layout, &readout()).unwrap();
                 let ends = |number: &str| {
-                    let digits = hud.digits(&painter, 14.0, number, Color32::WHITE);
+                    let digits = hud.digits(painter, 14.0, number, Color32::WHITE);
                     digits.iter().map(|(_, width)| width).sum::<f32>()
                 };
                 assert_eq!(ends("111"), ends("888"));

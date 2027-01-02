@@ -1,10 +1,35 @@
 //! Measurements shared by the editor, imported templates and the external HUD.
-use super::Readout;
+//!
+//! # What a reading covers
+//!
+//! Every window ends with the newest row. Readings that stand beside each other or are compared
+//! share one, or a change of load would show a difference that never existed.
+//!
+//! - **Half a second**: the frame time of the HUD, the GPU and CPU busy times below it, the display
+//!   time and the animation error.
+//! - **A second**: the frame rate and the PC latency.
+//! - **1,500 rows**: percentiles, lows and stutters, which need many frames.
+//! - **20 seconds**: [`Averages`], which only the designs of CapFrameX show. Unless somebody changes
+//!   it, this is the interval of its averages: frame rate, frame time, both busy times and how far
+//!   GPU busy is from the frame time.
+use super::{Averages, Readout};
 use crate::{
     analysis,
     model::{Frame, Metrics, Run, SensorTrack, Timing},
     sensors,
 };
+
+/// The span of the frame time and its neighbors. In a shorter one the last digit would never rest.
+pub(super) const FRAME_TIME_S: f64 = 0.5;
+/// The span of the frame rate and the PC latency.
+const RATE_S: f64 = 1.;
+/// The rows behind percentiles, lows and stutters. A live preview has no more.
+const TAIL_ROWS: usize = 1500;
+/// The span of [`Averages`], and the most rows of it, which are also those of CapFrameX.
+const AVERAGE_S: f64 = 20.;
+const AVERAGE_ROWS: usize = 30_000;
+/// The most intervals that the graph and the frame time take.
+const GRAPH_INTERVALS: usize = 240;
 
 /// Frame rates of a completed run in the order of [`RATES`]. None is one that is not available.
 type Rates = [Option<f64>; 3];
@@ -51,6 +76,7 @@ fn latest(track: &SensorTrack) -> Option<f64> {
 /// Filter a short *copy* of the current samples. Selecting a source never
 /// starts a provider or removes tracks from the stored record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg(any(test, all(windows, feature = "desktop")))]
 pub(crate) enum GpuFeed {
     #[default]
     Auto,
@@ -60,7 +86,9 @@ pub(crate) enum GpuFeed {
     Windows,
 }
 
+#[cfg(any(test, all(windows, feature = "desktop")))]
 impl GpuFeed {
+    #[cfg(all(windows, feature = "desktop"))]
     pub(crate) const ALL: [Self; 5] = [
         Self::Auto,
         Self::Nvml,
@@ -69,6 +97,7 @@ impl GpuFeed {
         Self::Windows,
     ];
 
+    #[cfg(all(windows, feature = "desktop"))]
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Auto => "Automatic",
@@ -114,43 +143,298 @@ fn gpu_quantity(name: &str) -> &str {
     name
 }
 
-/// PCI addresses, HWiNFO ordinals and Windows LUIDs may describe the same
-/// device. Never fill holes in one with another device's readings. Keep a
-/// live choice stable among equal providers while it still reports data.
-fn choose_gpu<'a>(tracks: &'a [SensorTrack], previous: Option<&str>) -> Option<&'a str> {
-    tracks
-        .iter()
-        .rev()
-        .filter_map(|track| {
-            let key = adapter(track)?;
-            let value = latest(track)?;
-            let priority = if key.starts_with("/gpu-hwinfo/i") {
-                0
-            } else if key.starts_with("/gpu-windows/") {
-                1
-            } else if key.starts_with("/gpu-hwinfo/") {
-                2
-            } else {
-                3
-            };
-            let load = if sensors::is_gpu_load(track) && (0.0..=100.).contains(&value) {
-                value
-            } else {
-                -1.
-            };
-            Some((key, (priority, Some(key) == previous), load))
-        })
-        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))
-        .map(|choice| choice.0)
+/// With less load than this, no GPU is taken for the one that renders the game.
+const AT_WORK_PCT: f64 = 10.;
+/// How long another GPU has to outwork the shown one, or the shown one has to be silent, before the
+/// HUD changes over. A loading screen or a failed read is no reason to.
+#[cfg(any(test, all(windows, feature = "desktop")))]
+const CHANGE_OVER_S: f64 = 3.;
+
+/// What one provider reports about a GPU. PCI addresses, HWiNFO ordinals and Windows LUIDs may
+/// describe the same device. Never fill holes in one with another device's readings.
+#[derive(Clone, Copy)]
+struct Gpu<'a> {
+    key: &'a str,
+    /// Of two providers that read the same card, the higher one knows more about it.
+    rank: u8,
+    load: Option<f64>,
+    /// The time of its newest reading, on the clock of its provider.
+    time_s: f64,
 }
 
-fn average(frames: &[Frame], read: impl Fn(&Frame) -> Option<f64>) -> Option<f64> {
-    let (sum, count) = frames
-        .iter()
-        .filter_map(read)
-        .filter(|x| x.is_finite())
-        .fold((0., 0usize), |(sum, count), n| (sum + n, count + 1));
-    (count != 0 && sum.is_finite()).then(|| sum / count as f64)
+impl<'a> Gpu<'a> {
+    fn new(key: &'a str) -> Self {
+        let rank = if key.starts_with("/gpu-hwinfo/i") {
+            0
+        } else if key.starts_with("/gpu-windows/") {
+            1
+        } else if key.starts_with("/gpu-hwinfo/") {
+            2
+        } else {
+            3
+        };
+        Self {
+            key,
+            rank,
+            load: None,
+            time_s: f64::NEG_INFINITY,
+        }
+    }
+
+    /// Every GPU with a current reading, in the order of the tracks.
+    fn all(tracks: &'a [SensorTrack]) -> Vec<Self> {
+        let mut gpus: Vec<Self> = Vec::new();
+        for track in tracks {
+            let (Some(key), Some(value), Some(sample)) =
+                (adapter(track), latest(track), track.samples.last())
+            else {
+                continue;
+            };
+            let known = gpus.iter().position(|gpu| gpu.key == key);
+            let index = known.unwrap_or_else(|| {
+                gpus.push(Self::new(key));
+                gpus.len() - 1
+            });
+            let gpu = &mut gpus[index];
+            gpu.time_s = gpu.time_s.max(sample.time_s);
+            if sensors::is_gpu_load(track) && (0.0..=100.).contains(&value) {
+                gpu.load = Some(gpu.load.map_or(value, |load| load.max(value)));
+            }
+        }
+        gpus
+    }
+
+    /// Whether this one works while the other one clearly rests. Two providers see the same card in
+    /// their own ways and at other moments, so between them it takes a wider gap.
+    fn outworks(&self, other: &Self) -> bool {
+        let (factor, rest) = match other.load {
+            Some(load) if self.rank == other.rank => (2., load),
+            Some(load) => (4., load),
+            // Windows has no load for a GPU that no program uses.
+            None if self.rank == other.rank => (2., 0.),
+            None => return false,
+        };
+        self.load
+            .is_some_and(|load| load >= AT_WORK_PCT && load >= factor * rest)
+    }
+}
+
+/// The GPU to show if none was shown before: that of the best provider, unless it rests while the
+/// one of another provider works. Of several from one provider the busiest counts, then the first.
+fn choose_gpu<'a>(gpus: &[Gpu<'a>]) -> Option<Gpu<'a>> {
+    let load = |gpu: &Gpu<'_>| gpu.load.unwrap_or(-1.);
+    gpus.iter()
+        .rev()
+        .filter(|gpu| {
+            !gpus
+                .iter()
+                .any(|other| other.rank < gpu.rank && other.outworks(gpu))
+        })
+        .max_by(|a, b| (a.rank.cmp(&b.rank)).then_with(|| load(a).total_cmp(&load(b))))
+        .copied()
+}
+
+/// The GPU that a live HUD follows. None is chosen before one has told its load, which the first
+/// read of the Windows counters cannot.
+#[derive(Default)]
+#[cfg(any(test, all(windows, feature = "desktop")))]
+struct GpuChoice {
+    key: Option<String>,
+    /// The best provider there was to choose from. A better one only began to answer later.
+    rank: u8,
+    /// Who is about to take over, and since when.
+    rival: Option<(String, f64)>,
+}
+
+#[cfg(any(test, all(windows, feature = "desktop")))]
+impl GpuChoice {
+    fn follow<'a>(&mut self, tracks: &'a [SensorTrack]) -> Option<&'a str> {
+        let gpus = Gpu::all(tracks);
+        let best = choose_gpu(&gpus)?;
+        let rank = gpus.iter().map(|gpu| gpu.rank).max()?;
+        if self.key.is_none() || best.rank > self.rank {
+            if best.load.is_some() {
+                self.take(best, rank);
+            }
+            return Some(best.key);
+        }
+        self.rank = self.rank.max(rank);
+
+        // Another GPU stands in for a silent one at once. Only if that lasts, the choice changes.
+        let is_chosen = |gpu: &&Gpu<'_>| Some(gpu.key) == self.key.as_deref();
+        let chosen = gpus.iter().find(is_chosen).copied();
+        let rival = match chosen {
+            Some(chosen) => {
+                let mut busier = gpus;
+                busier.retain(|gpu| gpu.outworks(&chosen));
+                choose_gpu(&busier)
+            }
+            None => Some(best),
+        };
+        let since_s = match (&self.rival, rival) {
+            (Some((key, since_s)), Some(rival)) if key == rival.key => *since_s,
+            _ => {
+                self.rival = rival.map(|rival| (rival.key.to_owned(), rival.time_s));
+                f64::INFINITY
+            }
+        };
+        match rival {
+            Some(rival) if rival.load.is_some() && rival.time_s - since_s >= CHANGE_OVER_S => {
+                self.take(rival, rank);
+                Some(rival.key)
+            }
+            _ => Some(chosen.unwrap_or(best).key),
+        }
+    }
+
+    fn take(&mut self, gpu: Gpu<'_>, rank: u8) {
+        *self = Self {
+            key: Some(gpu.key.to_owned()),
+            rank,
+            rival: None,
+        };
+    }
+}
+
+/// The times of a row that are averaged. What cannot be one is missing.
+#[derive(Clone, Copy)]
+struct Times {
+    time_s: f64,
+    present_ms: Option<f64>,
+    cpu_busy_ms: Option<f64>,
+    gpu_busy_ms: Option<f64>,
+}
+
+impl From<&Frame> for Times {
+    fn from(frame: &Frame) -> Self {
+        let busy = |ms: Option<f64>| ms.filter(|ms| ms.is_finite() && *ms >= 0.);
+        Self {
+            time_s: frame.time_s,
+            present_ms: frame.present_ms.filter(|&ms| analysis::is_interval(ms)),
+            cpu_busy_ms: busy(frame.cpu_busy_ms),
+            gpu_busy_ms: busy(frame.gpu_busy_ms),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Mean {
+    sum: f64,
+    count: u32,
+}
+
+impl Mean {
+    fn add(&mut self, value: Option<f64>) {
+        if let Some(value) = value {
+            self.sum += value;
+            self.count += 1;
+        }
+    }
+
+    fn get(self) -> Option<f64> {
+        (self.count > 0).then(|| self.sum / f64::from(self.count))
+    }
+}
+
+impl Averages {
+    /// Takes the rows from the newest one back. Only frame times count, never display times, as in
+    /// CapFrameX.
+    fn of(rows: impl Iterator<Item = Times>) -> Self {
+        let [mut frame, mut cpu, mut gpu] = [Mean::default(); 3];
+        // Only the rows that have both can be compared.
+        let (mut frames_ms, mut busy_ms) = (0., 0.);
+        let mut newest_s = None;
+        for row in rows.take(AVERAGE_ROWS) {
+            if *newest_s.get_or_insert(row.time_s) - row.time_s > AVERAGE_S {
+                break;
+            }
+            frame.add(row.present_ms);
+            cpu.add(row.cpu_busy_ms);
+            gpu.add(row.gpu_busy_ms);
+            if let (Some(frame), Some(busy)) = (row.present_ms, row.gpu_busy_ms) {
+                frames_ms += frame;
+                busy_ms += busy;
+            }
+        }
+        // Some capture sources fill unsupported busy-time columns with zeroes.
+        let busy = |mean: Mean| mean.get().filter(|ms| *ms > 0.);
+        Self {
+            fps: frame.get().map(|ms| 1000. / ms),
+            cpu_busy_ms: busy(cpu),
+            gpu_busy_ms: busy(gpu),
+            gpu_busy_deviation_pct: (busy_ms > 0.)
+                .then(|| 100. * (busy_ms - frames_ms).abs() / frames_ms),
+        }
+    }
+}
+
+/// The rows of the last [`AVERAGE_S`] seconds of a live session. Its preview ends after
+/// [`TAIL_ROWS`], which is six seconds at 240 FPS.
+#[derive(Default)]
+#[cfg(any(test, all(windows, feature = "desktop")))]
+struct Recent {
+    stream: crate::model::StreamId,
+    rows: std::collections::VecDeque<Times>,
+}
+
+#[cfg(any(test, all(windows, feature = "desktop")))]
+impl Recent {
+    /// Takes over what a preview has. It repeats most of the one before it.
+    fn extend(&mut self, run: &Run) {
+        let (Some(first), Some(last)) = (run.frames.first(), run.frames.last()) else {
+            return;
+        };
+        if self.stream != run.id {
+            self.stream.clone_from(&run.id);
+            self.rows.clear();
+        }
+        // A generated frame can have the time of the next one. If the preview begins among such
+        // frames, it has the last of them.
+        let is_first = |time_s: f64| time_s == first.time_s;
+        let start = self.rows.partition_point(|row| row.time_s < first.time_s);
+        let known = self
+            .rows
+            .range(start..)
+            .take_while(|row| is_first(row.time_s));
+        let repeated = run.frames.iter().take_while(|row| is_first(row.time_s));
+        let kept = start + known.count().saturating_sub(repeated.count());
+        self.rows.truncate(kept);
+        self.rows.extend(run.frames.iter().map(Times::from));
+        let is_old = |row: &Times| last.time_s - row.time_s > AVERAGE_S;
+        while self.rows.len() > AVERAGE_ROWS || self.rows.front().is_some_and(is_old) {
+            self.rows.pop_front();
+        }
+    }
+}
+
+/// What a live session keeps from one readout to the next.
+#[derive(Default)]
+#[cfg(any(test, all(windows, feature = "desktop")))]
+pub(crate) struct LiveState {
+    gpu: GpuChoice,
+    recent: Recent,
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+impl LiveState {
+    /// For a change of [`GpuFeed`].
+    pub(crate) fn forget_gpu(&mut self) {
+        self.gpu = GpuChoice::default();
+    }
+}
+
+/// The rows behind the frame time that the HUD shows. Busy times stand right below it, so they
+/// come from the same ones.
+fn frame_time_rows(frames: &[Frame]) -> &[Frame] {
+    let (mut elapsed_ms, mut count) = (0., 0);
+    let start = frames.iter().rposition(|frame| {
+        if let Some(ms) = frame.present_ms.filter(|&ms| analysis::is_interval(ms)) {
+            elapsed_ms += ms;
+            count += 1;
+        }
+        elapsed_ms >= 1000. * FRAME_TIME_S || count == GRAPH_INTERVALS
+    });
+    &frames[start.unwrap_or_default()..]
 }
 
 /// Keep the headline rate responsive while leaving the longer sample available
@@ -162,7 +446,7 @@ fn recent_fps(intervals: &[f64]) -> Option<f64> {
     for &interval in intervals.iter().rev() {
         elapsed_ms += interval;
         count += 1;
-        if elapsed_ms >= 1000. {
+        if elapsed_ms >= 1000. * RATE_S {
             break;
         }
     }
@@ -190,7 +474,7 @@ fn smoothness(
         if !age.is_finite() || age < 0. {
             continue;
         }
-        if age <= 1. {
+        if age <= RATE_S {
             recent_rows += 1;
             if let Some(value) = frame.latency_ms.filter(|v| v.is_finite() && *v > 0.) {
                 latency_ms += value;
@@ -204,10 +488,10 @@ fn smoothness(
             continue;
         }
         displayed.push(ms);
-        if age <= 1. {
+        if age <= RATE_S {
             recent_display += 1;
         }
-        if age <= 0.5 {
+        if age <= FRAME_TIME_S {
             out.display_age_ms = age * 1000.;
             half_second_ms += ms;
             half_second_rows += 1;
@@ -221,7 +505,8 @@ fn smoothness(
     let fresh = half_second_rows != 0;
     if fresh {
         out.display_ms = Some(half_second_ms / f64::from(half_second_rows));
-        out.display_intervals_ms = displayed[displayed.len().saturating_sub(240)..].to_vec();
+        out.display_intervals_ms =
+            displayed[displayed.len().saturating_sub(GRAPH_INTERVALS)..].to_vec();
     }
     // Require 95% coverage both over the rolling window and in the latest
     // second. A mostly complete history must not hide a new reporting gap.
@@ -243,7 +528,7 @@ fn peak_animation_error(frames: &[Frame]) -> Option<f64> {
     let now = frames.last()?.time_s;
     frames
         .iter()
-        .filter(|frame| (0.0..=0.5).contains(&(now - frame.time_s)))
+        .filter(|frame| (0.0..=FRAME_TIME_S).contains(&(now - frame.time_s)))
         .filter_map(|frame| frame.animation_ms.filter(|v| v.is_finite()))
         .max_by(|a, b| a.abs().total_cmp(&b.abs()))
         .map(|value| value.clamp(-1000., 1000.))
@@ -260,7 +545,8 @@ impl Readout {
     }
 
     /// The caller supplies recent frames and latest samples. No system APIs are involved. The
-    /// history stays empty: only the caller knows which runs belong together.
+    /// history stays empty: only the caller knows which runs belong together. Frames beyond the
+    /// windows of this module are allowed and cost nothing.
     pub fn recent(
         run: Option<&Run>,
         tracks: &[SensorTrack],
@@ -281,27 +567,47 @@ impl Readout {
         elapsed_s: f64,
         recording: bool,
     ) -> Self {
-        Self::collect(rows, tracks, elapsed_s, recording, choose_gpu(tracks, None))
+        let selected = choose_gpu(&Gpu::all(tracks)).map(|gpu| gpu.key);
+        Self {
+            average: Averages::of(rows.iter().rev().map(Times::from)),
+            ..Self::collect(rows, tracks, elapsed_s, recording, selected)
+        }
     }
 
+    /// Whether two readouts make the same picture. The clock runs on while a game is paused or
+    /// loads, so it only counts where it shows.
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    pub(crate) fn looks_like(&self, other: &Self, shows_clock: bool) -> bool {
+        if shows_clock {
+            return self == other;
+        }
+        *self
+            == Self {
+                elapsed_s: self.elapsed_s,
+                ..other.clone()
+            }
+    }
+
+    /// Goes on from the readout before, whose state the caller keeps. `None` begins a session.
+    #[cfg(any(test, all(windows, feature = "desktop")))]
     pub(crate) fn live(
         run: Option<&Run>,
         tracks: &[SensorTrack],
         elapsed_s: f64,
         recording: bool,
-        preferred: &mut Option<String>,
+        state: &mut Option<LiveState>,
     ) -> Self {
-        let selected = choose_gpu(tracks, preferred.as_deref());
-        if selected.is_some() && selected != preferred.as_deref() {
-            *preferred = selected.map(str::to_owned);
+        let state = state.get_or_insert_default();
+        let average = run.map_or_else(Averages::default, |run| {
+            state.recent.extend(run);
+            Averages::of(state.recent.rows.iter().rev().copied())
+        });
+        let selected = state.gpu.follow(tracks);
+        let rows = run.map_or(&[][..], |run| &run.frames);
+        Self {
+            average,
+            ..Self::collect(rows, tracks, elapsed_s, recording, selected)
         }
-        Self::collect(
-            run.map_or(&[], |r| r.frames.as_slice()),
-            tracks,
-            elapsed_s,
-            recording,
-            selected,
-        )
     }
 
     fn collect(
@@ -318,7 +624,7 @@ impl Readout {
             ..Default::default()
         };
         if !rows.is_empty() {
-            let frames = &rows[rows.len().saturating_sub(1500)..];
+            let frames = &rows[rows.len().saturating_sub(TAIL_ROWS)..];
             let mut intervals: Vec<_> = frames
                 .iter()
                 .filter_map(|f| f.present_ms)
@@ -339,15 +645,20 @@ impl Readout {
                     out.p01_fps = Some(m.p01_fps);
                 }
             }
+            let [mut cpu, mut gpu] = [Mean::default(); 2];
+            for row in frame_time_rows(frames).iter().map(Times::from) {
+                cpu.add(row.cpu_busy_ms);
+                gpu.add(row.gpu_busy_ms);
+            }
             // Some capture sources fill unsupported busy-time columns with zeroes.
             // Count genuine idle intervals when the provider has any activity.
-            out.cpu_busy_ms =
-                average(frames, |f| f.cpu_busy_ms.filter(|x| *x >= 0.)).filter(|x| *x > 0.);
-            out.gpu_busy_ms =
-                average(frames, |f| f.gpu_busy_ms.filter(|x| *x >= 0.)).filter(|x| *x > 0.);
+            let is_measured =
+                |read: fn(&Frame) -> Option<f64>| frames.iter().filter_map(read).any(|ms| ms > 0.);
+            out.cpu_busy_ms = cpu.get().filter(|_| is_measured(|f| f.cpu_busy_ms));
+            out.gpu_busy_ms = gpu.get().filter(|_| is_measured(|f| f.gpu_busy_ms));
             out.animation_ms = peak_animation_error(frames);
-            if intervals.len() > 240 {
-                intervals.drain(..intervals.len() - 240);
+            if intervals.len() > GRAPH_INTERVALS {
+                intervals.drain(..intervals.len() - GRAPH_INTERVALS);
             }
             out.intervals_ms = intervals;
         }
@@ -530,6 +841,139 @@ mod tests {
         tracks[3].samples[0].value = None;
         let out = Readout::recent(None, &tracks, 0., true);
         assert_eq!((out.gpu_pct, out.vram_gb), (Some(92.), None));
+    }
+
+    #[test]
+    fn the_first_poll_without_loads_does_not_decide_the_adapter() {
+        let reading = |luid: u32, kind: &str, name: &str, unit: &str, value: f64| SensorTrack {
+            key: format!("/gpu-windows/luid_0x00000000_0x{luid:08x}_phys_0/{kind}/0"),
+            name: name.into(),
+            unit: unit.into(),
+            kind: kind.into(),
+            samples: vec![Sample {
+                time_s: 0.,
+                value: Some(value),
+            }],
+        };
+        let memory = [
+            reading(1, "data", "GPU Dedicated Memory Used", "GB", 0.4),
+            reading(7, "data", "GPU1 Dedicated Memory Used", "GB", 9.),
+        ];
+        let mut preferred = None;
+        // telemetry::adapters has no load before its second read.
+        Readout::live(None, &memory, 0.2, true, &mut preferred);
+        let tracks = [
+            reading(1, "load", "GPU 3D Engine", "%", 2.),
+            memory[0].clone(),
+            reading(7, "load", "GPU1 3D Engine", "%", 97.),
+            memory[1].clone(),
+        ];
+        let out = Readout::live(None, &tracks, 1.5, true, &mut preferred);
+        assert_eq!((out.gpu_pct, out.vram_gb), (Some(97.), Some(9.)));
+    }
+
+    /// The GPU that a live HUD shows at each of these times. Every GPU has its loads by its key, one
+    /// for each time. None is a read that failed.
+    fn shown<const N: usize>(times: [f64; N], gpus: &[(&str, [Option<f64>; N])]) -> [String; N] {
+        let mut choice = GpuChoice::default();
+        std::array::from_fn(|moment| {
+            let tracks: Vec<_> = gpus
+                .iter()
+                .map(|(device, loads)| SensorTrack {
+                    key: format!("/gpu-{device}/load/0"),
+                    name: "GPU Core".into(),
+                    unit: "%".into(),
+                    kind: "Load".into(),
+                    samples: vec![Sample {
+                        time_s: times[moment],
+                        value: loads[moment],
+                    }],
+                })
+                .collect();
+            let key = choice.follow(&tracks).unwrap_or_default();
+            key.trim_start_matches("/gpu-").to_owned()
+        })
+    }
+
+    #[test]
+    fn the_gpu_that_begins_to_work_takes_over_after_a_few_seconds() {
+        let times = [0., 1., 2., 3., 4., 5., 6., 7., 8.];
+        // The game loads, draws for a moment, loads on and then plays.
+        let idle = [6., 5., 6., 4., 6., 7., 5., 6., 5.].map(Some);
+        let game = [0., 1., 97., 2., 97., 98., 96., 99., 97.].map(Some);
+        let [a, b] = ["windows/a", "windows/b"];
+        let expected = [a, a, a, a, a, a, a, b, b];
+        assert_eq!(shown(times, &[(a, idle), (b, game)]), expected);
+        // Two cards that share the work do not take turns.
+        let less = [60., 45., 50., 55., 45., 50., 45., 50., 60.].map(Some);
+        let more = [50., 80., 70., 85., 80., 75., 85., 80., 70.].map(Some);
+        assert_eq!(shown(times, &[(a, less), (b, more)]), [a; 9]);
+    }
+
+    #[test]
+    fn a_gpu_that_no_program_uses_makes_way_although_it_goes_on_to_report() {
+        // Windows then has no load for it, but still its memory.
+        let mut choice = GpuChoice::default();
+        let mut shown = |time_s, old_load, new_load| {
+            let track = |device: &str, name: &str, unit: &str, value| SensorTrack {
+                key: format!("/gpu-windows/{device}/{unit}/0"),
+                name: name.into(),
+                unit: unit.into(),
+                samples: vec![Sample { time_s, value }],
+                ..Default::default()
+            };
+            let tracks = [
+                track("old", "GPU 3D Engine", "%", old_load),
+                track("old", "GPU Dedicated Memory Used", "GB", Some(0.4)),
+                track("new", "GPU1 3D Engine", "%", new_load),
+                track("new", "GPU1 Dedicated Memory Used", "GB", Some(9.)),
+            ];
+            choice.follow(&tracks) == Some("/gpu-windows/new")
+        };
+        assert!(!shown(0., Some(30.), None));
+        assert!(!shown(1., None, Some(95.)) && !shown(3., None, Some(96.)));
+        assert!(shown(4., None, Some(97.)));
+        // A load that is missing once changes nothing, and neither does one of the old GPU.
+        assert!(shown(5., None, None) && shown(6., Some(40.), None) && shown(7., None, Some(90.)));
+    }
+
+    #[test]
+    fn a_gap_does_not_leave_the_hud_on_another_card() {
+        let [a, b] = ["nvidia/a", "nvidia/b"];
+        let times = [0., 1., 2., 3., 4., 10., 20., 30., 31., 32., 33.];
+        let (on, off) = (Some(97.), None);
+        let game = [on, off, off, on, off, off, off, on, on, on, on];
+        // A short gap ends with the card that had it. After a long one, its load has to tell.
+        let expected = [a, b, b, a, b, b, b, b, b, b, a];
+        assert_eq!(shown(times, &[(a, game), (b, [Some(5.); 11])]), expected);
+    }
+
+    #[test]
+    fn an_idle_card_does_not_hide_the_one_that_renders_whoever_reads_them() {
+        let [geforce, radeon] = ["nvidia/0", "windows/luid"];
+        let times = [0., 1., 2., 3., 4., 5., 6., 7., 8., 9.];
+        // The game runs on the Radeon, pauses, goes on and moves to the GeForce.
+        let first = [1., 2., 3., 1., 4., 0., 70., 75., 80., 80.].map(Some);
+        let second = [97., 95., 2., 3., 90., 95., 3., 2., 1., 2.].map(Some);
+        let mut expected = [radeon; 10];
+        expected[9] = geforce;
+        let gpus = [(geforce, first), (radeon, second)];
+        assert_eq!(shown(times, &gpus), expected);
+
+        // If both work, NVML knows more about its card. That card may be the other one as well.
+        let half = [(geforce, [Some(40.)]), (radeon, [Some(78.)])];
+        assert_eq!(shown([0.], &half), [geforce]);
+        // A provider that only answers later can read the same card better.
+        let late = [
+            ("hwinfo/0", [50., 52.].map(Some)),
+            (geforce, [None, Some(48.)]),
+        ];
+        assert_eq!(shown([0., 1.], &late), ["hwinfo/0", geforce]);
+        let idle = [
+            ("hwinfo/1", [97., 97., 3.].map(Some)),
+            (geforce, [None, Some(1.), Some(2.)]),
+        ];
+        assert_eq!(shown([0., 1., 2.], &idle), ["hwinfo/1"; 3]);
     }
 
     #[test]
@@ -930,6 +1374,155 @@ mod tests {
         assert_eq!(out.intervals_ms.len(), 240);
         assert_eq!(recent_fps(&[]), None);
         assert_eq!(recent_fps(&[10., 2000.]), Some(0.5));
+    }
+
+    /// Rows of so many frames, each with its frame time and how long the GPU was busy.
+    fn load(parts: &[(usize, f64, f64)]) -> Vec<Frame> {
+        let mut time_s = 0.;
+        let mut rows = Vec::new();
+        for &(count, ms, busy_ms) in parts {
+            for _ in 0..count {
+                time_s += ms / 1000.;
+                rows.push(Frame {
+                    time_s,
+                    present_ms: Some(ms),
+                    gpu_busy_ms: Some(busy_ms),
+                    cpu_busy_ms: Some(0.5 * busy_ms),
+                    ..Default::default()
+                });
+            }
+        }
+        rows
+    }
+
+    fn assert_near(value: Option<f64>, expected: f64) {
+        let is_near = value.is_some_and(|value| (value - expected).abs() < 1e-6 * expected.abs());
+        assert!(is_near, "{value:?} instead of {expected}");
+    }
+
+    #[test]
+    fn busy_times_cover_the_frames_of_the_rate_beside_them() {
+        let mut time_s = 0.;
+        let rows: Vec<_> = (0..1800)
+            .map(|i| {
+                let (ms, busy) = if i < 1500 {
+                    (1000. / 120., 8.2)
+                } else {
+                    (1000. / 60., 16.4)
+                };
+                time_s += ms / 1000.;
+                Frame {
+                    time_s,
+                    present_ms: Some(ms),
+                    gpu_busy_ms: Some(busy),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let out = Readout::recent_frames(&rows, &[], time_s, false);
+        assert!((out.fps.unwrap() - 60.).abs() < 0.01);
+        assert!(
+            (out.gpu_busy_ms.unwrap() - 16.4).abs() < 0.1,
+            "{:?}",
+            out.gpu_busy_ms
+        );
+    }
+
+    #[test]
+    fn busy_times_come_from_the_rows_of_the_frame_time() {
+        // 22 rows make up the newest half second. The HUD takes no more than 240 for a frame time.
+        let slow = load(&[(20, 20., 15.), (20, 20., 19.), (2, 50., 48.)]);
+        let out = Readout::recent_frames(&slow, &[], 1., false);
+        assert_near(out.gpu_busy_ms, (20. * 19. + 2. * 48.) / 22.);
+        assert_near(out.cpu_busy_ms, (20. * 19. + 2. * 48.) / 44.);
+        let fast = load(&[(200, 1., 0.9), (240, 1., 0.6)]);
+        let out = Readout::recent_frames(&fast, &[], 1., false);
+        assert_near(out.gpu_busy_ms, 0.6);
+
+        // A GPU that rests is not one that nobody measures.
+        let mut resting = load(&[(100, 10., 8.), (100, 10., 0.)]);
+        let busy = |rows: &[Frame]| Readout::recent_frames(rows, &[], 2., false).gpu_busy_ms;
+        assert_eq!(busy(&resting), Some(0.));
+        for row in &mut resting[100..] {
+            row.gpu_busy_ms = None;
+        }
+        assert_eq!(busy(&resting), None);
+    }
+
+    #[test]
+    fn averages_cover_twenty_seconds_of_present_times_and_compare_the_same_frames() {
+        // A GPU limit throughout: 12.5 s at 120 FPS, then 5 s at 60.
+        let parts = [(1500, 1000. / 120., 8.2), (300, 1000. / 60., 16.4)];
+        let mut rows = load(&parts);
+        let out = Readout::recent_frames(&rows, &[], 17.5, false);
+        assert_near(out.average.fps, 1800. / 17.5);
+        assert_near(out.average.gpu_busy_ms, (1500. * 8.2 + 300. * 16.4) / 1800.);
+        assert_near(out.average.cpu_busy_ms, (1500. * 4.1 + 300. * 8.2) / 1800.);
+        assert_near(out.average.gpu_busy_deviation_pct, 1.6);
+        assert_near(out.fps, 60.);
+
+        // Display times decide about lows, and never about an average.
+        for row in &mut rows {
+            row.display_ms = Some(5.);
+        }
+        let display = Readout::recent_frames(&rows, &[], 17.5, false);
+        assert_eq!(display.stats_timing, Timing::Display);
+        assert_eq!(display.average, out.average);
+
+        // A frame without a busy time is not compared, and one in front of the window not at all.
+        rows[1700].gpu_busy_ms = None;
+        rows[1700].present_ms = Some(900.);
+        let out = Readout::recent_frames(&rows, &[], 17.5, false);
+        assert_near(out.average.gpu_busy_deviation_pct, 1.6);
+        let longer = load(&[&[(3000, 20., 1.)][..], &parts].concat());
+        let out = Readout::recent_frames(&longer, &[], 77.5, false);
+        // 2.5 s of it count, with the frame right at the edge or without.
+        let fps = out.average.fps.unwrap();
+        assert!((fps - (1800. + 125.) / 20.).abs() < 0.06, "{fps}");
+
+        // Nobody measures busy times here.
+        let zeroes = load(&[(300, 10., 0.)]);
+        let out = Readout::recent_frames(&zeroes, &[], 3., false);
+        assert_eq!(out.average.fps, Some(100.));
+        assert_eq!(out.average.gpu_busy_ms, None);
+        assert_eq!(out.average.gpu_busy_deviation_pct, None);
+        let empty = Readout::recent_frames(&[], &[], 3., false);
+        assert_eq!(empty.average, Averages::default());
+    }
+
+    #[test]
+    fn a_live_average_reaches_further_back_than_its_preview() {
+        // 240 FPS and then 120, where two frames at a time share theirs, as with frame generation.
+        // A preview holds 6 to 12 s of that.
+        let mut rows = load(&[(4800, 1000. / 240., 4.), (1200, 1000. / 120., 8.)]);
+        for pair in rows.chunks_mut(2) {
+            pair[1].time_s = pair[0].time_s;
+        }
+        let run = |end: usize| Run {
+            frames: rows[end.saturating_sub(TAIL_ROWS)..end].to_vec(),
+            ..Default::default()
+        };
+        let mut state = None;
+        let mut live = |run: Option<&Run>| Readout::live(run, &[], 1., false, &mut state).average;
+        // Some previews begin or end within a pair, and each comes twice.
+        for end in (301..rows.len()).step_by(61).chain([rows.len()]) {
+            for _ in 0..2 {
+                let whole = Readout::recent_frames(&rows[..end], &[], 1., false);
+                assert_eq!(live(Some(&run(end))), whole.average, "{end}");
+            }
+        }
+        let all = live(Some(&run(rows.len())));
+        let fps = all.fps.unwrap();
+        assert!((fps - 3600. / 20.).abs() < 0.1, "{fps}");
+
+        // Without current frames there is no average. The window is still there when they go on.
+        assert_eq!(live(None), Averages::default());
+        assert_eq!(live(Some(&run(rows.len()))), all);
+        // Another swap chain starts over.
+        let mut other = run(rows.len());
+        other.id.swap_chain = "0x2".into();
+        other.frames.drain(..1000);
+        assert_near(live(Some(&other)).fps, 120.);
     }
 
     #[test]

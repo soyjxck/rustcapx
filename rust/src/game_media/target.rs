@@ -36,6 +36,13 @@ impl Identity {
         HWND(self.handle as *mut _)
     }
 
+    /// The window, its process, thread and class pin a choice, from the list to the last frame
+    /// of a clip. A title can change at any time and says nothing about them.
+    fn confirm(&self, current: Option<Self>) -> Result<()> {
+        ensure!(current.as_ref() == Some(self), CHANGED);
+        Ok(())
+    }
+
     fn read(hwnd: HWND) -> Option<Self> {
         let mut pid = 0;
         let mut class = [0u16; 256];
@@ -136,8 +143,12 @@ impl Choice {
     }
 
     /// Pin a single OS capture item. No frame pool or capture session exists yet.
-    pub fn select(self) -> Result<Target> {
+    pub fn select(mut self) -> Result<Target> {
         self.recheck()?;
+        // Games and emulators write their frame rate into the title. Show the current one.
+        if let Some(title) = title(self.identity.hwnd()) {
+            self.title = title;
+        }
         let apartment = Apartment::ui().context("Cannot initialize the window picker.")?;
         ensure!(
             capture_supported()?,
@@ -171,13 +182,7 @@ impl Choice {
     }
 
     fn recheck(&self) -> Result<()> {
-        let hwnd = self.identity.hwnd();
-        ensure!(
-            Identity::read(hwnd).as_ref() == Some(&self.identity)
-                && title(hwnd).as_ref() == Some(&self.title),
-            CHANGED
-        );
-        Ok(())
+        self.identity.confirm(Identity::read(self.identity.hwnd()))
     }
 
     /// Only the harness can construct a choice without enumerating windows.
@@ -241,12 +246,8 @@ pub(super) struct Binding {
 
 impl Binding {
     pub fn validate(&self) -> Result<Size> {
-        let identity = &self.choice.identity;
-        ensure!(
-            !self.closed.load(Ordering::Acquire)
-                && Identity::read(identity.hwnd()).as_ref() == Some(identity),
-            CHANGED
-        );
+        ensure!(!self.closed.load(Ordering::Acquire), CHANGED);
+        self.choice.recheck()?;
         let size = self.item.Size().context(CHANGED)?;
         Size::checked(size.Width, size.Height)
     }
@@ -255,5 +256,36 @@ impl Binding {
 impl Drop for Binding {
     fn drop(&mut self) {
         let _ = self.item.RemoveClosed(self.cookie);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window() -> Identity {
+        Identity {
+            handle: 0x1234,
+            pid: 4711,
+            tid: 4712,
+            class: "Qt5QWindowIcon".encode_utf16().collect(),
+        }
+    }
+
+    #[test]
+    fn only_another_window_process_thread_or_class_invalidates_a_choice() {
+        window().confirm(Some(window())).unwrap();
+        assert!(window().confirm(None).is_err());
+        let changes: [fn(&mut Identity); 4] = [
+            |w| w.handle += 2,
+            |w| w.pid += 4,
+            |w| w.tid += 4,
+            |w| w.class.push(u16::from(b'2')),
+        ];
+        for change in changes {
+            let mut other = window();
+            change(&mut other);
+            assert!(window().confirm(Some(other)).is_err());
+        }
     }
 }

@@ -15,19 +15,21 @@
 //!   median and cannot be included. A figure that an included run lacks has no value for all of
 //!   them together.
 
+use super::{Language, note, wrap};
+use crate::desktop::{
+    Desktop,
+    input::{commit_field, number},
+    library::library_tip as tip,
+    records::Job,
+    ui::*,
+};
+use gpui::{Context, Div, FontWeight, Hsla, Role, Toggled, div, prelude::*};
 use std::cmp::Ordering;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::time::Duration;
-
-use egui::containers::menu::{MenuButton, MenuConfig};
-use egui::{
-    Align, Align2, Button, Checkbox, Color32, ComboBox, CursorIcon, DragValue, FontId, Id, Label,
-    Layout, Painter, PopupCloseBehavior, Pos2, Rect, Response, RichText, ScrollArea, Sense, Shape,
-    Stroke, StrokeKind, TextWrapMode, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, vec2,
-};
+use std::sync::Arc;
 
 use crate::analysis;
-use crate::model::{Frame, Metrics, Run, StreamId, Timing};
+use crate::model::{Frame, Metrics, Run, Session, StreamId, Timing};
 
 /// Fewer runs than this have no outlier.
 const MIN_RUNS_FOR_OUTLIERS: usize = 3;
@@ -49,8 +51,8 @@ pub struct Report {
     sort: Option<Sort>,
     /// Whether copied numbers have a decimal comma.
     decimal_comma: bool,
-    /// When the table was copied last, in egui's time.
-    copied_s: Option<f64>,
+    picker: Option<Picker>,
+    scroll: gpui::ScrollHandle,
     /// The revision and the timing the fields below stand for.
     source: Option<(u64, Timing)>,
     rows: Vec<Row>,
@@ -58,44 +60,46 @@ pub struct Report {
     together: (Vec<usize>, Tally),
 }
 
-/// Shows the figures of runs side by side. When the user asks for a record of the included ones,
-/// returns their positions in `runs`, in ascending order.
-///
-/// The runs are only measured again when `revision` or `timing` changes, so `revision` has to
-/// change with the runs and their names.
-pub fn show(
-    ui: &mut Ui,
+/// Each refresh computes one set of inclusions for the summary, table and combined record.
+/// The revision changes with the compared runs and their names.
+pub(super) fn show(
     state: &mut Report,
     runs: &[(&str, &Run)],
     timing: Timing,
     revision: u64,
-) -> Option<Vec<usize>> {
+    sources: &[(Arc<Session>, usize)],
+    lang: Language,
+    cx: &mut Context<Desktop>,
+) -> Div {
+    let p = colors(cx);
     state.refresh(runs, timing, revision);
     if runs.is_empty() {
-        title(ui, "Runs", |_| {});
-        muted(
-            ui,
-            "Nothing to report yet. Choose runs to see them side by side.",
-        );
-        return None;
+        return card(p)
+            .child(heading(lang.text("Runs"), p))
+            .child(note(lang.text("Choose runs to see them side by side."), p));
     }
-    // One verdict decides everything in this frame. What the user changes in it counts from the
-    // next one on, so the result, the table and the returned runs cannot disagree.
-    let rule = state.rule;
-    let verdict = judge(&state.rows, rule);
+    let verdict = judge(&state.rows, state.rule);
     state.pool(runs, timing, &verdict);
+    let summary = result(state, &verdict, timing, sources, lang, cx);
+    let mut report = card(p)
+        .child(table_controls(state, timing, lang, cx))
+        .child(rule_controls(state, lang, cx));
+    if let Some(picker) = state.picker {
+        report = report.child(figure_picker(state, picker, lang, cx));
+    }
+    for (ink, message) in notes(&p, &state.rows, &verdict, state.rule, timing) {
+        report = report.child(label(message, 13., ink));
+    }
+    col()
+        .w_full()
+        .child(summary)
+        .child(report.child(table(state, &verdict, timing, lang, cx)))
+}
 
-    let combine = result(ui, state, &verdict, timing);
-    ui.separator();
-    table_controls(ui, state, &verdict, timing);
-    rule_controls(ui, state);
-    for (color, note) in notes(colors(ui), &state.rows, &verdict, rule, timing) {
-        ui.label(RichText::new(note).size(13.0).color(color));
-    }
-    if let Some(request) = table(ui, state, &verdict, rule, timing) {
-        state.apply(request);
-    }
-    combine.then(|| verdict.included())
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Picker {
+    Columns,
+    Outliers,
 }
 
 /// A column of the table, and what the outlier rule can compare.
@@ -208,7 +212,11 @@ impl Figure {
 
     /// The title with its unit, which tells P1 of the frame rates from P99 of the frame times.
     fn name(self) -> String {
-        format!("{} {}", self.title(), self.unit())
+        self.translated_name(Language::English)
+    }
+
+    fn translated_name(self, lang: Language) -> String {
+        format!("{} {}", lang.text(self.title()), lang.text(self.unit()))
             .trim_end()
             .to_owned()
     }
@@ -443,9 +451,9 @@ impl Row {
     }
 
     /// Whether the run counts, and why.
-    fn status(&self, standing: Standing, timing: Timing) -> String {
+    fn status(&self, standing: Standing, timing: Timing, lang: Language) -> String {
         if !self.has_intervals() {
-            return format!("No {} intervals", timing_name(timing));
+            return lang.message("No {} intervals", [lang.text(timing_name(timing)).into()]);
         }
         let status = match (standing.included, standing.outlier, self.choice) {
             (true, false, _) => "Included",
@@ -454,25 +462,28 @@ impl Row {
             (false, _, None) => "Outlier, left out",
             (false, _, Some(_)) => "Excluded by hand",
         };
-        status.to_owned()
+        lang.text(status).to_owned()
     }
 
     /// How many frames the figures describe, and how many they do not.
-    fn counted(&self, timing: Timing) -> String {
-        let name = timing_name(timing);
-        let mut text = amount(self.tally.frames, "frame");
+    fn counted(&self, timing: Timing, lang: Language) -> String {
+        let name = lang.text(timing_name(timing));
+        let mut text = amount(lang, self.tally.frames, "{} frame", "{} frames");
         let Some(metrics) = &self.tally.metrics else {
-            text.push_str(&format!(", none with a valid {name} interval"));
+            text.push_str(&lang.message(", none with a valid {} interval", [name.into()]));
             return text;
         };
-        text.push_str(&format!(", {} valid {name} intervals", metrics.valid));
+        text.push_str(&lang.message(
+            ", {} valid {} intervals",
+            [metrics.valid.to_string(), name.into()],
+        ));
         if metrics.missing > 0 {
-            text.push_str(&format!(", {} without one", metrics.missing));
+            text.push_str(&lang.message(", {} without one", [metrics.missing.to_string()]));
         }
         if self.tally.uncounted() > 0 {
-            text.push_str(&format!(
+            text.push_str(&lang.message(
                 ", {} not known as rendered by the game",
-                self.tally.uncounted()
+                [self.tally.uncounted().to_string()],
             ));
         }
         text
@@ -490,7 +501,7 @@ impl Row {
 
 /// Recognizes a recording whatever its name and its place in the list. Two recordings never agree
 /// in the times of so many frames.
-fn fingerprint(run: &Run) -> u64 {
+pub(super) fn fingerprint(run: &Run) -> u64 {
     let mut hasher = DefaultHasher::new();
     run.id.hash(&mut hasher);
     run.frames.len().hash(&mut hasher);
@@ -665,26 +676,43 @@ impl Coverage {
     }
 
     /// "5 of 7 runs"
-    fn of_runs(&self) -> String {
-        format!("{} of {}", self.included, amount(self.runs, "run"))
+    fn of_runs(&self, lang: Language) -> String {
+        lang.message(
+            "{} of {}",
+            [
+                self.included.to_string(),
+                amount(lang, self.runs, "{} run", "{} runs"),
+            ],
+        )
     }
 
-    /// The whole and what is omitted from it, so that a result over a part does not pass for one
-    /// over everything.
-    fn text(&self, timing: Timing) -> String {
-        let name = timing_name(timing);
-        let mut text = format!(
-            "{} with {} of {} {name} intervals.",
-            self.of_runs(),
-            self.included_intervals,
-            self.intervals
+    /// Describe omissions alongside the total so the user knows which intervals were counted.
+    fn text(&self, timing: Timing, lang: Language) -> String {
+        let name = lang.text(timing_name(timing));
+        let mut text = lang.message(
+            "{} with {} of {} {} intervals.",
+            [
+                self.of_runs(lang),
+                self.included_intervals.to_string(),
+                self.intervals.to_string(),
+                name.into(),
+            ],
         );
         let reasons: Vec<String> = [
-            (self.outliers, amount(self.outliers, "outlier")),
-            (self.by_hand, format!("{} by hand", self.by_hand)),
+            (
+                self.outliers,
+                amount(lang, self.outliers, "{} outlier", "{} outliers"),
+            ),
+            (
+                self.by_hand,
+                lang.message("{} by hand", [self.by_hand.to_string()]),
+            ),
             (
                 self.without_intervals,
-                format!("{} without {name} intervals", self.without_intervals),
+                lang.message(
+                    "{} without {} intervals",
+                    [self.without_intervals.to_string(), name.into()],
+                ),
             ),
         ]
         .into_iter()
@@ -692,10 +720,9 @@ impl Coverage {
         .map(|(_, reason)| reason)
         .collect();
         if !reasons.is_empty() {
-            text.push_str(&format!(
+            text.push_str(&lang.message(
                 " {} omitted: {}.",
-                self.runs - self.included,
-                reasons.join(", ")
+                [(self.runs - self.included).to_string(), reasons.join(", ")],
             ));
         }
         text
@@ -934,7 +961,7 @@ impl Report {
                 (index + 1).to_string(),
                 text_cell(&row.name),
                 timing_name(timing).to_owned(),
-                row.status(standing, timing),
+                row.status(standing, timing, Language::English),
                 number(standing.distance_pct, 3),
             ];
             line.extend(numbers(&row.tally));
@@ -946,7 +973,7 @@ impl Report {
                 String::new(),
                 "Included runs together".to_owned(),
                 timing_name(timing).to_owned(),
-                coverage.of_runs(),
+                coverage.of_runs(Language::English),
                 String::new(),
             ];
             line.extend(numbers(&self.together.1));
@@ -1024,9 +1051,11 @@ fn timing_name(timing: Timing) -> &'static str {
 }
 
 /// "1 run", "2 runs"
-fn amount(count: usize, noun: &str) -> String {
-    let plural = if count == 1 { "" } else { "s" };
-    format!("{count} {noun}{plural}")
+fn amount(lang: Language, count: usize, singular: &'static str, plural: &'static str) -> String {
+    lang.message(
+        if count == 1 { singular } else { plural },
+        [count.to_string()],
+    )
 }
 
 /// "+1.24 %", without a sign for what rounds to nothing.
@@ -1045,7 +1074,7 @@ fn notes(
     verdict: &Verdict,
     rule: Rule,
     timing: Timing,
-) -> Vec<(Color32, String)> {
+) -> Vec<(Hsla, String)> {
     if !rows.iter().any(Row::has_intervals) {
         let name = timing_name(timing);
         let note = format!("None of the runs has {name} intervals. Another timing may have some.");
@@ -1153,120 +1182,32 @@ fn describe(
     verdict: &Verdict,
     rule: Rule,
     timing: Timing,
+    lang: Language,
 ) -> String {
-    let mut lines = vec![row.name.clone(), row.counted(timing)];
+    let mut lines = vec![row.name.clone(), row.counted(timing, lang)];
     if let Some((median, pct)) = verdict.median.zip(standing.distance_pct) {
         let decimals = rule.figure.decimals();
-        let side = if pct < 0.0 { "below" } else { "above" };
-        lines.push(format!(
-            "{}: {:.2} % {side} the median of {median:.decimals$} {}",
-            rule.figure.title(),
-            pct.abs(),
-            rule.figure.unit()
+        let message = if pct < 0.0 {
+            "{}: {} % below the median of {} {}"
+        } else {
+            "{}: {} % above the median of {} {}"
+        };
+        lines.push(lang.message(
+            message,
+            [
+                lang.text(rule.figure.title()).into(),
+                format!("{:.2}", pct.abs()),
+                format!("{median:.decimals$}"),
+                lang.text(rule.figure.unit()).into(),
+            ],
         ));
     }
-    lines.push(row.status(standing, timing));
+    lines.push(row.status(standing, timing, lang));
     lines.join("\n")
 }
 
-use crate::palette::{Palette, colors, for_painter};
-
-/// The ground of the tiles. In the light theme the page is too dark for their small text.
-fn ground(ui: &Ui) -> Color32 {
-    let pal = colors(ui);
-    if ui.visuals().dark_mode {
-        pal.base
-    } else {
-        pal.deep
-    }
-}
-
-/// A heading with controls at the right end of its line. They are added from right to left.
-fn title(ui: &mut Ui, text: &str, controls: impl FnOnce(&mut Ui)) {
-    let pal = colors(ui);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(text).size(17.0).strong().color(pal.text));
-        ui.with_layout(Layout::right_to_left(Align::Center), controls);
-    });
-}
-
-fn muted(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(13.0).color(colors(ui).muted));
-}
-
-/// Words between two controls. They move to the next line as a whole.
-fn words(ui: &mut Ui, text: &str) {
-    ui.add(Label::new(RichText::new(text).color(colors(ui).text)).extend());
-}
-
-fn primary<'a>(ui: &Ui, text: &'a str) -> Button<'a> {
-    Button::new(RichText::new(text).strong().color(ground(ui)))
-        .fill(colors(ui).trace)
-        .stroke(Stroke::NONE)
-        .min_size(vec2(0.0, 32.0))
-        .corner_radius(17)
-}
-
-fn secondary(text: &str) -> Button<'_> {
-    Button::new(text)
-        .min_size(vec2(0.0, 32.0))
-        .corner_radius(17)
-}
-
-use crate::desktop::option;
-
-/// What the included runs amount to. Returns whether the user asks for a record of them.
-fn result(ui: &mut Ui, state: &Report, verdict: &Verdict, timing: Timing) -> bool {
-    let pal = colors(ui);
-    let coverage = Coverage::of(&state.rows, verdict);
-    let mut combine = false;
-    title(ui, "Included runs together", |ui| {
-        let button = primary(ui, "Create combined record");
-        combine = ui
-            .add_enabled(coverage.included > 1, button)
-            .on_hover_text("Copies the included runs into a new record, each as a run of its own")
-            .on_disabled_hover_text("Include at least two runs")
-            .clicked();
-    });
-
-    let included = verdict.included();
-    let figures = [
-        (Figure::Average, pal.trace),
-        (Figure::P1, pal.alternate),
-        (Figure::Low1, pal.gold),
-        (Figure::P99, pal.neutral),
-    ];
-    let across = if ui.available_width() < 560.0 { 2 } else { 4 };
-    for line in figures.chunks(across) {
-        ui.columns(across, |columns| {
-            for (ui, (figure, color)) in columns.iter_mut().zip(line) {
-                let values = included
-                    .iter()
-                    .filter_map(|&index| figure.of(&state.rows[index].tally));
-                tile(
-                    ui,
-                    *figure,
-                    *color,
-                    &state.together.1,
-                    &spread(*figure, values),
-                );
-            }
-        });
-    }
-    muted(ui, &coverage.text(timing));
-    ui.label(
-        RichText::new(
-            "Measured over all their intervals as one sample, not averaged over the runs. The \
-             small numbers are the lowest and the highest run.",
-        )
-        .size(12.0)
-        .color(pal.muted),
-    );
-    combine
-}
-
 /// The lowest and the highest value of a figure among runs.
-fn spread(figure: Figure, values: impl Iterator<Item = f64>) -> String {
+fn spread(figure: Figure, values: impl Iterator<Item = f64>, lang: Language) -> String {
     let decimals = figure.decimals();
     let mut count = 0;
     let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -1276,473 +1217,684 @@ fn spread(figure: Figure, values: impl Iterator<Item = f64>) -> String {
         high = high.max(value);
     }
     match count {
-        0 => "No run".to_owned(),
-        1 => "One run".to_owned(),
+        0 => lang.text("No run").to_owned(),
+        1 => lang.text("One run").to_owned(),
         _ => format!("{low:.decimals$} – {high:.decimals$}"),
     }
 }
 
-/// A figure of the result, large.
-fn tile(ui: &mut Ui, figure: Figure, color: Color32, together: &Tally, spread: &str) {
-    let size = vec2(ui.available_width(), 86.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    let (painter, pal) = (ui.painter_at(rect), colors(ui));
-    let border = Stroke::new(1.0_f32, pal.border);
-    painter.rect(rect, 8, ground(ui), border, StrokeKind::Inside);
-    let left = rect.left() + 14.0;
-    let text = |x: f32, y: f32, text: &str, size: f32, color: Color32| {
-        let place = pos2(x, rect.top() + y);
-        painter.text(
-            place,
-            Align2::LEFT_CENTER,
-            text,
-            FontId::proportional(size),
-            color,
-        )
-    };
-    text(left, 18.0, figure.title(), 13.0, pal.muted);
-    let value = text(left, 44.0, &figure.text(together), 25.0, pal.text);
-    text(value.right() + 6.0, 48.0, figure.unit(), 13.0, color);
-    text(left, 69.0, spread, 12.0, pal.muted);
-    response.on_hover_text(figure.hint());
+type Part = (Arc<Session>, usize);
+
+/// Keep run identity independent of the current table ordering. A partial selection
+/// would produce a different record from the one summarized above the button.
+fn combined(verdict: &Verdict, sources: &[Part]) -> Option<Vec<Part>> {
+    let selected = verdict.included();
+    if selected.len() < 2 || verdict.runs.len() != sources.len() {
+        return None;
+    }
+    selected
+        .into_iter()
+        .map(|index| {
+            let (session, run) = &sources[index];
+            session.runs.get(*run).map(|_| (Arc::clone(session), *run))
+        })
+        .collect()
 }
 
-/// How long the panel says that the table was copied.
-const COPIED_S: f64 = 2.5;
-
-fn table_controls(ui: &mut Ui, state: &mut Report, verdict: &Verdict, timing: Timing) {
-    title(ui, "Runs", |ui| {
-        for (comma, example) in [(true, "1,5"), (false, "1.5")] {
-            let hint = "The decimal mark of copied numbers. With the other one a spreadsheet may \
-                        read 12.5 as a date.";
-            let active = state.decimal_comma == comma;
-            if option(ui, example, active).on_hover_text(hint).clicked() {
-                state.decimal_comma = comma;
-            }
-        }
-        muted(ui, "Decimal mark");
-        let now_s = ui.input(|input| input.time);
-        // Nothing but this click writes to the clipboard.
-        if ui
-            .add(secondary("Copy table"))
-            .on_hover_text("Copies the rows and columns below for a spreadsheet")
-            .clicked()
-        {
-            ui.ctx().copy_text(state.tsv(verdict, timing));
-            state.copied_s = Some(now_s);
-        }
-        column_menu(ui, &mut state.columns);
-        let left_s = state.copied_s.map(|copied_s| copied_s + COPIED_S - now_s);
-        if let Some(left_s) = left_s.filter(|left_s| *left_s > 0.0) {
-            muted(ui, "Copied");
-            ui.ctx()
-                .request_repaint_after(Duration::from_secs_f64(left_s));
-        }
-    });
-}
-
-fn column_menu(ui: &mut Ui, columns: &mut Columns) {
-    let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
-    MenuButton::from_button(secondary("Columns…"))
-        .config(config)
-        .ui(ui, |ui| {
-            ui.set_width(330.0);
-            ui.columns(2, |sides| {
-                for (index, (group, figures)) in GROUPS.iter().enumerate() {
-                    let ui = &mut sides[index % 2];
-                    muted(ui, group);
-                    for &figure in figures.iter() {
-                        let mut shown = columns.shows(figure);
-                        let tick = ui.checkbox(&mut shown, figure.name());
-                        if tick.on_hover_text(figure.hint()).changed() {
-                            columns.set(figure, shown);
-                        }
-                    }
-                    ui.add_space(6.0);
-                }
-            });
-            if ui.button("Default columns").clicked() {
-                *columns = Columns::default();
-            }
-        });
-}
-
-fn rule_controls(ui: &mut Ui, state: &mut Report) {
-    // A pair of alternatives is not torn apart at the end of a line.
-    let is_narrow = ui.available_width() < 830.0;
-    ui.horizontal_wrapped(|ui| {
-        words(ui, "Outliers are more than");
-        ui.add(
-            DragValue::new(&mut state.rule.limit_pct)
-                .range(0.1..=100.0)
-                .speed(0.05)
-                .fixed_decimals(1)
-                .suffix(" %"),
-        );
-        words(ui, "away from the median");
-        ComboBox::from_id_salt("report_rule_figure")
-            .selected_text(state.rule.figure.name())
-            .show_ui(ui, |ui| {
-                for figure in Figure::all().filter(|figure| figure.is_comparable()) {
-                    ui.selectable_value(&mut state.rule.figure, figure, figure.name());
-                }
-            });
-        if is_narrow {
-            ui.end_row();
-        }
-        for (leave_out, text, hint) in [
-            (false, "Mark only", "Outliers count until you exclude them"),
-            (
-                true,
-                "Leave out",
-                "Outliers do not count unless you include them",
-            ),
-        ] {
-            let active = state.rule.leave_out == leave_out;
-            if option(ui, text, active).on_hover_text(hint).clicked() {
-                state.rule.leave_out = leave_out;
-            }
-        }
-        if state.rows.iter().any(|row| row.choice.is_some())
-            && ui
-                .button("Undo choices")
-                .on_hover_text("Leaves every run to the rule again")
-                .clicked()
-        {
-            state.forget_choices();
-        }
-    });
-}
-
-/// Height of the head of the table and of a line below it.
-const HEAD: f32 = 44.0;
-const LINE: f32 = 31.0;
-/// Width of the number before a name, and of the distance from the median behind it.
-const NUMBER: f32 = 28.0;
-const DISTANCE: f32 = 146.0;
-/// Least width of a figure.
-const CELL: f32 = 84.0;
-/// Between a number and the right end of its cell.
-const PAD: f32 = 12.0;
-const NAME_SIZE: f32 = 13.5;
-
-/// The runs with their figures, and the included ones together in the last line. The names stay
-/// where they are while the figures scroll.
-fn table(
-    ui: &mut Ui,
+fn result(
     state: &Report,
     verdict: &Verdict,
-    rule: Rule,
     timing: Timing,
-) -> Option<Request> {
-    let figures = state.columns.shown();
-    let order = state.order(verdict);
-    let sort = state.sort();
-    let coverage = Coverage::of(&state.rows, verdict);
-    let mut request = None;
-
-    // The names take the room they need, but not more than half of it with what belongs to them.
-    let width = ui.available_width().floor().max(400.0);
-    let tick = ui.spacing().icon_width + ui.spacing().icon_spacing;
-    let longest = state
-        .rows
-        .iter()
-        .map(|row| name_width(ui, &row.name))
-        .fold(0.0, f32::max);
-    let fixed = (NUMBER + tick + longest.ceil() + 2.0 + PAD + DISTANCE)
-        .min(0.5 * width)
-        .max(280.0)
-        .floor();
-    let columns = figures.len().max(1) as f32;
-    let step = ((width - fixed) / columns).floor().clamp(CELL, 2.0 * CELL);
-    let scroll_bar = if step * columns > width - fixed {
-        12.0
+    sources: &[Part],
+    lang: Language,
+    cx: &mut Context<Desktop>,
+) -> Div {
+    let p = colors(cx);
+    let selection = combined(verdict, sources);
+    let source = state.source;
+    let included = state.together.0.clone();
+    let hint = if selection.is_some() {
+        "Copy each included run into a new record in its original order"
     } else {
-        0.0
+        "Include at least two runs to create a combined record"
     };
-    let height = HEAD + LINE * (order.len() + 1) as f32 + scroll_bar;
-    let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-
-    let id = ui.id().with("report_table");
-    let (painter, pal) = (ui.painter().clone(), colors(ui));
-    let left = area.left();
-    let head = Rect::from_min_size(area.min, vec2(width, HEAD));
-    let line = |index: usize| {
-        let top = head.bottom() + LINE * index as f32;
-        Rect::from_min_size(pos2(left, top), vec2(width, LINE))
-    };
-    let total = line(order.len());
-    for index in 0..order.len() {
-        let place = line(index);
-        if ui.rect_contains_pointer(place) {
-            painter.rect_filled(place, 4, pal.above);
-        } else if index % 2 == 1 {
-            painter.rect_filled(place, 4, pal.stripe);
-        }
-    }
-    let border = Stroke::new(1.0_f32, pal.border);
-    painter.hline(area.x_range(), head.bottom(), border);
-    painter.hline(area.x_range(), total.top(), border);
-    painter.vline(left + fixed, area.top()..=total.bottom(), border);
-
-    // The names and how far each run is from the median.
-    let names = |line: Rect| {
-        let end = left + fixed - DISTANCE - PAD;
-        Rect::from_x_y_ranges(left + NUMBER..=end, line.y_range())
-    };
-    let distances =
-        |line: Rect| Rect::from_x_y_ranges(left + fixed - DISTANCE..=left + fixed, line.y_range());
-    let available = state.rows.iter().filter(|row| row.has_intervals()).count();
-    let mut all = available > 0 && coverage.included == available;
-    let some = coverage.included > 0 && !all;
-    let mut corner = part(ui, id.with("all"), names(head));
-    let response = corner
-        .add_enabled(
-            available > 0,
-            Checkbox::without_text(&mut all).indeterminate(some),
-        )
-        .on_hover_text("Include every run or none");
-    if response.changed() {
-        request = Some(Request::IncludeAll(all));
-    }
-    let mut name_head = names(head);
-    name_head.min.x += tick;
-    if column_head(ui, name_head, Key::Name, "Run", "", sort)
-        .on_hover_text("Sort by name")
-        .clicked()
-    {
-        request = Some(Request::Sort(Key::Name));
-    }
-    let hint = format!(
-        "How far {} is from the median of the runs that you did not exclude",
-        rule.figure.name()
-    );
-    let distance_head = distances(head);
-    if column_head(
-        ui,
-        distance_head,
-        Key::Distance,
-        "vs. median",
-        &rule.figure.name(),
-        sort,
-    )
-    .on_hover_text(hint)
-    .clicked()
-    {
-        request = Some(Request::Sort(Key::Distance));
-    }
-
-    for (index, &run) in order.iter().enumerate() {
-        let (row, standing, place) = (&state.rows[run], verdict.runs[run], line(index));
-        let middle = place.center().y;
-        let color = if standing.included {
-            pal.text
-        } else {
-            pal.muted
-        };
-        painter.text(
-            pos2(left + NUMBER - 8.0, middle),
-            Align2::RIGHT_CENTER,
-            run + 1,
-            FontId::monospace(11.0),
-            pal.muted,
-        );
-
-        // The id belongs to the run, so the keyboard focus stays with it in another order.
-        let mut cell = part(ui, id.with(("run", run)), names(place));
-        cell.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
-        let mut included = standing.included;
-        let name = RichText::new(&row.name).size(NAME_SIZE).color(color);
-        let details = |ui: &mut Ui| {
-            ui.label(describe(row, standing, verdict, rule, timing));
-        };
-        let response = cell
-            .add_enabled(row.has_intervals(), Checkbox::new(&mut included, name))
-            .on_hover_ui(details)
-            .on_disabled_hover_ui(details);
-        if response.changed() {
-            request = Some(Request::Include(run, included));
-        }
-
-        let (word, color) = if !row.has_intervals() {
-            ("No data", pal.gold)
-        } else if row.choice == Some(false) {
-            ("Excluded", pal.muted)
-        } else if standing.outlier {
-            ("Outlier", pal.red)
-        } else {
-            ("", color)
-        };
-        let place = distances(place);
-        painter.text(
-            pos2(place.left(), middle),
-            Align2::LEFT_CENTER,
-            word,
-            FontId::proportional(12.0),
-            color,
-        );
-        painter.text(
-            pos2(place.right() - PAD, middle),
-            Align2::RIGHT_CENTER,
-            signed_pct(standing.distance_pct),
-            FontId::monospace(13.0),
-            color,
-        );
-    }
-    painter.text(
-        pos2(left + NUMBER, total.center().y),
-        Align2::LEFT_CENTER,
-        "Included runs together",
-        FontId::proportional(NAME_SIZE),
-        pal.trace,
-    );
-    painter.text(
-        pos2(left + fixed - PAD, total.center().y),
-        Align2::RIGHT_CENTER,
-        coverage.of_runs(),
-        FontId::proportional(12.0),
-        pal.muted,
-    );
-
-    // The figures.
-    let room = Rect::from_min_max(pos2(left + fixed + 1.0, area.top()), area.right_bottom());
-    let mut room = ui.new_child(
-        UiBuilder::new()
-            .id(id.with("figures"))
-            .max_rect(room)
-            .layout(Layout::top_down(Align::Min)),
-    );
-    ScrollArea::horizontal()
-        .auto_shrink([false, false])
-        .show(&mut room, |ui| {
-            let size = vec2(step * figures.len() as f32, height);
-            let (content, _) = ui.allocate_exact_size(size, Sense::hover());
-            let painter = ui.painter().clone();
-            for (column, &figure) in figures.iter().enumerate() {
-                let start = content.left() + step * column as f32;
-                let place = Rect::from_x_y_ranges(start..=start + step, head.y_range());
-                let key = Key::Figure(figure);
-                if column_head(ui, place, key, figure.title(), figure.unit(), sort)
-                    .on_hover_text(figure.hint())
-                    .clicked()
+    let create = button(
+        "report-merge",
+        lang.text("Create combined record"),
+        true,
+        selection.is_some(),
+        cx,
+        move |s| {
+            if let Some(parts) = &selection {
+                let report = &s.charts.report;
+                if report.source != source
+                    || judge(&report.rows, report.rule).included() != included
                 {
-                    request = Some(Request::Sort(key));
-                }
-                let number = |line: Rect, tally: &Tally, color: Color32| {
-                    painter.text(
-                        pos2(place.right() - PAD, line.center().y),
-                        Align2::RIGHT_CENTER,
-                        figure.text(tally),
-                        FontId::monospace(13.0),
-                        color,
+                    s.inform(
+                        s.prefs
+                            .language
+                            .text("The report changed. Review the updated rows before combining."),
                     );
-                };
-                for (index, &run) in order.iter().enumerate() {
-                    let color = if verdict.runs[run].included {
-                        pal.text
-                    } else {
-                        pal.muted
-                    };
-                    number(line(index), &state.rows[run].tally, color);
+                    return;
                 }
-                number(total, &state.together.1, pal.trace);
+                s.jobs.push(Job::Merge(parts.clone()));
             }
-        });
-    request
+        },
+    )
+    .debug_selector(|| "report-merge".into())
+    .tooltip(tip(lang.text(hint), p));
+
+    let mut tiles = wrap();
+    for (figure, ink) in [
+        (Figure::Average, p.green),
+        (Figure::P1, p.blue),
+        (Figure::Low1, p.gold),
+        (Figure::P99, p.text),
+    ] {
+        let values = state
+            .together
+            .0
+            .iter()
+            .filter_map(|&i| figure.of(&state.rows[i].tally));
+        tiles = tiles.child(
+            col()
+                .id(("report-stat", figure as usize))
+                .flex_1()
+                .min_w(px(132.))
+                .p(px(12.))
+                .rounded(px(9.))
+                .gap(px(5.))
+                .bg(p.tile)
+                .child(note(lang.text(figure.title()), p))
+                .child(
+                    row()
+                        .gap(px(5.))
+                        .child(
+                            label(figure.text(&state.together.1), 23., p.text)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate(),
+                        )
+                        .child(label(lang.text(figure.unit()), 12., ink)),
+                )
+                .child(note(spread(figure, values, lang), p))
+                .tooltip(tip(lang.text(figure.hint()), p)),
+        );
+    }
+    card(p)
+        .child(wrap().justify_between().child(heading(lang.text("Included runs together"), p)).child(create))
+        .child(tiles)
+        .child(label(Coverage::of(&state.rows, verdict).text(timing, lang), 13., p.text))
+        .child(note(lang.text("Each interval carries equal weight. The range below each value shows the lowest and highest run."),p))
 }
 
-/// Room for a widget at a place of its own, with an id that does not depend on the place.
-fn part(ui: &mut Ui, id: Id, place: Rect) -> Ui {
-    ui.new_child(
-        UiBuilder::new()
-            .id(id)
-            .max_rect(place)
-            .layout(Layout::left_to_right(Align::Center)),
+fn table_controls(
+    state: &Report,
+    timing: Timing,
+    lang: Language,
+    cx: &mut Context<Desktop>,
+) -> Div {
+    let p = colors(cx);
+    let source = state.source;
+    let mut controls = wrap()
+        .child(
+            button(
+                "report-columns",
+                lang.text("Columns"),
+                state.picker == Some(Picker::Columns),
+                true,
+                cx,
+                |s| {
+                    s.charts.report.toggle_picker(Picker::Columns);
+                },
+            )
+            .aria_expanded(state.picker == Some(Picker::Columns))
+            .debug_selector(|| "report-columns".into()),
+        )
+        .child(note(lang.text("Decimal mark"), p));
+    for (comma, name) in [(false, "1.5"), (true, "1,5")] {
+        controls = controls.child(
+            button(
+                ("report-decimal", usize::from(comma)),
+                name,
+                state.decimal_comma == comma,
+                true,
+                cx,
+                move |s| s.charts.report.decimal_comma = comma,
+            )
+            .debug_selector(move || format!("report-decimal-{name}"))
+            .tooltip(tip(
+                lang.text("Use this decimal mark when copying to a spreadsheet"),
+                p,
+            )),
+        );
+    }
+    let copy = button_with_context(
+        "report-copy",
+        lang.text("Copy table"),
+        false,
+        true,
+        cx,
+        move |s, cx| {
+            let report = &s.charts.report;
+            let current = judge(&report.rows, report.rule);
+            // A field may just have committed on focus loss. Never combine updated
+            // rows with a total from the previous frame.
+            if report.source != source || current.included() != report.together.0 {
+                s.inform(
+                    s.prefs
+                        .language
+                        .text("The report changed. Review the updated rows before copying."),
+                );
+                return;
+            }
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string(report.tsv(&current, timing)),
+            );
+            s.inform(
+                s.prefs
+                    .language
+                    .text("Copied the report as a tab-separated table."),
+            );
+        },
+    )
+    .debug_selector(|| "report-copy".into())
+    .tooltip(tip(
+        lang.text("Copy the visible columns and all rows in their current order"),
+        p,
+    ));
+    wrap()
+        .justify_between()
+        .child(heading(lang.text("Runs"), p))
+        .child(controls.child(copy))
+}
+
+impl Report {
+    fn toggle_picker(&mut self, picker: Picker) {
+        self.picker = (self.picker != Some(picker)).then_some(picker);
+    }
+
+    fn set_limit(&mut self, text: &str) -> bool {
+        let Some(value) = number::<f64>(text.trim().trim_end_matches('%')) else {
+            return false;
+        };
+        if !value.is_finite() {
+            return false;
+        }
+        self.rule.limit_pct = (value.clamp(0.1, 100.) * 10.).round() / 10.;
+        true
+    }
+}
+
+fn rule_controls(state: &Report, lang: Language, cx: &mut Context<Desktop>) -> Div {
+    let p = colors(cx);
+    let rule = state.rule;
+    let mut out = wrap()
+        .child(note(lang.text("Flag runs more than"), p))
+        .child(commit_field(
+            "report-limit",
+            format!("{:.1}", rule.limit_pct),
+            (lang.text("Flag runs more than (%)"), "3.0"),
+            68.,
+            cx,
+            |s, text| {
+                if !s.charts.report.set_limit(&text) {
+                    s.inform(
+                        s.prefs
+                            .language
+                            .text("Enter a percentage between 0.1 and 100."),
+                    );
+                }
+            },
+        ))
+        .child(note(lang.text("% from the median"), p))
+        .child(
+            button(
+                "report-rule",
+                rule.figure.translated_name(lang),
+                state.picker == Some(Picker::Outliers),
+                true,
+                cx,
+                |s| {
+                    s.charts.report.toggle_picker(Picker::Outliers);
+                },
+            )
+            .debug_selector(|| "report-rule".into())
+            .aria_expanded(state.picker == Some(Picker::Outliers))
+            .tooltip(tip(
+                lang.text("Choose the metric used to detect outlying runs"),
+                p,
+            )),
+        );
+    for (leave_out, title, hint) in [
+        (false, "Mark only", "Count outliers until you exclude them"),
+        (
+            true,
+            "Leave out",
+            "Exclude outliers unless you include them",
+        ),
+    ] {
+        out = out.child(
+            button(
+                ("report-policy", usize::from(leave_out)),
+                lang.text(title),
+                rule.leave_out == leave_out,
+                true,
+                cx,
+                move |s| s.charts.report.rule.leave_out = leave_out,
+            )
+            .debug_selector(move || format!("report-policy-{leave_out}"))
+            .tooltip(tip(lang.text(hint), p)),
+        );
+    }
+    if state.rows.iter().any(|r| r.choice.is_some()) {
+        out = out.child(
+            button(
+                "report-undo",
+                lang.text("Undo choices"),
+                false,
+                true,
+                cx,
+                |s| s.charts.report.forget_choices(),
+            )
+            .debug_selector(|| "report-undo".into())
+            .tooltip(tip(lang.text("Use the rule again for every run"), p)),
+        );
+    }
+    out
+}
+
+fn figure_picker(state: &Report, picker: Picker, lang: Language, cx: &mut Context<Desktop>) -> Div {
+    let p = colors(cx);
+    let columns = picker == Picker::Columns;
+    let mut panel = col().bg(p.bg).rounded(px(10.)).p(px(12.));
+    for &(title, figures) in &GROUPS {
+        let mut group = wrap().child(note(lang.text(title), p).min_w(px(92.)));
+        let mut any = false;
+        for &figure in figures {
+            if !columns && !figure.is_comparable() {
+                continue;
+            }
+            any = true;
+            let selected = if columns {
+                state.columns.shows(figure)
+            } else {
+                state.rule.figure == figure
+            };
+            group = group.child(
+                button(
+                    ("report-pick", figure as usize),
+                    figure.translated_name(lang),
+                    selected,
+                    true,
+                    cx,
+                    move |s| {
+                        let state = &mut s.charts.report;
+                        if columns {
+                            state.columns.set(figure, !selected);
+                        } else {
+                            state.rule.figure = figure;
+                            state.picker = None;
+                        }
+                    },
+                )
+                .aria_selected(selected)
+                .debug_selector(move || format!("report-pick-{figure:?}"))
+                .tooltip(tip(lang.text(figure.hint()), p)),
+            );
+        }
+        if any {
+            panel = panel.child(group);
+        }
+    }
+    let mut footer = wrap();
+    if columns {
+        footer = footer.child(
+            button(
+                "report-defaults",
+                lang.text("Default columns"),
+                false,
+                true,
+                cx,
+                |s| {
+                    s.charts.report.columns = Columns::default();
+                },
+            )
+            .debug_selector(|| "report-defaults".into()),
+        );
+    }
+    panel.child(
+        footer.child(
+            button("report-done", lang.text("Done"), false, true, cx, |s| {
+                s.charts.report.picker = None
+            })
+            .debug_selector(|| "report-done".into()),
+        ),
     )
 }
 
-/// The width of a name in the table. egui remembers the layout of a text it needed in the last
-/// frame.
-fn name_width(ui: &Ui, name: &str) -> f32 {
-    let font = FontId::proportional(NAME_SIZE);
-    let ink = Color32::PLACEHOLDER;
-    let name = ui.painter().layout_no_wrap(name.to_owned(), font, ink);
-    name.size().x
-}
+const CELL: f32 = 100.;
+const LINE: f32 = 36.;
+const HEAD: f32 = 50.;
 
-/// The head of a column. A click on it sorts the runs.
-fn column_head(
-    ui: &Ui,
-    place: Rect,
+fn sort_button(
     key: Key,
-    title: &str,
-    unit: &str,
     sort: Option<Sort>,
-) -> Response {
-    let response = ui
-        .interact(place, ui.id().with(key), Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand);
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), title));
-
-    let (painter, pal) = (ui.painter(), colors(ui));
-    if response.has_focus() {
-        let focus = Stroke::new(1.0_f32, pal.trace);
-        painter.rect_stroke(place.shrink(3.0), 4, focus, StrokeKind::Inside);
+    sub: &str,
+    hint: &'static str,
+    lang: Language,
+    cx: &mut Context<Desktop>,
+) -> gpui::Stateful<Div> {
+    let p = colors(cx);
+    let (index, name) = match key {
+        Key::Name => (0, "Run"),
+        Key::Distance => (1, "vs. median"),
+        Key::Figure(figure) => (2 + figure as usize, figure.title()),
+    };
+    let name = lang.text(name);
+    let direction = sort
+        .filter(|s| s.key == key)
+        .map(|s| if s.descending { " ↓" } else { " ↑" });
+    let mut head = col()
+        .id(("report-sort", index))
+        .gap(px(1.))
+        .px(px(6.))
+        .h(px(HEAD))
+        .justify_center()
+        .rounded(px(6.))
+        .role(Role::Button)
+        .aria_label(lang.message("Sort by {} {}", [name.into(), sub.into()]))
+        .reachable(p)
+        .cursor_pointer()
+        .hover(move |h| h.bg(p.hover))
+        .child(
+            label(
+                format!("{name}{}", direction.unwrap_or_default()),
+                12.,
+                if direction.is_some() { p.blue } else { p.text },
+            )
+            .font_weight(FontWeight::SEMIBOLD)
+            .truncate(),
+        )
+        .debug_selector(move || format!("report-sort-{index}"))
+        .tooltip(tip(lang.text(hint), p))
+        .on_click(cx.listener(move |s, _, _, cx| {
+            s.charts.report.apply(Request::Sort(key));
+            cx.notify();
+        }));
+    if !sub.is_empty() {
+        head = head.child(note(sub.to_owned(), p).truncate());
     }
-    let sort = sort.filter(|sort| sort.key == key);
-    let color = if sort.is_some() {
-        pal.trace
-    } else if response.hovered() {
-        pal.text
-    } else {
-        pal.muted
-    };
-    // Heads stand like what is below them, names at the left and numbers at the right.
-    let is_name = key == Key::Name;
-    let (x, align) = if is_name {
-        (place.left(), Align2::LEFT_CENTER)
-    } else {
-        (place.right() - PAD, Align2::RIGHT_CENTER)
-    };
-    let y = if unit.is_empty() {
-        place.center().y
-    } else {
-        place.top() + 15.0
-    };
-    let title = painter.text(pos2(x, y), align, title, FontId::proportional(13.0), color);
-    let below = pos2(x, place.top() + 31.0);
-    painter.text(below, align, unit, FontId::proportional(11.0), pal.muted);
-    if let Some(sort) = sort {
-        let x = if is_name {
-            title.right() + 10.0
-        } else {
-            title.left() - 10.0
-        };
-        arrow(painter, pos2(x, title.center().y), sort.descending);
-    }
-    response
+    head.children(focus::mark(cx))
 }
 
-/// Points the way the numbers go from the top down.
-fn arrow(painter: &Painter, center: Pos2, down: bool) {
-    let tip = if down { 3.0 } else { -3.0 };
-    let corners = vec![
-        center + vec2(-4.0, -tip),
-        center + vec2(4.0, -tip),
-        center + vec2(0.0, tip),
-    ];
-    let color = for_painter(painter).trace;
-    painter.add(Shape::convex_polygon(corners, color, Stroke::NONE));
+fn tick(value: Toggled, p: Palette) -> Div {
+    let active = value != Toggled::False;
+    let glyph = match value {
+        Toggled::True => "✓",
+        Toggled::Mixed => "−",
+        Toggled::False => "",
+    };
+    row()
+        .size(px(17.))
+        .flex_none()
+        .justify_center()
+        .rounded(px(5.))
+        .border_1()
+        .border_color(if active { p.accent } else { p.muted })
+        .when(active, |cell| cell.bg(p.accent))
+        .child(label(glyph, 12., p.on_selected))
+}
+
+fn status(data: &Row, standing: Standing, p: Palette) -> (&'static str, Hsla) {
+    if !data.has_intervals() {
+        ("No data", p.gold)
+    } else if data.choice == Some(false) {
+        ("Excluded", p.muted)
+    } else if standing.outlier {
+        ("Outlier", p.red)
+    } else {
+        ("", p.text)
+    }
+}
+
+fn run_row(index: usize, p: Palette) -> Div {
+    row()
+        .gap(px(0.))
+        .h(px(LINE))
+        .flex_none()
+        .when(index % 2 == 1, |r| r.bg(p.bg))
+}
+
+fn total_row(p: Palette) -> Div {
+    row()
+        .gap(px(0.))
+        .h(px(LINE))
+        .flex_none()
+        .border_t_1()
+        .border_color(p.border)
+}
+
+fn numbers(tally: &Tally, figures: &[Figure], color: Hsla, line: Div) -> Div {
+    line.children(figures.iter().map(|figure| {
+        row()
+            .w(px(CELL))
+            .flex_none()
+            .justify_end()
+            .pr(px(8.))
+            .child(label(figure.text(tally), 13., color).truncate())
+    }))
+}
+
+/// The run identifiers and the median comparison stay pinned. The remaining
+/// columns share one horizontal scroll handle, including headers and totals.
+fn table(
+    state: &Report,
+    verdict: &Verdict,
+    timing: Timing,
+    lang: Language,
+    cx: &mut Context<Desktop>,
+) -> Div {
+    let p = colors(cx);
+    let coverage = Coverage::of(&state.rows, verdict);
+    let available = coverage.runs - coverage.without_intervals;
+    let all = available > 0 && coverage.included == available;
+    let value = if coverage.included > 0 && !all {
+        Toggled::Mixed
+    } else {
+        all.into()
+    };
+    let sort = state.sort();
+    let figures = state.columns.shown();
+
+    let choose = row()
+        .id("report-all")
+        .w(px(36.))
+        .h(px(HEAD))
+        .flex_none()
+        .justify_center()
+        .role(Role::CheckBox)
+        .aria_label(lang.text("Include every run"))
+        .aria_toggled(value)
+        .aria_disabled(available == 0)
+        .child(tick(value, p))
+        .debug_selector(|| "report-all".into())
+        .tooltip(tip(lang.text("Include every available run or none"), p))
+        .when(available > 0, |c| {
+            c.reachable(p)
+                .cursor_pointer()
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.charts.report.apply(Request::IncludeAll(!all));
+                    cx.notify();
+                }))
+        })
+        .children(focus::mark(cx));
+    let fixed_head = row()
+        .gap(px(0.))
+        .h(px(HEAD))
+        .flex_none()
+        .child(choose)
+        .child(
+            sort_button(Key::Name, sort, "", "Sort by run name", lang, cx)
+                .flex_1()
+                .min_w(px(0.)),
+        )
+        .child(
+            sort_button(
+                Key::Distance,
+                sort,
+                &state.rule.figure.translated_name(lang),
+                "Distance from the median of the runs you did not exclude",
+                lang,
+                cx,
+            )
+            .w(px(144.))
+            .flex_none(),
+        );
+    let mut fixed = col()
+        .gap(px(0.))
+        .w(px(376.))
+        .max_w(gpui::relative(0.62))
+        .flex_none()
+        .border_r_1()
+        .border_color(p.border)
+        .child(fixed_head);
+    let mut head = row().h(px(HEAD)).gap(px(0.)).flex_none();
+    for &figure in &figures {
+        head = head.child(
+            sort_button(
+                Key::Figure(figure),
+                sort,
+                lang.text(figure.unit()),
+                figure.hint(),
+                lang,
+                cx,
+            )
+            .w(px(CELL))
+            .flex_none()
+            .items_end(),
+        );
+    }
+    let mut values = col()
+        .gap(px(0.))
+        .w(px(CELL * figures.len() as f32))
+        .flex_none()
+        .child(head);
+    for (pos, index) in state.order(verdict).into_iter().enumerate() {
+        let data = &state.rows[index];
+        let standing = verdict.runs[index];
+        let ink = if standing.included { p.text } else { p.muted };
+        let (reason, color) = status(data, standing, p);
+        let details = describe(data, standing, verdict, state.rule, timing, lang);
+        let enabled = data.has_intervals();
+        let recording = data.recording;
+        let run = run_row(pos, p)
+            .id(("report-run", index))
+            .px(px(5.))
+            .gap(px(5.))
+            .role(Role::CheckBox)
+            .aria_label(data.name.clone())
+            .aria_description(details.clone())
+            .aria_toggled(standing.included.into())
+            .aria_disabled(!enabled)
+            .debug_selector(move || format!("report-run-{index}"))
+            .tooltip(tip(details, p))
+            .child(
+                label((index + 1).to_string(), 11., p.muted)
+                    .w(px(18.))
+                    .flex_none(),
+            )
+            .child(tick(standing.included.into(), p))
+            .child(
+                // The end of a name can be all that tells two recordings apart.
+                label(data.name.clone(), 13., ink)
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .line_clamp(2),
+            )
+            .child(
+                row()
+                    .w(px(132.))
+                    .flex_none()
+                    .justify_between()
+                    .child(label(lang.text(reason), 12., color))
+                    .child(label(signed_pct(standing.distance_pct), 12., color).truncate()),
+            )
+            .when(enabled, |r| {
+                r.reachable(p)
+                    .cursor_pointer()
+                    .hover(move |h| h.bg(p.hover))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let report = &mut s.charts.report;
+                        if report
+                            .rows
+                            .get(index)
+                            .is_some_and(|row| row.recording == recording)
+                        {
+                            report.apply(Request::Include(index, !standing.included));
+                            cx.notify();
+                        }
+                    }))
+            })
+            .children(focus::mark(cx));
+        fixed = fixed.child(run);
+        values = values.child(numbers(&data.tally, &figures, ink, run_row(pos, p)));
+    }
+    fixed = fixed.child(
+        total_row(p)
+            .justify_between()
+            .px(px(8.))
+            .child(label(lang.text("Included runs together"), 13., p.green).truncate())
+            .child(note(coverage.of_runs(lang), p)),
+    );
+    values = values.child(numbers(&state.together.1, &figures, p.green, total_row(p)));
+    let mut body = row().gap(px(0.)).w_full().items_start().child(fixed);
+    if figures.is_empty() {
+        return body
+            .child(note(lang.text("Select metrics in Columns to show them here."), p).p(px(12.)));
+    }
+    focus::area(&state.scroll, cx);
+    body = body.child(
+        div()
+            .id("report-table")
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_x_scroll()
+            .track_scroll(&state.scroll)
+            .child(values),
+    );
+    let mut content = col().gap(px(6.)).w_full().child(body);
+    if figures.len() > 1 && state.scroll.bounds().size.width < px(CELL * figures.len() as f32) {
+        let mut controls = row()
+            .justify_end()
+            .child(note(lang.text("Scroll columns"), p));
+        for (id, caption, dir) in [("report-prev", "←", 1.), ("report-next", "→", -1.)] {
+            let handle = state.scroll.clone();
+            controls = controls.child(
+                button(id, caption, false, true, cx, move |_| {
+                    let x =
+                        (handle.offset().x + px(dir * CELL)).clamp(-handle.max_offset().x, px(0.));
+                    handle.set_offset(gpui::point(x, px(0.)));
+                })
+                .debug_selector(move || id.into())
+                .aria_label(if dir > 0. {
+                    lang.text("Previous column")
+                } else {
+                    lang.text("Next column")
+                }),
+            );
+        }
+        content = content.child(controls);
+    }
+    content
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::palette::{DARK, LIGHT, for_context};
-    use egui::{
-        CentralPanel, Context, Event, FullOutput, Modifiers, OutputCommand, PointerButton,
-        RawInput, TextStyle, Theme,
-    };
+    use crate::desktop::Appearance;
 
     /// A run whose frames all take the same time.
     fn steady(frames: usize, ms: f64) -> Run {
@@ -1869,7 +2021,13 @@ mod tests {
 
         assert!(found.split && found.runs.iter().all(|run| run.outlier));
         assert_eq!(found.included(), [0, 1, 2, 3]);
-        let notes = notes(&DARK, &report.rows, &found, report.rule, Timing::Present);
+        let notes = notes(
+            &Palette::new(Appearance::Dark),
+            &report.rows,
+            &found,
+            report.rule,
+            Timing::Present,
+        );
         assert!(
             notes[0]
                 .1
@@ -2061,7 +2219,7 @@ mod tests {
             }
         );
         assert_eq!(
-            coverage.text(Timing::Present),
+            coverage.text(Timing::Present, Language::English),
             "3 of 6 runs with 300 of 500 present intervals. \
              3 omitted: 1 outlier, 1 by hand, 1 without present intervals."
         );
@@ -2286,7 +2444,13 @@ mod tests {
         }
         let found = |runs: &[Run], timing: Timing| -> Vec<String> {
             let report = measured(&named(runs), timing);
-            let notes = notes(&DARK, &report.rows, &verdict(&report), report.rule, timing);
+            let notes = notes(
+                &Palette::new(Appearance::Dark),
+                &report.rows,
+                &verdict(&report),
+                report.rule,
+                timing,
+            );
             notes.into_iter().map(|(_, note)| note).collect()
         };
         assert!(found(&runs, Timing::Present).is_empty());
@@ -2333,16 +2497,16 @@ mod tests {
         }
         let row = |timing| Row::new(0, "Game", &run, timing);
         assert_eq!(
-            row(Timing::Present).counted(Timing::Present),
+            row(Timing::Present).counted(Timing::Present, Language::English),
             "6 frames, 6 valid present intervals"
         );
         assert_eq!(
-            row(Timing::Application).counted(Timing::Application),
+            row(Timing::Application).counted(Timing::Application, Language::English),
             "6 frames, 2 valid application intervals, 1 without one, \
              3 not known as rendered by the game"
         );
         assert_eq!(
-            row(Timing::Display).counted(Timing::Display),
+            row(Timing::Display).counted(Timing::Display, Language::English),
             "6 frames, none with a valid display interval"
         );
 
@@ -2354,240 +2518,264 @@ mod tests {
             &verdict,
             report.rule,
             Timing::Present,
+            Language::English,
         );
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[2], "P1: 20.00 % below the median of 100.0 FPS");
         assert_eq!(lines[3], "Outlier, left out");
     }
 
-    /// The panel without a window, in the spacing of the desktop.
-    struct Stage {
-        ctx: Context,
-        time_s: f64,
-        width: f32,
-        report: Report,
-    }
-
-    impl Stage {
-        fn new(width: f32) -> Self {
-            let ctx = Context::default();
-            ctx.all_styles_mut(|style| {
-                style.spacing.item_spacing = vec2(9.0, 10.0);
-                style.spacing.interact_size = vec2(36.0, 28.0);
-                style.spacing.button_padding = vec2(12.0, 6.0);
-                for text in [TextStyle::Body, TextStyle::Button] {
-                    style.text_styles.insert(text, FontId::proportional(14.0));
-                }
-            });
-            Self {
-                ctx,
-                time_s: 1.0,
-                width,
-                report: Report::default(),
-            }
-        }
-
-        /// Shows the panel once. Fails if it needs more room than it was given.
-        fn frame(
-            &mut self,
-            runs: &[(&str, &Run)],
-            events: Vec<Event>,
-        ) -> (FullOutput, Option<Vec<usize>>) {
-            self.time_s += 1.0 / 60.0;
-            let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 3000.0))),
-                time: Some(self.time_s),
-                events,
-                ..RawInput::default()
-            };
-            let width = self.width;
-            let report = &mut self.report;
-            let mut combined = None;
-            let output = self.ctx.run(input, |ctx| {
-                CentralPanel::default()
-                    .frame(egui::Frame::NONE)
-                    .show(ctx, |ui| {
-                        ui.allocate_ui(vec2(width, 100.0), |ui| {
-                            let asked = show(ui, report, runs, Timing::Present, 1);
-                            combined = combined.take().or(asked);
-                            let used = ui.min_rect().width();
-                            assert!(used <= width + 0.5, "{used} instead of {width}");
-                        });
-                    });
-            });
-            (output, combined)
-        }
-
-        /// Presses and releases the primary button on a text.
-        fn click(&mut self, runs: &[(&str, &Run)], text: &str) -> (FullOutput, Option<Vec<usize>>) {
-            let (output, _) = self.frame(runs, vec![]);
-            let place = output
-                .shapes
-                .iter()
-                .find_map(|clipped| match &clipped.shape {
-                    Shape::Text(drawn) if drawn.galley.text() == text => {
-                        Some(drawn.visual_bounding_rect().center())
-                    }
-                    _ => None,
-                });
-            let pos = place.unwrap_or_else(|| panic!("{text} is not on the panel"));
-            let button = |pressed| Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            };
-            let (output, asked) = self.frame(runs, vec![Event::PointerMoved(pos), button(true)]);
-            assert!(output.platform_output.commands.is_empty() && asked.is_none());
-            self.frame(runs, vec![button(false)])
-        }
-    }
-
-    #[test]
-    fn any_number_of_runs_fits_and_nothing_happens_by_itself() {
-        let long = "A recording with a name that is much too long for its column ".repeat(4);
-        let runs: Vec<Run> = (0..32)
-            .map(|index| steady(50, 10.0 + f64::from(index)))
-            .collect();
-        for width in [660.0, 702.0, 1040.0] {
-            for count in [0, 1, 32] {
-                let list: Vec<(&str, &Run)> = runs[..count]
-                    .iter()
-                    .map(|run| (long.as_str(), run))
-                    .collect();
-                let mut stage = Stage::new(width);
-                for _ in 0..3 {
-                    let (output, asked) = stage.frame(&list, vec![]);
-                    assert!(!output.shapes.is_empty());
-                    assert!(output.platform_output.commands.is_empty() && asked.is_none());
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn every_text_follows_the_theme() {
-        // One outlier, and a note about the copies.
-        let runs = [100.0, 100.0, 100.0, 80.0].map(|fps| steady(100, 1000.0 / fps));
-        let list = named(&runs);
-        let mut stage = Stage::new(900.0);
-        for (theme, on_button) in [(Theme::Dark, DARK.base), (Theme::Light, LIGHT.deep)] {
-            stage.ctx.set_theme(theme);
-            let pal = for_context(&stage.ctx);
-            let (output, _) = stage.frame(&list, vec![]);
-            let texts = output
-                .shapes
-                .iter()
-                .filter_map(|clipped| match &clipped.shape {
-                    // Debug builds of egui mark uneven layouts with a text of their own.
-                    Shape::Text(text) if text.galley.text() != "Unaligned" => Some(&text.galley),
-                    _ => None,
-                });
-            let inks: Vec<Color32> = texts
-                .flat_map(|galley| {
-                    galley
-                        .job
-                        .sections
-                        .iter()
-                        .map(|section| section.format.color)
-                })
-                .collect();
-            let own = [
-                pal.text,
-                pal.muted,
-                pal.alternate,
-                pal.gold,
-                pal.red,
-                on_button,
-            ];
-            assert!(
-                own.iter().all(|ink| inks.contains(ink)),
-                "{theme:?}: {inks:?}"
-            );
-            // The controls of egui and the options bring their own ink.
-            let is_known = |ink: &Color32| own.contains(ink) || *ink == Color32::PLACEHOLDER;
-            assert!(inks.iter().all(is_known), "{theme:?}: {inks:?}");
-        }
-    }
-
-    #[test]
-    fn a_name_is_only_cut_when_it_has_to_be() {
-        let run = steady(100, 10.0);
-        let long = "A recording with a name that is too long ".repeat(3);
-        let long = printable(&long);
-        let mut stage = Stage::new(900.0);
-        for (name, is_cut) in [("Harbor flythrough / 1", false), (long.as_str(), true)] {
-            stage.report = Report::default();
-            let (output, _) = stage.frame(&[(name, &run)], vec![]);
-            let cut = output
-                .shapes
-                .iter()
-                .find_map(|clipped| match &clipped.shape {
-                    Shape::Text(drawn) if drawn.galley.text() == name => Some(drawn.galley.elided),
-                    _ => None,
-                });
-            assert_eq!(cut, Some(is_cut), "{name}");
-        }
-    }
-
-    #[test]
-    fn only_a_click_copies_the_table() {
-        let runs = [steady(300, 10.0), steady(100, 40.0)];
-        let list = named(&runs);
-        let mut stage = Stage::new(900.0);
-
-        let (output, asked) = stage.click(&list, "Copy table");
-
-        let table = stage.report.tsv(&verdict(&stage.report), Timing::Present);
-        assert_eq!(
-            output.platform_output.commands,
-            [OutputCommand::CopyText(table)]
-        );
-        assert_eq!(asked, None);
-        let (output, _) = stage.frame(&list, vec![]);
-        assert!(output.platform_output.commands.is_empty());
+    fn parts(runs: &[Run]) -> Vec<Part> {
+        let session = Arc::new(Session {
+            runs: runs.to_vec(),
+            ..Default::default()
+        });
+        (0..runs.len()).map(|i| (Arc::clone(&session), i)).collect()
     }
 
     #[test]
     fn a_combined_record_gets_the_included_runs_in_the_order_of_the_list() {
-        let runs = [steady(100, 20.0), steady(100, 10.0), steady(100, 15.0)];
-        let list = named(&runs);
-        let mut stage = Stage::new(900.0);
-        let button = "Create combined record";
-        stage.report.sort = next_sort(None, Key::Figure(Figure::Average));
-        assert_eq!(stage.click(&list, button).1, Some(vec![0, 1, 2]));
-
-        // The box of a run has its name.
-        stage.click(&list, "B");
-        assert_eq!(stage.click(&list, button).1, Some(vec![0, 2]));
-        // One run is nothing to combine.
-        stage.click(&list, "C");
-        assert_eq!(stage.click(&list, button).1, None);
-        stage.click(&list, "B");
-        assert_eq!(stage.click(&list, button).1, Some(vec![0, 1]));
+        let runs = [steady(100, 20.), steady(100, 10.), steady(100, 15.)];
+        let sources = parts(&runs);
+        let mut state = measured(&named(&runs), Timing::Present);
+        state.apply(Request::Sort(Key::Figure(Figure::Average)));
+        let selected = |s: &Report| {
+            combined(&verdict(s), &sources)
+                .map(|chosen| chosen.into_iter().map(|(_, i)| i).collect::<Vec<_>>())
+        };
+        assert_eq!(state.order(&verdict(&state)), [1, 2, 0]);
+        assert_eq!(selected(&state), Some(vec![0, 1, 2]));
+        state.apply(Request::Include(1, false));
+        assert_eq!(selected(&state), Some(vec![0, 2]));
+        state.apply(Request::Include(2, false));
+        assert_eq!(selected(&state), None);
+        state.apply(Request::Include(1, true));
+        assert_eq!(selected(&state), Some(vec![0, 1]));
+        assert!(combined(&verdict(&state), &sources[1..]).is_none());
+        let mut invalid = sources;
+        invalid[0].1 = usize::MAX;
+        assert!(combined(&verdict(&state), &invalid).is_none());
     }
 
     #[test]
-    fn controls_change_the_rule_and_the_order() {
-        let runs = [100.0, 100.0, 100.0, 80.0].map(|fps| steady(100, 1000.0 / fps));
-        let list = named(&runs);
-        let mut stage = Stage::new(900.0);
-        stage.click(&list, "Leave out");
-        assert_eq!(included(&stage.report), [0, 1, 2]);
-        stage.click(&list, "D");
-        assert_eq!(included(&stage.report), [0, 1, 2, 3]);
-        stage.click(&list, "Undo choices");
-        assert_eq!(included(&stage.report), [0, 1, 2]);
-        stage.click(&list, "Mark only");
-        assert_eq!(included(&stage.report), [0, 1, 2, 3]);
+    fn threshold_commits_are_bounded_and_accept_decimal_commas() {
+        let mut state = Report::default();
+        assert!(state.set_limit(" 1,25 %"));
+        assert_eq!(state.rule.limit_pct, 1.3);
+        for malformed in ["", "1.2.3", "infinite", "NaN", "inf", "1e999"] {
+            assert!(!state.set_limit(malformed));
+            assert_eq!(state.rule.limit_pct, 1.3);
+        }
+        assert!(state.set_limit("0"));
+        assert_eq!(state.rule.limit_pct, 0.1);
+        assert!(state.set_limit("900"));
+        assert_eq!(state.rule.limit_pct, 100.);
+    }
 
-        stage.click(&list, "vs. median");
-        let highest_first = Sort {
-            key: Key::Distance,
-            descending: true,
+    #[test]
+    fn outliers_and_omissions_use_the_active_theme() {
+        let runs = [100., 100., 100., 80.].map(|fps| steady(100, 1000. / fps));
+        let mut state = measured(&named(&runs), Timing::Present);
+        for mode in [Appearance::Dark, Appearance::Light] {
+            let p = Palette::new(mode);
+            let found = verdict(&state);
+            assert_eq!(status(&state.rows[0], found.runs[0], p), ("", p.text));
+            assert_eq!(status(&state.rows[3], found.runs[3], p), ("Outlier", p.red));
+            assert!(
+                notes(&p, &state.rows, &found, state.rule, Timing::Present)
+                    .iter()
+                    .any(|(ink, _)| *ink == p.gold)
+            );
+            state.choose(3, false);
+            assert_eq!(
+                status(&state.rows[3], verdict(&state).runs[3], p),
+                ("Excluded", p.muted)
+            );
+            state.forget_choices();
+            let missing = Row::new(0, "Empty", &Run::default(), Timing::Display);
+            assert_eq!(
+                status(&missing, Standing::default(), p),
+                ("No data", p.gold)
+            );
+        }
+    }
+
+    #[test]
+    fn truncating_the_name_cell_does_not_shorten_its_tooltip_or_copy() {
+        let run = steady(100, 10.);
+        let long = "A recording with a name that is too long ".repeat(3);
+        for name in ["Harbor flythrough / 1", long.as_str()] {
+            let state = measured(&[(name, &run)], Timing::Present);
+            let found = verdict(&state);
+            let full = printable(name);
+            assert_eq!(state.rows[0].name, full);
+            assert_eq!(
+                describe(
+                    &state.rows[0],
+                    found.runs[0],
+                    &found,
+                    state.rule,
+                    Timing::Present,
+                    Language::English,
+                )
+                .lines()
+                .next(),
+                Some(full.as_str())
+            );
+            assert!(state.tsv(&found, Timing::Present).contains(&full));
+        }
+    }
+
+    #[gpui::test]
+    fn creating_the_report_for_any_number_of_runs_is_inert(cx: &mut gpui::TestAppContext) {
+        let app = cx.new(|_| Desktop::default());
+        let runs: Vec<_> = (0..32).map(|i| steady(50, 10. + f64::from(i))).collect();
+        let sources = parts(&runs);
+        let long = "A long recording name ".repeat(10);
+        let list: Vec<_> = runs.iter().map(|r| (long.as_str(), r)).collect();
+        app.update(cx, |s, cx| {
+            for mode in [Appearance::Dark, Appearance::Light] {
+                begin_frame(Palette::new(mode), cx);
+                for n in [0, 1, 32] {
+                    for picker in [None, Some(Picker::Columns), Some(Picker::Outliers)] {
+                        s.charts.report.picker = picker;
+                        let _ = show(
+                            &mut s.charts.report,
+                            &list[..n],
+                            Timing::Present,
+                            n as u64,
+                            &sources[..n],
+                            s.prefs.language,
+                            cx,
+                        );
+                        assert_eq!(s.charts.report.rows.len(), n);
+                        assert!(!s.jobs.busy());
+                        assert!(cx.read_clipboard(gpui::ClipboardKind::Standard).is_none());
+                    }
+                }
+            }
+        });
+    }
+
+    // GPUI uses a test window and an in-memory clipboard. DirectWrite supplies
+    // text metrics to exercise the actual native layout and event handlers.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn native_controls_change_the_same_report_that_is_copied_and_combined() {
+        use gpui::{Entity, Modifiers, TestAppContext, Window, size};
+        struct Panel(Entity<Desktop>, Vec<Part>);
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let names = [
+                    "A",
+                    "B",
+                    "C",
+                    "A long name that must leave room for the median column",
+                ];
+                let list: Vec<_> = names
+                    .into_iter()
+                    .zip(self.1.iter().map(|(s, i)| &s.runs[*i]))
+                    .collect();
+                self.0.update(cx, |s, cx| {
+                    begin_frame(Palette::new(s.prefs.appearance), cx);
+                    show(
+                        &mut s.charts.report,
+                        &list,
+                        Timing::Present,
+                        1,
+                        &self.1,
+                        s.prefs.language,
+                        cx,
+                    )
+                })
+            }
+        }
+        let mut test = TestAppContext::builder()
+            .with_seed(0)
+            .with_text_system(
+                gpui_platform_windows::text_system().expect("DirectWrite initialization"),
+            )
+            .build();
+        let app = test.new(|_| Desktop::default());
+        let view = app.clone();
+        let sources = parts(&[100., 100., 100., 80.].map(|fps| steady(100, 1000. / fps)));
+        let (_, mut window) = test.add_window_view(move |_, cx| {
+            cx.observe(&view, |_, _, cx| cx.notify()).detach();
+            Panel(view, sources)
+        });
+        for width in [660., 702., 1040.] {
+            window.simulate_resize(size(px(width), px(2400.)));
+            test.run_until_parked_with_frame();
+            for id in [
+                "report-copy",
+                "report-merge",
+                "report-run-3",
+                "report-sort-1",
+            ] {
+                let bounds = window.debug_bounds(id).expect(id);
+                assert!(
+                    bounds.left() >= px(0.) && bounds.right() <= px(width),
+                    "{id}: {bounds:?}"
+                );
+            }
+        }
+        let mut click = |id: &'static str| {
+            let at = window.debug_bounds(id).expect(id).center();
+            window.simulate_mouse_move(at, None, Modifiers::none());
+            window.simulate_click(at, Modifiers::none());
+            test.run_until_parked_with_frame();
         };
-        assert_eq!(stage.report.sort, Some(highest_first));
-        stage.click(&list, "1,5");
-        assert!(stage.report.decimal_comma);
+        let selection = || app.read_with(&test, |s, _| included(&s.charts.report));
+        click("report-columns");
+        click("report-pick-Latency");
+        assert!(app.read_with(&test, |s, _| s.charts.report.columns.shows(Figure::Latency)));
+        click("report-defaults");
+        assert!(!app.read_with(&test, |s, _| s.charts.report.columns.shows(Figure::Latency)));
+        click("report-done");
+        click("report-rule");
+        click("report-pick-Average");
+        assert_eq!(
+            app.read_with(&test, |s, _| s.charts.report.rule.figure),
+            Figure::Average
+        );
+        click("report-policy-true");
+        assert_eq!(selection(), [0, 1, 2]);
+        click("report-run-3");
+        assert_eq!(selection(), [0, 1, 2, 3]);
+        click("report-undo");
+        assert_eq!(selection(), [0, 1, 2]);
+        click("report-policy-false");
+        click("report-sort-1");
+        click("report-decimal-1,5");
+        assert_eq!(selection(), [0, 1, 2, 3]);
+        test.update(|cx| assert!(cx.read_clipboard(gpui::ClipboardKind::Standard).is_none()));
+        click("report-copy");
+        app.read_with(&test, |s, cx| {
+            let state = &s.charts.report;
+            assert!(state.decimal_comma);
+            assert_eq!(
+                state.sort(),
+                Some(Sort {
+                    key: Key::Distance,
+                    descending: true
+                })
+            );
+            assert_eq!(
+                cx.read_clipboard(gpui::ClipboardKind::Standard)
+                    .and_then(|item| item.text()),
+                Some(state.tsv(&verdict(state), Timing::Present))
+            );
+            assert!(!s.jobs.busy());
+        });
+        click("report-all");
+        assert!(selection().is_empty());
+        click("report-merge");
+        assert!(!app.read_with(&test, |s, _| s.jobs.busy()));
+        click("report-run-0");
+        click("report-run-2");
+        click("report-merge");
+        assert!(app.read_with(&test, |s, _| s.jobs.busy()));
+        test.quit();
+        test.run_until_parked();
     }
 }

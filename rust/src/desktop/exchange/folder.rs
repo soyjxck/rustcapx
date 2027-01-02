@@ -36,136 +36,246 @@ pub(super) fn create(root: &Path) -> Result<(Listing, bool)> {
     check(root)
 }
 
+const NO_ONEDRIVE: &str = "No local OneDrive path was supplied by the client. Choose its synced folder manually or use a local folder.";
+
 /// Use only a path supplied by the installed client. Never guess from a profile
 /// name, search drives or fall back to the current directory. This is a hint,
 /// not proof of account ownership, connectivity or even an existing directory.
-#[cfg(any(windows, test))]
-fn onedrive(get: impl Fn(&'static str) -> Option<std::ffi::OsString>) -> Result<PathBuf> {
+fn onedrive(
+    get: impl Fn(&'static str) -> Option<std::ffi::OsString>,
+) -> Result<PathBuf, &'static str> {
     ["OneDriveConsumer", "OneDrive"]
         .into_iter()
         .filter_map(get)
         .map(PathBuf::from)
         .find(|path| path.is_absolute() && path.file_name().is_some())
-        .ok_or_else(|| anyhow::anyhow!(
-            "No local OneDrive path was supplied by the client. Choose its synced folder manually or use a local folder."
-        ))
+        .ok_or(NO_ONEDRIVE)
 }
 
 impl Desktop {
-    pub(super) fn exchange_folder(&mut self, ui: &mut Ui) {
-        let pal = colors(ui);
-        let idle = self.can_exchange();
-        ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            section(ui, "Personal cloud");
-            badge(ui, "Manual · this session", pal.neutral);
-            if self.live.busy() {
-                badge(ui, "Paused during capture or replay", pal.gold);
+    pub(super) fn refresh_exchange(&mut self) {
+        if self.page == Page::Exchange
+            && self.can_exchange()
+            && let Some(request) = self.exchange.begin_check()
+        {
+            self.jobs.push(Job::Exchange(request));
+        }
+    }
+
+    fn create_exchange_folder(&mut self) {
+        if self.page == Page::Exchange
+            && self.can_exchange()
+            && let Some(request) = self.exchange.begin_create()
+        {
+            self.jobs.push(Job::Exchange(request));
+        }
+    }
+
+    fn suggest_onedrive(&mut self) {
+        if !self.can_exchange() {
+            return;
+        }
+        match onedrive(std::env::var_os) {
+            Ok(path) => self.exchange.select_folder(path),
+            Err(reason) => {
+                self.exchange.forget();
+                self.fail(anyhow::anyhow!(self.prefs.language.text(reason)));
             }
+        }
+    }
+
+    fn choose_exchange_folder(&mut self, cx: &mut Context<Self>) {
+        if !self.can_exchange() {
+            return;
+        }
+        self.pick(crate::platform::Pick::Folder, cx, |app, path| {
+            app.exchange.select_folder(path);
         });
-        small(
-            ui,
-            "Choose your sync app’s local folder or an offline folder. Anyone with access can read copies. RustCapX never signs in, watches folders or confirms cloud delivery.",
-        );
-        ui.horizontal_wrapped(|ui| {
+    }
+
+    fn exchange_folder_controls(&self, cx: &mut Context<Self>) -> Div {
+        let lang = self.prefs.language;
+        let idle = self.can_exchange();
+        let mut actions = row().flex_wrap();
+        #[cfg(windows)]
+        {
+            actions = actions
+                .child(button(
+                    "exchange-onedrive",
+                    lang.text("Use OneDrive"),
+                    false,
+                    idle,
+                    cx,
+                    Self::suggest_onedrive,
+                ))
+                .child(button_with_context(
+                    "exchange-browse",
+                    lang.text("Choose synced or local folder…"),
+                    false,
+                    idle,
+                    cx,
+                    Self::choose_exchange_folder,
+                ));
+        }
+        if self.exchange.folder.is_some() {
+            actions = actions.child(button(
+                "exchange-forget", lang.text("Forget folder"), false, idle, cx,
+                |app| {
+                    if app.can_exchange() {
+                        app.exchange.forget();
+                        app.inform(app.prefs.language.text("Cleared this session’s path, preview, IDs and list. Existing files stay in place."));
+                    }
+                },
+            ));
+        }
+        actions
+    }
+
+    pub(super) fn exchange_folder(&self, cx: &mut Context<Self>) -> Div {
+        let lang = self.prefs.language;
+        let p = colors(cx);
+        let idle = self.can_exchange();
+        let mut header = row()
+            .flex_wrap()
+            .child(heading(lang.text("Personal cloud"), p))
+            .child(label(lang.text("Manual · this session"), 13., p.muted));
+        if self.live.busy() {
+            header = header.child(label(
+                lang.text("Paused during capture or replay"),
+                13.,
+                p.gold,
+            ));
+        }
+        let mut panel = card(p)
+            .child(header)
+            .child(label(
+                lang.text("Choose your sync app’s local folder or an offline folder. Anyone with access can read copies. RustCapX never signs in, watches folders or confirms cloud delivery."),
+                13., p.muted,
+            ))
+            .child(self.exchange_folder_controls(cx))
+            .child(row().child(fold(
+                "exchange-setup",
+                lang.text("Set up another computer or work offline"),
+                self.exchange.show_setup,
+                cx,
+                |app| app.exchange.show_setup = !app.exchange.show_setup,
+            )));
+        if self.exchange.show_setup {
+            let mut help = col().gap(px(6.)).p(px(12.)).rounded_md().bg(p.tile);
             #[cfg(windows)]
             {
-                if ui.add_enabled(idle, secondary("Use OneDrive"))
-                    .on_hover_text("Suggest %OneDriveConsumer% or %OneDrive% from the installed client. Check the account and path before continuing.")
-                    .clicked()
-                {
-                    match onedrive(std::env::var_os) {
-                        Ok(path) => self.exchange.select_folder(path),
-                        Err(error) => {
-                            self.exchange.forget();
-                            self.fail(error);
-                        }
-                    }
-                }
-                if ui.add_enabled(idle, secondary("Choose synced or local folder…")).clicked() {
-                    match self.picker(crate::platform::select_folder) {
-                        Ok(Some(path)) => self.exchange.select_folder(path),
-                        Ok(None) => {}
-                        Err(error) => self.fail(error),
-                    }
-                }
+                help = help.child(label(
+                    lang.text("Use OneDrive suggests the local path supplied by %OneDriveConsumer% or %OneDrive%. Verify the account and path before continuing."),
+                    13., p.text,
+                ));
             }
-            #[cfg(not(windows))]
-            {
-                ui.add_enabled(idle, field(&mut self.exchange.manual_path)
-                    .hint_text("Absolute path to a local or synced folder")
-                    .desired_width(330.));
-                if ui.add_enabled(idle && !self.exchange.manual_path.is_empty(), secondary("Use folder")).clicked() {
-                    let path = PathBuf::from(&self.exchange.manual_path);
-                    self.exchange.select_folder(path);
-                }
+            for line in [
+                "On the first computer, check the destination and preview one run. You can create RustCapX-Share empty or with the first copy. Your sync app controls permissions and transfer.",
+                "On another computer, choose the same synced parent or RustCapX-Share itself. Keep it available offline, refresh the list and paste the record ID. The ID grants no access.",
+                "For a previous RustCap inbox, choose RustCap-Share itself. This keeps its original filenames and summary format.",
+                "For offline use, choose an unsynced local folder and copy RustCapX-Share yourself. Avoid virtual drives that fetch files on read. Only Windows reports supported online-only files.",
+            ] {
+                help = help.child(label(lang.text(line), 13., p.text));
             }
-            if self.exchange.folder.is_some() && ui.add_enabled(idle, secondary("Forget folder")).on_hover_text("Clear this session’s path, preview, IDs and list. Existing files stay in place.").clicked() {
-                self.exchange.forget();
-            }
-        });
-        ui.collapsing("Set up another computer or work offline", |ui| {
-            small(ui, "On the first computer, check the destination and preview one run. You can create RustCapX-Share empty or with the first copy. Your sync app controls permissions and transfer.");
-            small(ui, "On another computer, choose the same synced parent or RustCapX-Share itself. Keep it available offline, refresh the list and paste the record ID. The ID grants no access.");
-            small(ui, "For a previous RustCap inbox, choose RustCap-Share itself. This keeps its original filenames and summary format.");
-            small(ui, "For offline use, choose an unsynced local folder and copy RustCapX-Share yourself. Avoid virtual drives that fetch files on read. Only Windows reports supported online-only files.");
-        });
+            panel = panel.child(help);
+        }
         let Some(root) = &self.exchange.folder else {
-            return;
+            return panel;
         };
         let destination = SyncFolder::destination(root);
-        ui.separator();
-        ui.label(
-            egui::RichText::new(destination.display().to_string())
-                .monospace()
-                .strong(),
-        );
-        let mut refresh = false;
-        let mut create = false;
-        ui.horizontal_wrapped(|ui| {
-            let label = if self.exchange.status.usable() { "Refresh list" } else { "Check folder & list" };
-            refresh = ui.add_enabled(idle, action(ui, label)).clicked();
-            match &self.exchange.status {
-                Status::Unchecked => {
-                    small(ui, "Check the account, path and permissions. Listing reads names, dates and sizes only.");
-                }
-                Status::Checked { exists, at } => {
-                    if *exists {
-                        badge(ui, "Found locally", pal.trace);
-                    } else {
-                        badge(ui, "New folder", pal.neutral);
-                        create = ui.add_enabled(idle, secondary("Create empty folder"))
-                            .on_hover_text("Create only RustCapX-Share. You can also wait until the first approved write.")
-                            .clicked();
-                    }
-                    small(ui, format!("Last checked {at}"));
-                }
-                Status::Written => { small(ui, "Local copy confirmed. Refresh to see current files."); }
-                Status::Unavailable(_) => badge(ui, "Unavailable", pal.gold),
+        panel = panel.child(label(destination.display().to_string(), 14., p.text));
+        let title = if self.exchange.status.usable() {
+            lang.text("Refresh list")
+        } else {
+            lang.text("Check folder & list")
+        };
+        let mut actions = row().flex_wrap().child(button(
+            "exchange-check",
+            title,
+            true,
+            idle,
+            cx,
+            Self::refresh_exchange,
+        ));
+        match &self.exchange.status {
+            Status::Unchecked => {
+                actions = actions.child(label(
+                    lang.text("Check the account, path and permissions. Listing reads names, dates and sizes only."),
+                    13., p.muted,
+                ));
             }
-        });
-        if let Status::Unavailable(reason) = &self.exchange.status {
-            ui.colored_label(pal.gold, reason);
-            small(
-                ui,
-                "Check the selected location and offline availability, then retry or choose another folder.",
-            );
+            Status::Checked { exists, at } => {
+                if *exists {
+                    actions = actions.child(label(lang.text("Found locally"), 13., p.green));
+                } else {
+                    actions = actions
+                        .child(label(lang.text("New folder"), 13., p.muted))
+                        .child(button(
+                            "exchange-create",
+                            lang.text("Create empty folder"),
+                            false,
+                            idle,
+                            cx,
+                            Self::create_exchange_folder,
+                        ));
+                }
+                actions = actions.child(label(
+                    lang.message("Last checked {}", [at.clone()]),
+                    13.,
+                    p.muted,
+                ));
+            }
+            Status::Written => {
+                actions = actions.child(label(
+                    lang.text("Local copy confirmed. Refresh to see current files."),
+                    13.,
+                    p.green,
+                ));
+            }
+            Status::Unavailable(_) => {
+                actions = actions.child(label(lang.text("Unavailable"), 13., p.gold));
+            }
         }
-        if refresh && let Some(request) = self.exchange.begin_check() {
-            self.jobs.push(Job::Exchange(request));
-        }
-        if create && let Some(request) = self.exchange.begin_create() {
-            self.jobs.push(Job::Exchange(request));
+        panel = panel.child(actions);
+        match &self.exchange.status {
+            Status::Unavailable(reason) => {
+                panel = panel
+                    .child(label(reason, 13., p.gold))
+                    .child(label(
+                        lang.text("Check the selected location and offline availability, then retry or choose another folder."),
+                        13., p.muted,
+                    ));
+            }
+            Status::Checked { exists: false, .. } => {
+                panel = panel.child(label(
+                    lang.text(
+                        "Create the empty folder now or wait until the first approved write.",
+                    ),
+                    13.,
+                    p.muted,
+                ));
+            }
+            _ => {}
         }
         if let Some(item) = &self.exchange.last_copy {
-            ui.horizontal_wrapped(|ui| {
-                small(
-                    ui,
-                    format!("Last saved {} · {} bytes", item.kind.label(), item.bytes),
-                );
-                inbox::copy_id(ui, &item.id);
-            });
+            panel = panel.child(
+                row()
+                    .flex_wrap()
+                    .child(label(
+                        lang.message(
+                            "Last saved {} · {} bytes",
+                            [
+                                lang.text(item.kind.label()).to_owned(),
+                                item.bytes.to_string(),
+                            ],
+                        ),
+                        13.,
+                        p.muted,
+                    ))
+                    .child(inbox::copy_id("exchange-saved-id", &item.id, lang, cx)),
+            );
         }
+        panel
     }
 }
 

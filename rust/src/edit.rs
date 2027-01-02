@@ -52,6 +52,8 @@
 //!
 //! - A line that starts with "Run 2: " or "Runs 1-3: " is about these runs, in the warnings as well
 //!   as in the comment. Its numbers are counted anew. A line without a number is about all runs.
+//!   A warning can name times and counts of the whole run, so that of a part says that it is from
+//!   before the cut ([`extract_parts`]).
 //! - A group remembers the record of every run in its [`SOURCES`], also through groups of groups.
 //!   Its own comment, date, devices and metadata follow from those of its sources, so they are
 //!   derived anew from the ones that are left.
@@ -63,20 +65,26 @@ use crate::model::{Metadata, Run, Sample, SensorTrack, Session, Window};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, NaiveDateTime};
 use provenance::{Record, gather, names};
-use remarks::{different, relabel, repeated, warnings_about};
+use remarks::{before_cut, different, relabel, repeated, warnings_about};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 
+mod origin;
 mod provenance;
 mod remarks;
 mod summary;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use origin::{Origin, origins};
 pub use provenance::extract;
+pub(crate) use provenance::{project, shorten_sources, source_title};
 #[cfg(feature = "desktop")]
-pub(crate) use provenance::set_comment;
-pub(crate) use provenance::{project, source_title};
+pub(crate) use provenance::{set_comment, source_text};
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) use remarks::BEFORE_CUT;
+pub(crate) use remarks::warnings_in_place;
 pub use summary::{
     Aggregation, CompareOptions, ComparedRun, Comparison, Delta, Metric, OutlierRule, aggregate,
     compare, deltas,
@@ -93,7 +101,8 @@ pub const HISTORY: &str = "edits";
 /// - `first_run` and `run_count`: the runs in this session, counted from 0,
 /// - `source_first_run`: the place of the first one in the record,
 /// - `title`, `comment`, `created`, `cpu`, `gpu` and `metadata`: what the record says about them.
-///   If it is a combined session itself, its metadata have a list of their own, counted from 0,
+///   If it is a combined session itself, its metadata have a list of their own, counted from 0.
+///   At most eight lists lie inside each other. A group below them is replaced by its sources,
 /// - [`parallel_group`](crate::session_json::PARALLEL_GROUP), only if a record was split and other
 ///   streams ran beside these runs in one recording. Its number is the same for all of them.
 ///
@@ -200,6 +209,17 @@ pub fn exclude(run: &Run, range: Window) -> Result<Vec<Run>> {
         parts.extend(keep(run, part, EditKind::Exclude, range)?);
     }
     Ok(parts)
+}
+
+/// [`extract`] for the parts that [`cut`] and [`exclude`] left of some runs, each with the index of
+/// the run it is from. The warnings say that they are older than the cut.
+pub fn extract_parts(session: &Session, parts: Vec<(usize, Run)>) -> Session {
+    let mut part = extract(session, parts);
+    let count = part.runs.len();
+    for warning in &mut part.warnings {
+        *warning = before_cut(warning, count);
+    }
+    part
 }
 
 /// A new session with the runs of all sessions, in their order.
@@ -370,15 +390,11 @@ pub fn warnings_for_run(source: &Session, index: usize) -> Vec<String> {
 /// Every name once, in the order in which they first appear. Blank ones say nothing, and case does
 /// not matter, as in the file names of Windows.
 fn distinct<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
-    let mut found: Vec<&str> = Vec::new();
-    for name in names {
-        let name = name.trim();
-        let known = |other: &&str| other.to_lowercase() == name.to_lowercase();
-        if !name.is_empty() && !found.iter().any(known) {
-            found.push(name);
-        }
-    }
-    found
+    let mut known = HashSet::new();
+    let names = names.into_iter().map(str::trim);
+    names
+        .filter(|name| !name.is_empty() && known.insert(name.to_lowercase()))
+        .collect()
 }
 
 /// A warning for every run that repeats an earlier one, as when a record is combined with a session

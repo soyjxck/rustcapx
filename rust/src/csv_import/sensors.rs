@@ -8,6 +8,7 @@ use super::row::cell;
 use crate::model::{Sample, SensorTrack};
 use csv::StringRecord;
 use std::collections::BTreeMap;
+use std::{iter, mem};
 
 /// The longest time without a sample while the readings stay the same.
 const REPEAT_S: f64 = 0.1;
@@ -188,8 +189,9 @@ impl SensorColumn {
 pub(super) struct Readings {
     /// The times of the rows that were kept.
     pub times: Vec<f64>,
-    /// What was read in them, row by row.
-    values: Vec<Option<f64>>,
+    /// What was read in them, by column and from its first reading on. FrameView has a column for
+    /// each of 64 processors, and those the PC does not have stay empty.
+    columns: Vec<Vec<Option<f64>>>,
     /// The time of the last row, if it only repeats the last kept one.
     repeated_s: Option<f64>,
 }
@@ -198,7 +200,7 @@ impl Readings {
     /// Adds a row. Readings that were not `polled` belong to their frames, and all of them stay.
     pub fn push(&mut self, time_s: f64, row: &[Option<f64>], polled: bool) {
         let is_near = |last_s: &f64| time_s - last_s <= REPEAT_S;
-        if polled && !self.times.is_empty() && self.values.ends_with(row) {
+        if polled && !self.times.is_empty() && self.ends_with(row) {
             if !self.times.last().is_some_and(is_near) {
                 self.finish();
             }
@@ -210,28 +212,49 @@ impl Readings {
         }
         self.finish();
         self.times.push(time_s);
-        self.values.extend_from_slice(row);
+        self.columns.resize_with(row.len(), Vec::new);
+        for (column, value) in self.columns.iter_mut().zip(row) {
+            if value.is_some() || !column.is_empty() {
+                column.push(*value);
+            }
+        }
+    }
+
+    /// Whether the last kept row has the same readings.
+    fn ends_with(&self, row: &[Option<f64>]) -> bool {
+        let last = self.columns.iter().map(|column| column.last().copied());
+        last.map(Option::flatten).eq(row.iter().copied())
     }
 
     /// Adds the last row, if it was not kept yet.
     pub fn finish(&mut self) {
         if let Some(time_s) = self.repeated_s.take() {
-            let columns = self.values.len() / self.times.len();
             self.times.push(time_s);
-            self.values
-                .extend_from_within(self.values.len() - columns..);
+            for column in &mut self.columns {
+                column.extend(column.last().copied());
+            }
         }
     }
 
-    /// The samples of one column in the order of time.
-    pub fn samples(&self, column: usize) -> Vec<Sample> {
-        let columns = self.values.len() / self.times.len().max(1);
-        let values = self.values.iter().skip(column).step_by(columns.max(1));
+    /// How many samples all columns with a reading have together.
+    pub fn cells(&self) -> usize {
+        let columns = self.columns.iter().filter(|column| !column.is_empty());
+        self.times.len() * columns.count()
+    }
+
+    /// Takes the samples of one column out, in the order of time. None without a reading.
+    pub fn take(&mut self, column: usize) -> Vec<Sample> {
+        let values = self.columns.get_mut(column).map(mem::take);
+        let values = values.unwrap_or_default();
+        if values.is_empty() {
+            return Vec::new();
+        }
+        let before = iter::repeat_n(None, self.times.len() - values.len());
         let mut samples: Vec<Sample> = self
             .times
             .iter()
-            .zip(values)
-            .map(|(&time_s, &value)| Sample { time_s, value })
+            .zip(before.chain(values))
+            .map(|(&time_s, value)| Sample { time_s, value })
             .collect();
         samples.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
         samples
@@ -246,14 +269,16 @@ pub(super) fn gpu_loads<'run>(
 ) -> BTreeMap<u32, f64> {
     let mut loads: BTreeMap<u32, (f64, u32)> = BTreeMap::new();
     for readings in runs {
-        for (column, value) in columns.iter().cycle().zip(&readings.values) {
-            let (Some(gpu), Some(value)) = (column.gpu, value) else {
+        for (column, values) in columns.iter().zip(&readings.columns) {
+            let Some(gpu) = column.gpu else {
                 continue;
             };
-            let (sum, count) = loads.entry(gpu).or_default();
-            if column.kind == "Load" {
-                *sum += value;
-                *count += 1;
+            for value in values.iter().flatten() {
+                let (sum, count) = loads.entry(gpu).or_default();
+                if column.kind == "Load" {
+                    *sum += value;
+                    *count += 1;
+                }
             }
         }
     }

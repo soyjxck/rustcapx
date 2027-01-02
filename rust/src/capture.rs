@@ -11,7 +11,7 @@
 //! are in the order of their presents, also where PresentMon wrote them in another one. A capture
 //! that goes wrong after its first frame still returns what it recorded, with a warning, and its
 //! `capture` entry in [`Session::metadata`] says how it ended.
-//! It identifies the console by file name, numeric PE file version (`presentmon_version`) and
+//! It identifies the console by file name, the version it was built as (`presentmon_version`) and
 //! whole-file SHA-256 (`presentmon_sha256`). Unknown values are null.
 
 mod console;
@@ -24,7 +24,11 @@ mod system;
 #[cfg(test)]
 mod tests;
 
-use crate::model::{Metadata, Run, Session};
+use crate::{
+    model::{Metadata, Run, Session},
+    native_capture::FREE_A_SESSION,
+    recording::{silence, spacing_s, uncovered},
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use chrono::{Local, SecondsFormat};
 use console::Console;
@@ -60,6 +64,8 @@ pub(crate) fn performance_clock_ms() -> Option<f64> {
 
 /// PresentMon has a line or two to say. More than this is not kept.
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+/// What it says if Windows has no room for its trace session, `ERROR_NO_SYSTEM_RESOURCES`.
+const NO_SESSION_LEFT: &str = "failed to start trace session: error code 1450";
 
 /// What to record, and with what.
 #[derive(Debug, Clone)]
@@ -109,6 +115,9 @@ impl CaptureHandle {
         let limit = time_limit(options.duration);
         let arguments = console.arguments(options.pid, &session, limit, options.pc_latency)?;
         let target = Target::open(options.pid)?;
+        // Each of them has a place that PresentMon may need.
+        #[cfg(windows)]
+        crate::native_capture::end_abandoned_sessions();
 
         // Once, on the bytes already read for option checks, before the trace or its clocks start.
         let identity = if monitor_only {
@@ -165,6 +174,10 @@ impl CaptureHandle {
     /// Ends the recording early. Returns at once; [`Self::try_finish`] has the result as soon as
     /// the last rows have arrived. Further calls change nothing.
     pub fn stop(&self) {
+        let now_s = performance_clock_ms().map(|ms| ms / 1e3);
+        let mut recorder = lock(&self.recorder);
+        recorder.stopped_s = recorder.stopped_s.or(now_s);
+        drop(recorder);
         // Without a receiver the capture has ended already.
         let _ = self.signals.send(Signal::Stop);
     }
@@ -300,7 +313,16 @@ fn conclude(
         outcome.end
     };
     let tally = mem::take(&mut recorder.tally);
+    let duration_s = options.duration.as_secs_f64();
     let covered_s = recorder.length_s();
+    // Every other reason for the end already says how far the frames reach.
+    let length_s = match end {
+        End::Full => Some(duration_s),
+        End::Stopped => recorder.stopped_after_s(),
+        _ => None,
+    };
+    let last_present_s = recorder.last_present_s();
+    let monitor_only = recorder.monitor_only;
     let runs = recorder.into_runs();
     let unreadable = tally.first_unreadable.map(|reason| {
         let rows = rows(tally.unreadable);
@@ -328,6 +350,12 @@ fn conclude(
         ));
         reasons.extend(broken_output(outcome));
         reasons.extend(unreadable);
+        if messages
+            .iter()
+            .any(|message| message.contains(NO_SESSION_LEFT))
+        {
+            reasons.push(format!("All trace sessions are taken. {FREE_A_SESSION}."));
+        }
         // Without a session nothing is left of it, whatever Windows answers for its name.
         let had_session = !messages
             .iter()
@@ -341,11 +369,18 @@ fn conclude(
         name => without_exe(name).to_owned(),
     };
 
-    let duration_s = options.duration.as_secs_f64();
     let mut warnings = Vec::new();
     warnings.extend(incomplete(end, outcome).map(|reason| {
         format!("The recording ends after {covered_s:.1} of {duration_s:.1} s: {reason}.")
     }));
+    // A monitoring has forgotten its first frames, and nobody evaluates it.
+    if !monitor_only {
+        warnings.extend(length_s.and_then(|length_s| {
+            let quiet_s = length_s - last_present_s;
+            silence(0.0, quiet_s, length_s, spacing_s(&run.frames))
+        }));
+        warnings.extend(describe_gaps(&runs));
+    }
     warnings.extend(lost_events(outcome, "frames may be missing or wrong"));
     if outcome.terminated {
         warnings.push("PresentMon had to be terminated. The last frames may be missing.".into());
@@ -537,6 +572,25 @@ fn exit_code(outcome: &Outcome) -> String {
         Some(code) => format!("exit code 0x{code:08X}"),
         None => "an unknown exit code".into(),
     }
+}
+
+/// A warning for every run with time between its frames that PresentMon said nothing about.
+fn describe_gaps(runs: &[Run]) -> Vec<String> {
+    let gaps = runs.iter().map(|run| uncovered(&run.frames)).enumerate();
+    gaps.filter(|(_, (gaps, _))| *gaps > 0)
+        .map(|(index, (gaps, gaps_s))| {
+            // A run that is taken out of the recording keeps the warning with its number.
+            let number = match runs.len() {
+                1 => String::new(),
+                _ => format!("Run {}: ", index + 1),
+            };
+            let plural = if gaps == 1 { "" } else { "s" };
+            format!(
+                "{number}PresentMon reported no frame for {gaps_s:.1} s, in {gaps} gap{plural}. \
+                 The results do not include this time, even if the game froze."
+            )
+        })
+        .collect()
 }
 
 fn describe_swap_chains(runs: &[Run]) -> String {

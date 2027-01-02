@@ -18,16 +18,38 @@ import verify_package as verify
 
 
 class WindowsReviewTests(unittest.TestCase):
-    def test_gnullvm_replaces_only_the_locked_import_library(self):
-        msvc = verify.windows_inventory(review.ROOT)
-        gnu = verify.windows_inventory(review.ROOT, llvm_mingw=True)
-        old = msvc.pop(verify.MSVC_CRATE)
-        new = gnu.pop(verify.GNULLVM_CRATE)
-        self.assertEqual(msvc, gnu)
-        locked = tomllib.loads((review.ROOT / "Cargo.lock").read_text("utf-8"))["package"]
-        checksum = next(p["checksum"] for p in locked if p.get("source") == review.REGISTRY
-                        and f"{p['name']} {p['version']}" == verify.GNULLVM_CRATE)
-        self.assertEqual(new, old | {"checksum": checksum})
+    def test_a_build_dependency_needs_a_script_or_another_live_edge(self):
+        def node(name, *edges):
+            return {"id": name, "deps": [{"pkg": target, "dep_kinds": [{"kind": kind}]}
+                                          for target, kind in edges]}
+
+        packages = [{"id": name, "name": name, "version": "1", "source": review.REGISTRY,
+                     "targets": [{"kind": ["lib"]}]} for name in ("rustcapx", "derive", "helper", "leaf")]
+        packages[0]["source"] = None
+        nodes = [node("rustcapx", ("derive", None), ("helper", "dev")),
+                 node("derive", ("helper", "build")), node("helper", ("leaf", None)), node("leaf")]
+        metadata = {"packages": packages, "workspace_members": ["rustcapx"], "resolve": {"nodes": nodes}}
+        self.assertEqual(review.reachable_packages(metadata), {"derive 1"})
+        packages[1]["targets"].append({"kind": ["custom-build"]})
+        all_three = {"derive 1", "helper 1", "leaf 1"}
+        self.assertEqual(review.reachable_packages(metadata), all_three)
+        packages[1]["targets"].pop()
+        nodes[0] = node("rustcapx", ("derive", None), ("helper", None))
+        self.assertEqual(review.reachable_packages(metadata), all_three)
+
+    def test_legacy_gnullvm_substitution_cannot_reuse_gpui_review(self):
+        with self.assertRaisesRegex(ValueError, "Windows import library substitution"):
+            verify.windows_inventory(review.ROOT, llvm_mingw=True)
+        replacement = json.loads((review.ROOT / "rust/notices/gnullvm.json").read_text("utf-8"))
+        self.assertEqual(replacement[verify.GNULLVM_CRATE]["checksum"],
+                         "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d")
+
+    def test_pinned_seahash_license_correction_cannot_drift(self):
+        manifest = json.loads((review.ROOT / "rust/notices/manifest.json").read_text("utf-8"))
+        item, = [item for item in manifest if "seahash-4.1.0" in item["crates"]]
+        for key in ("revision", "source", "published_revision", "sha256"):
+            with self.subTest(key), self.assertRaises(ValueError):
+                verify.supplements_for("seahash 4.1.0", [item | {key: "0" * len(item[key])}])
 
     def test_cache_override_is_explicit_and_cannot_force_a_zip_target(self):
         with mock.patch.object(review, "audit_cache") as audit:
@@ -37,18 +59,22 @@ class WindowsReviewTests(unittest.TestCase):
             review.main(["preview.zip", "--llvm-mingw"])
         self.assertEqual(err.exception.code, 2)
 
-    def test_reviewed_build_covers_locked_archives_and_upstream_revisions(self):
+    def test_gpui_inventory_retains_reviewed_archives_and_upstream_revisions(self):
         folder = review.ROOT / "rust/notices"
         reviewed = json.loads((folder / "windows.json").read_text("utf-8"))
         manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
-        locked = tomllib.loads((review.ROOT / "Cargo.lock").read_text("utf-8"))["package"]
-        hashes = {f"{p['name']} {p['version']}": p["checksum"] for p in locked if p.get("source") == review.REGISTRY}
-        self.assertEqual(len(reviewed), 163)
-        self.assertEqual(sum(p["role"] == "programs" for p in reviewed.values()), 137)
-        self.assertEqual(sum(len(p["files"]) for p in reviewed.values()), 440)
-        self.assertEqual(sum(len(p.get("mit_evidence", {})) for p in reviewed.values()), 24)
+        lock = tomllib.loads((review.ROOT / "Cargo.lock").read_text("utf-8"))["package"]
+        hashes = {label: pin.get("checksum", pin.get("source")) for label, pin in reviewed.items()}
+        locked = {verify.notice_label(pkg): pkg.get("checksum", pkg["source"]) for pkg in lock if "source" in pkg}
+        self.assertEqual({label: locked[label] for label in hashes}, hashes)
+        self.assertEqual(review.sha(json.dumps(hashes, sort_keys=True).encode()),
+                         "69cbd067269a40edc7f8d8161ec92e4c48d096888015a2e46e10108234782b02")
+        self.assertEqual(len(reviewed), 293)
+        self.assertEqual(sum(p["role"] == "programs" for p in reviewed.values()), 257)
+        self.assertEqual(sum("source" in p for p in reviewed.values()), 12)
+        self.assertEqual(sum(len(p["files"]) for p in reviewed.values()), 812)
+        self.assertEqual(sum(len(p.get("mit_evidence", {})) for p in reviewed.values()), 53)
         for label, pin in reviewed.items():
-            self.assertEqual(pin["checksum"], hashes[label])
             supplements = verify.supplements_for(label, manifest)
             self.assertEqual(set(supplements), {f for f in pin["files"] if f.startswith(("repo/", "component/"))})
             for path, item in supplements.items():
@@ -58,21 +84,66 @@ class WindowsReviewTests(unittest.TestCase):
                 if "evidence" in item:
                     self.assertIn(item["evidence"], pin["files"])
                     self.assertIn(item["selected"], review.MARKERS)
+        http_client = verify.notice_label(next(p for p in lock if p["name"] == "gpui_http_client"))
         for label, paths in {
+            http_client: ["src/async_body.rs#L12-L13", "component/isahc-LICENSE.txt"],
             "epaint 0.33.3": ["src/text/font.rs#L60-L61", "component/cosmic-text-LICENSE-MIT.txt"],
             "emath 0.33.3": ["src/ordered_float.rs#L131-L132"],
             "tempfile 3.27.0": ["src/spooled.rs#L219-L219"],
             "typenum 1.20.1": ["src/type_operators.rs#L105-L105", "src/type_operators.rs#L146-L146"],
             "image 0.25.10": ["src/lib.rs#L293-L298", "component/doc-comment-LICENSE.txt"],
             "serde_json 1.0.157": ["src/lexical/mod.rs#L1-L9"],
-            "tracing-core 0.1.37": ["src/spin/LICENSE"],
-            "memoffset 0.9.1": ["src/raw_field.rs#L1-L19"],
-            "winit 0.30.13": ["src/keyboard.rs#L3-L70"],
-            "cursor-icon 1.2.0": ["src/lib.rs#L34-L102"],
-            "cfg_aliases 0.2.2": ["NOTICES.md", "component/tectonic-NOTICE.txt"],
+            "libm 0.2.16": ["src/math/exp2.rs#L1-L25"],
+            "seahash 4.1.0": ["repo/seahash-LICENSE.txt"],
+            "accesskit_consumer 0.39.3": ["repo/accesskit-LICENSE-CHROMIUM.txt", "src/node.rs#L1-L9"],
+            "futures-channel 0.3.34": ["src/mpsc/queue.rs#L1-L26"],
             "zmij 1.0.23": ["component/zmij-cpp-LICENSE.txt", "README.md#L11-L14"],
         }.items():
             self.assertTrue(set(paths) <= reviewed[label]["files"].keys(), label)
+
+    @mock.patch.object(review, "windows_inventory", return_value={})
+    @mock.patch.object(verify, "windows_inventory", return_value={})
+    def test_gpui_requires_notice_review_before_cache_or_zip_inventory(self, _inventory, _cache):
+        lock = (review.ROOT / "Cargo.lock").read_text("utf-8")
+        with self.assertRaisesRegex(ValueError, "GPUI packaging is blocked"):
+            review.check_inventory("", lock, "0.5.1", {})
+        for mingw in (False, True):
+            with self.assertRaisesRegex(ValueError, "GPUI packaging is blocked"):
+                review.audit_cache(Path("unused"), llvm_mingw=mingw)
+
+    def test_same_version_notices_require_both_cargo_sources(self):
+        packages = tomllib.loads((review.ROOT / "Cargo.lock").read_text("utf-8"))["package"]
+        sources = [p["source"] for p in packages if p["name"] == "async-task" and p["version"] == "4.8.0"]
+        git, = [source for source in sources if source.startswith("git+")]
+        prefix = "async-task\t4.8.0\tprograms\tMIT\thttps://example.org\tLICENSE\t"
+        tsv = "\n".join([review.SOURCE_HEADER, prefix + review.REGISTRY, prefix + git])
+        registry_label = "async-task 4.8.0"
+        git_label = f"{registry_label} ({git})"
+        rows, locked = review.inventory_rows(tsv, packages)
+        self.assertEqual(set(rows), {registry_label, git_label})
+        self.assertEqual(locked[git_label]["source"], git)
+        self.assertEqual(locked[registry_label]["source"], review.REGISTRY)
+        for changed in (tsv.replace(git, review.REGISTRY), tsv.replace(git, git[:-1] + "0"),
+                        tsv.replace(review.SOURCE_HEADER, review.HEADER), tsv.replace(git, "")):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                review.inventory_rows(changed, packages)
+
+        # Inert texts and a synthetic review exercise the identity join only.
+        pins, notices = {}, {}
+        for label, row in rows.items():
+            text = f"distinct notice for {label}"
+            pins[label] = dict(role="programs", license="MIT", repository=row["repository"],
+                               source=row["source"], files={"LICENSE": review.sha(text.encode())})
+            notices[f"{label}, LICENSE"] = text
+        with mock.patch.object(verify, "windows_inventory", return_value=pins):
+            verify.check_reviewed_inventory(rows.values(), notices, review.ROOT)
+            with self.assertRaisesRegex(ValueError, "Missing reviewed dependencies"):
+                registry_notice = f"{registry_label}, LICENSE"
+                verify.check_reviewed_inventory([rows[registry_label]], {registry_notice: notices[registry_notice]},
+                                                review.ROOT)
+            notices[f"{git_label}, LICENSE"] = notices[f"{registry_label}, LICENSE"]
+            with self.assertRaisesRegex(ValueError, "Changed notice"):
+                verify.check_reviewed_inventory(rows.values(), notices, review.ROOT)
 
 
 class ReviewTests(unittest.TestCase):
@@ -84,7 +155,8 @@ class ReviewTests(unittest.TestCase):
         self.root = Path(folder.name)
         rust = review.ROOT / "rust"
         manifest = json.loads((rust / "notices/manifest.json").read_text("utf-8"))
-        pins = [item for item in manifest if "egui-0.33.3" in item["crates"]]
+        pins = [item | {"crates": ["egui-0.33.3", "epaint_default_fonts-0.33.3"]}
+                for item in manifest if "ecolor-0.33.3" in item["crates"]]
         host_files = ["fonts/HostGrotesk-Text.ttf", "fonts/HostGrotesk-Semibold.ttf"]
         for name in host_files + ["fonts/OFL-HostGrotesk.txt"] + ["notices/" + p["file"] for p in pins]:
             path = self.root / "rust" / name
@@ -125,7 +197,7 @@ class ReviewTests(unittest.TestCase):
             "helper\t0.33.3\tbuild only\tMIT/Apache-2.0\thttps://example.org\tLICENSE-MIT LICENSE-APACHE",
         ]
         host = (rust / "fonts/OFL-HostGrotesk.txt").read_text("utf-8").strip()
-        header = [f"Third-party licenses of RustCapX 0.2.0", verify.EFRAME_CHANGE]
+        header = ["Third-party licenses of RustCapX 0.2.0"]
         for path in verify.PORTABLE_NOTICES:
             body = (rust.parent / path).read_bytes()
             (self.root / path).write_bytes(body)
@@ -167,7 +239,6 @@ class ReviewTests(unittest.TestCase):
         data = self.files.copy()
         data["BUILD-INFO.txt"] = (f"RustCapX 0.2.0, {kind} preview\n"
                                   f"{target}\n"
-                                  f"{verify.EFRAME_CHANGE}\n"
                                   "Other C libraries linked statically: none\n").encode()
         data["DEPENDENCIES.tsv"] = ("\n".join(self.rows) + "\n").encode()
         data["THIRD-PARTY-LICENSES.txt"] = self.notices.encode()
@@ -285,7 +356,6 @@ class ReviewTests(unittest.TestCase):
         label = "helper 0.33.3, LICENSE-MIT"
         for old, new, reason in [
             ("none\n", "helper 0.33.3\n", "missing-text"),
-            (verify.EFRAME_CHANGE, "", "eframe change notice"),
             ("Host Grotesk Project Authors", "Unknown", "Host Grotesk"),
             (label, "helper 0.33.4, LICENSE-MIT", "Missing notice"),
             (label, label + "\n" + label, "Duplicate notice"),
@@ -365,7 +435,6 @@ class ReviewTests(unittest.TestCase):
     def test_new_static_library_needs_review(self):
         info = (b"RustCapX 0.2.0, signed preview\n"
                 b"Target: x86_64-pc-windows-msvc, release profile, static C runtime\n"
-                + verify.EFRAME_CHANGE.encode() + b"\n"
                 b"Other C libraries linked statically: static=thirdparty\n")
         with self.assertRaisesRegex(ValueError, "thirdparty"):
             review.review(self.package("signed", **{"BUILD-INFO.txt": info}))

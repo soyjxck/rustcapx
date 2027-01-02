@@ -11,13 +11,17 @@
 //! the target of its fan is a decision of the driver, which could know both without the card. So
 //! these two alone are no answer: the driver is opened again as if it had told nothing, and until
 //! then they are gaps like everything else.
+//!
+//! When no card answers, the session is given up at once. If only some cards fall silent, a new
+//! session is tried after a few seconds. It must still be able to read every card that was working.
+//! A card that needs a full restart of NVML may stay missing while the others answer.
 
-use super::{GB, Log, Source, gpu_name, track};
+use super::{Cause, GB, Log, Source, device_name, gpu_name, is_in_time, track};
 use crate::model::SensorTrack;
 use std::fmt;
 
-/// How long the driver is left alone after no card has answered. Every further attempt waits twice
-/// as long as the one before, until a card answers again.
+/// How long the driver is left alone after a card has not answered. Every further attempt waits
+/// twice as long as the one before, until it answers again.
 const RETRY_S: f64 = 5.0;
 
 /// Lets NVIDIA's loader in the system directory take the real NVML from any other folder. A
@@ -206,16 +210,54 @@ pub(super) struct Gpus<N, F> {
     session: Option<N>,
     cards: Vec<Card>,
     /// When the next session may be opened, if there is none.
-    retry_s: f64,
-    /// The pause after the next failure.
-    pause_s: f64,
+    retry: Retry,
+    /// The same for a session that replaces the current one. None as long as no card is lost.
+    renewal: Option<Retry>,
 }
 
 struct Card {
     identity: Identity,
     tracks: usize,
+    /// Its place among the devices of the log.
+    device: usize,
     /// Its place in the current session, None if that one does not have it.
     place: Option<usize>,
+    /// Whether it has ever told anything.
+    has_answered: bool,
+    /// Whether it had and did not when it was asked last.
+    is_lost: bool,
+}
+
+/// Attempts to open a session, with a longer pause after each one.
+struct Retry {
+    /// When the next one may be made.
+    next_s: f64,
+    /// The pause after that.
+    pause_s: f64,
+}
+
+impl Retry {
+    fn new() -> Self {
+        Self {
+            next_s: 0.0,
+            pause_s: RETRY_S,
+        }
+    }
+
+    /// Nobody tries again until the next pause is over.
+    fn wait(&mut self, now_s: f64) {
+        self.next_s = now_s + self.pause_s;
+        self.pause_s *= 2.0;
+    }
+}
+
+/// NVML may list a card whose driver has stopped reporting measurements.
+fn answers(session: &impl Nvml, place: usize) -> bool {
+    QUERIES.iter().any(|&query| {
+        let mut reading = Reading::default();
+        session.query(place, query, &mut reading);
+        reading.is_answer()
+    })
 }
 
 impl<N: Nvml, F: FnMut() -> Result<N, Refusal>> Gpus<N, F> {
@@ -225,8 +267,8 @@ impl<N: Nvml, F: FnMut() -> Result<N, Refusal>> Gpus<N, F> {
             open,
             session: None,
             cards: Vec::new(),
-            retry_s: 0.0,
-            pause_s: RETRY_S,
+            retry: Retry::new(),
+            renewal: None,
         };
         gpus.connect(log)?;
         if gpus.cards.is_empty() {
@@ -243,24 +285,35 @@ impl<N: Nvml, F: FnMut() -> Result<N, Refusal>> Gpus<N, F> {
         let Some(session) = &self.session else {
             return false;
         };
-        let is_answered = |place, query| {
-            let mut reading = Reading::default();
-            session.query(place, query, &mut reading);
-            reading.is_answer()
-        };
         let mut places = self.cards.iter().filter_map(|card| card.place);
-        places.any(|place| QUERIES.iter().any(|&query| is_answered(place, query)))
+        places.any(|place| answers(session, place))
     }
 
-    /// Opens a session and finds the cards of the last one in it.
+    /// Opens a session and finds the cards of the last one in it. The last one stays if this fails.
     fn connect(&mut self, log: &Log) -> Result<(), Refusal> {
-        for card in &mut self.cards {
-            card.place = None;
-        }
         let session = (self.open)()?;
         let mut found: Vec<(usize, Identity)> = session.cards().into_iter().enumerate().collect();
         found.sort_by(|(_, a), (_, b)| a.address.cmp(&b.address));
+        if self.session.is_some() {
+            // Keep the working handles and their indices until the new session proves usable.
+            // Even a successful open can return an incomplete list or silent handles.
+            for card in self
+                .cards
+                .iter()
+                .filter(|card| card.has_answered && !card.is_lost)
+            {
+                if !found
+                    .iter()
+                    .any(|(place, id)| *id == card.identity && answers(&session, *place))
+                {
+                    return Err(Refusal::Silent);
+                }
+            }
+        }
         self.session = Some(session);
+        for card in &mut self.cards {
+            card.place = None;
+        }
 
         for (place, identity) in found {
             let mut cards = self.cards.iter_mut();
@@ -269,11 +322,14 @@ impl<N: Nvml, F: FnMut() -> Result<N, Refusal>> Gpus<N, F> {
                 // Another card took its slot. That one must not go on with these tracks.
                 Some(_) => {}
                 None => {
-                    let tracks = log.add(sensors(self.cards.len(), &identity.address));
+                    let number = log.next_gpu();
                     self.cards.push(Card {
+                        tracks: log.add(sensors(number, &identity.address)),
+                        device: log.add_device(device_name(number)),
                         identity,
-                        tracks,
                         place: Some(place),
+                        has_answered: false,
+                        is_lost: false,
                     });
                 }
             }
@@ -284,15 +340,21 @@ impl<N: Nvml, F: FnMut() -> Result<N, Refusal>> Gpus<N, F> {
 
 impl<N: Nvml, F: FnMut() -> Result<N, Refusal>> Source for Gpus<N, F> {
     fn poll(&mut self, log: &Log) {
-        let is_paused = self.session.is_none() && log.now() < self.retry_s;
-        if self.session.is_none() && !is_paused {
-            // The cards have a gap until this works, whatever keeps it from working.
+        let polled_s = log.now();
+        let is_paused = self.session.is_none() && polled_s < self.retry.next_s;
+        let renew = self
+            .renewal
+            .as_ref()
+            .is_some_and(|retry| polled_s >= retry.next_s);
+        if (self.session.is_none() && !is_paused) || renew {
             let _ = self.connect(log);
         }
         let mut answered = false;
-        for card in &self.cards {
+        let mut heard = Vec::with_capacity(self.cards.len());
+        for card in &mut self.cards {
+            let asked_s = log.now();
             let known = self.session.as_ref().zip(card.place);
-            answered |= log.record(card.tracks, || {
+            let answers = log.record(card.tracks, || {
                 let mut reading = Reading::default();
                 if let Some((session, place)) = known {
                     // Every query can take a while, and nobody needs the rest after the end.
@@ -302,15 +364,40 @@ impl<N: Nvml, F: FnMut() -> Result<N, Refusal>> Source for Gpus<N, F> {
                 }
                 reading.values()
             });
+            answered |= answers;
+            card.has_answered |= answers;
+            card.is_lost = card.has_answered && !answers;
+            let silence = if !answers {
+                Some(Cause::Failed)
+            } else {
+                (!is_in_time(asked_s, log.now())).then_some(Cause::Late)
+            };
+            heard.push((card.device, silence));
         }
-        if answered {
-            self.pause_s = RETRY_S;
-        } else if !is_paused && !log.stopping() {
+        if log.stopping() {
+            // Not every card was asked everything.
+            return;
+        }
+        if !answered {
             // Not one answer from any card: the driver was restarted or removed, and what it handed
             // out to this session is worthless now.
             self.session = None;
-            self.retry_s = log.now() + self.pause_s;
-            self.pause_s *= 2.0;
+            self.renewal = None;
+            if !is_paused {
+                self.retry.wait(log.now());
+            }
+            return;
+        }
+        self.retry = Retry::new();
+        log.hear(polled_s, heard);
+        if !self.cards.iter().any(|card| card.is_lost) {
+            self.renewal = None;
+            return;
+        }
+        let renewal = self.renewal.get_or_insert_with(Retry::new);
+        if polled_s >= renewal.next_s {
+            // The card was lost just now, or the last session has not helped.
+            renewal.wait(log.now());
         }
     }
 }

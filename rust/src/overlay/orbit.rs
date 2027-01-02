@@ -7,15 +7,16 @@
 
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
+#[cfg(any(test, all(windows, feature = "desktop")))]
 use std::time::Duration;
 
-pub(super) const INTERVAL_S: RangeInclusive<u32> = 10..=3600;
-pub(super) const RADIUS_PX: RangeInclusive<u32> = 1..=32;
+pub(crate) const INTERVAL_S: RangeInclusive<u32> = 10..=3600;
+pub(crate) const RADIUS_PX: RangeInclusive<u32> = 1..=32;
 
 /// It is off until the user turns it on. A setting missing from a file takes its standard value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub(super) struct PixelOrbit {
+pub(crate) struct PixelOrbit {
     pub enabled: bool,
     /// Time between two moves.
     pub interval_s: u32,
@@ -46,6 +47,7 @@ impl PixelOrbit {
     /// How many pixels the HUD is away from its place at a time, across and down. That is never
     /// more than the radius or the `room` there is on the screen, so a HUD as wide as the screen
     /// only moves up and down.
+    #[cfg(any(test, all(windows, feature = "desktop")))]
     pub fn offset(self, time: Duration, room: [u32; 2]) -> [u32; 2] {
         let [columns, rows] = room.map(|room| u64::from(room.min(self.radius_px)) + 1);
         let last = columns * rows - 1;
@@ -63,6 +65,7 @@ impl PixelOrbit {
     }
 
     /// Time until the next move.
+    #[cfg(any(test, all(windows, feature = "desktop")))]
     pub fn wait(self, time: Duration) -> Duration {
         let interval = u64::from(self.interval_s);
         let next = (time.as_secs() / interval + 1) * interval;

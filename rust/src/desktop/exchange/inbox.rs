@@ -1,17 +1,68 @@
 //! Look up IDs in the last explicit listing, without opening any files.
 //! Only complete IDs from that listing reach the existing verification worker.
 use super::*;
+use crate::desktop::list;
 use crate::sync_folder::{MIN_DIGITS, State as Availability};
+use gpui::{ClipboardItem, ClipboardKind, ElementId, Stateful};
 
-pub(super) fn copy_id(ui: &mut Ui, id: &str) {
-    ui.monospace(id.get(..12).unwrap_or(id)).on_hover_text(id);
-    if ui
-        .add(secondary("Copy ID"))
-        .on_hover_text(format!("Copy all 64 characters\n{id}"))
-        .clicked()
-    {
-        ui.ctx().copy_text(id.to_owned());
+struct RecordId(String);
+
+impl Render for RecordId {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = colors(cx);
+        label(&self.0, 13., p.text)
+            .p(px(8.))
+            .bg(p.panel)
+            .rounded_md()
+            .border_1()
+            .border_color(p.border)
     }
+}
+
+pub(super) fn copy_id(
+    scope: impl Into<ElementId>,
+    id: &str,
+    lang: Language,
+    cx: &mut Context<Desktop>,
+) -> Stateful<Div> {
+    copy_id_at(scope, id, lang, true, cx)
+}
+
+fn copy_id_at(
+    scope: impl Into<ElementId>,
+    id: &str,
+    lang: Language,
+    tab_stop: bool,
+    cx: &mut Context<Desktop>,
+) -> Stateful<Div> {
+    let p = colors(cx);
+    let tooltip = id.to_owned();
+    let value = id.to_owned();
+    row()
+        .id(scope)
+        .child(
+            label(id.get(..12).unwrap_or(id), 13., p.text)
+                .id("prefix")
+                .tooltip(move |_, cx| cx.new(|_| RecordId(tooltip.clone())).into()),
+        )
+        .child(
+            button_with_context(
+                "copy",
+                lang.text("Copy ID"),
+                false,
+                true,
+                cx,
+                move |app, cx| {
+                    cx.write_clipboard(
+                        ClipboardKind::Standard,
+                        ClipboardItem::new_string(value.clone()),
+                    );
+                    app.inform(lang.text("Copied the full record ID."));
+                },
+            )
+            .aria_label(lang.message("Copy full record ID {}", [id.to_owned()]))
+            .tab_stop(tab_stop),
+        )
 }
 
 fn lookup<'a>(items: &'a [Item], query: &str) -> Result<&'a [Item], &'static str> {
@@ -34,58 +85,216 @@ fn lookup<'a>(items: &'a [Item], query: &str) -> Result<&'a [Item], &'static str
     }
 }
 
+const ROW_HEIGHT: f32 = 80.;
+
+impl State {
+    fn filter_inbox(&mut self, value: String) {
+        self.query = value.chars().take(128).collect();
+        self.inspected = None;
+    }
+}
+
 impl Desktop {
-    pub(super) fn exchange_inbox(&mut self, ui: &mut Ui) {
-        let pal = colors(ui);
-        let idle = self.can_exchange();
-        ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            section(ui, "Find a record");
-            if ui
-                .add_enabled(
-                    idle && self.exchange.folder.is_some(),
-                    secondary("Refresh list"),
-                )
-                .clicked()
-                && let Some(request) = self.exchange.begin_check()
-            {
-                self.jobs.push(Job::Exchange(request));
-            }
-        });
-        small(
-            ui,
-            "Open only trusted copies. RustCapX checks the contents against the ID when you open a file. Anyone can generate an ID.",
-        );
-        ui.horizontal_wrapped(|ui| {
-            let width = (ui.available_width() - 110.).clamp(160., 575.);
-            if ui
-                .add_enabled(
-                    idle && self.exchange.folder.is_some(),
-                    field(&mut self.exchange.query)
-                        .hint_text("Paste a record ID or its first 8+ characters")
-                        .desired_width(width)
-                        .char_limit(128),
-                )
-                .changed()
-            {
-                self.exchange.inspected = None;
-            }
-            if !self.exchange.query.is_empty() && ui.add_enabled(idle, secondary("Clear")).clicked()
-            {
-                self.exchange.query.clear();
-                self.exchange.inspected = None;
-            }
-        });
-        let (Some(listing), Some(folder)) = (&self.exchange.inbox, &self.exchange.folder) else {
-            small(ui, "Check the folder or refresh to load a local snapshot.");
+    fn receive_shared(&mut self, item: &Item, save_original: bool) {
+        if self.page != Page::Exchange || !self.can_exchange() || item.state.problem().is_some() {
             return;
+        }
+        let (Some(list), Some(folder)) = (&self.exchange.inbox, &self.exchange.folder) else {
+            return;
+        };
+        // The field may contain a prefix. Only submit the full ID of a currently listed match.
+        if !lookup(&list.items, &self.exchange.query).is_ok_and(|matches| matches.contains(item)) {
+            return;
+        }
+        let folder = folder.clone();
+        let id = item.id.clone();
+        let request = match item.kind {
+            Content::Summary => {
+                self.exchange.inspected = None;
+                Request::Inspect(folder, id)
+            }
+            Content::Archive if save_original => {
+                Request::Import(folder, id, self.prefs.recordings.clone())
+            }
+            Content::Archive => Request::Open(folder, id),
+        };
+        self.jobs.push(Job::Exchange(request));
+    }
+
+    /// Only the row that the keyboard is at has tab stops, so Tab leaves a long list.
+    fn exchange_entry(
+        &self,
+        index: usize,
+        item: &Item,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let lang = self.prefs.language;
+        let p = colors(cx);
+        let idle = self.can_exchange();
+        let archive = item.kind == Content::Archive;
+        let details = row()
+            .child(label(
+                lang.text(item.kind.label()),
+                14.,
+                if archive { p.gold } else { p.green },
+            ))
+            .child(copy_id_at(
+                ("exchange-copy-id", index),
+                &item.id,
+                lang,
+                active,
+                cx,
+            ))
+            .child(label(
+                lang.message("{} bytes", [item.bytes.to_string()]),
+                13.,
+                p.muted,
+            ));
+        let mut actions = row().w_full();
+        match item.state {
+            Availability::OnlineOnly => {
+                actions = actions.child(label(lang.text("Online only"), 13., p.gold));
+            }
+            Availability::WrongSize => {
+                actions = actions.child(label(lang.text("Wrong size"), 13., p.gold));
+            }
+            Availability::Local => {
+                let open = item.clone();
+                let read = if archive {
+                    lang.text("Open only")
+                } else {
+                    lang.text("Read summary")
+                };
+                actions = actions.child(
+                    button(
+                        ("exchange-read", index),
+                        read,
+                        false,
+                        idle,
+                        cx,
+                        move |app| app.receive_shared(&open, false),
+                    )
+                    .tab_stop(active),
+                );
+                if archive {
+                    let save = item.clone();
+                    actions = actions.child(
+                        button(
+                            ("exchange-import", index),
+                            lang.text("Save original"),
+                            false,
+                            idle,
+                            cx,
+                            move |app| app.receive_shared(&save, true),
+                        )
+                        .tab_stop(active),
+                    );
+                }
+            }
+        }
+        actions = actions.child(
+            label(
+                item.modified
+                    .as_deref()
+                    .unwrap_or(lang.text("Unknown date")),
+                13.,
+                p.muted,
+            )
+            .flex_1()
+            .min_w_0()
+            .truncate(),
+        );
+        col()
+            .id(("exchange-entry", index))
+            .aria_label(format!("{} {}", lang.text(item.kind.label()), item.id))
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .justify_center()
+            .gap(px(4.))
+            .border_b_1()
+            .border_color(p.border)
+            .child(details)
+            .child(actions)
+    }
+
+    pub(super) fn exchange_inbox(&self, cx: &mut Context<Self>) -> Div {
+        let lang = self.prefs.language;
+        let p = colors(cx);
+        let idle = self.can_exchange();
+        let folder = self.exchange.folder.is_some();
+        let mut panel = card(p)
+            .child(row().flex_wrap()
+                .child(heading(lang.text("Find a record"), p))
+                .child(button(
+                    "exchange-refresh", lang.text("Refresh list"), false, idle && folder, cx, Self::refresh_exchange,
+                )))
+            .child(label(
+                lang.text("Open only trusted copies. RustCapX checks the contents against the ID when you open a file. Anyone can generate an ID."),
+                13., p.muted,
+            ));
+        if !folder {
+            return panel.child(label(
+                lang.text("Choose a folder above to list its copies and search them by record ID."),
+                13.,
+                p.muted,
+            ));
+        }
+        // Typing only filters the list, so it may go on while a file is read or a capture runs.
+        let mut filter = row().w_full().flex_wrap().child(
+            input(
+                "exchange-query",
+                self.exchange.query.clone(),
+                lang.text("Paste a record ID or its first 8+ characters"),
+                cx,
+                |app, value| {
+                    if app.page == Page::Exchange && app.exchange.folder.is_some() {
+                        app.exchange.filter_inbox(value);
+                    }
+                },
+            )
+            .flex_1()
+            .min_w(px(160.))
+            .max_w(px(575.)),
+        );
+        if !self.exchange.query.is_empty() {
+            filter = filter.child(button(
+                "exchange-clear",
+                lang.text("Clear"),
+                false,
+                true,
+                cx,
+                |app| {
+                    app.exchange.filter_inbox(String::new());
+                },
+            ));
+        }
+        panel = panel.child(filter);
+        let Some(listing) = &self.exchange.inbox else {
+            return panel.child(label(
+                lang.text("Check the folder or refresh to load a local snapshot."),
+                13.,
+                p.muted,
+            ));
         };
         let count = |state| listing.items.iter().filter(|i| i.state == state).count();
         let local = count(Availability::Local);
         let online = count(Availability::OnlineOnly);
         let wrong = listing.items.len() - local - online;
-        small(ui, format!("{local} local   ·   {online} online only   ·   {wrong} wrong size   ·   {} skipped", listing.ignored))
-            .on_hover_text("Skipped entries include unrelated names, links and conflict copies. RustCapX leaves them in place.");
+        panel = panel.child(label(
+            lang.message(
+                "{} local   ·   {} online only   ·   {} wrong size   ·   {} skipped",
+                [local, online, wrong, listing.ignored].map(|n| n.to_string()),
+            ),
+            13.,
+            p.muted,
+        ));
+        if listing.ignored > 0 {
+            panel = panel.child(label(
+                lang.text("Skipped entries include unrelated names, links and conflict copies. RustCapX leaves them in place."),
+                13., p.muted,
+            ));
+        }
         for (total, state) in [
             (online, Availability::OnlineOnly),
             (wrong, Availability::WrongSize),
@@ -93,116 +302,66 @@ impl Desktop {
             if total > 0
                 && let Some(reason) = state.problem()
             {
-                ui.colored_label(pal.gold, reason);
+                panel = panel.child(label(lang.text(reason), 13., p.gold));
             }
         }
         let entries = match lookup(&listing.items, &self.exchange.query) {
             Ok(items) => items,
-            Err(reason) => {
-                ui.colored_label(pal.gold, reason);
-                return;
-            }
+            Err(reason) => return panel.child(label(lang.text(reason), 13., p.gold)),
         };
         if entries.is_empty() {
-            small(
-                ui,
-                "No copies found. After your sync app finishes, refresh this list.",
-            );
-            return;
+            return panel.child(label(
+                lang.text("No copies found. After your sync app finishes, refresh this list."),
+                13.,
+                p.muted,
+            ));
         }
         if entries.iter().any(|item| item.kind == Content::Archive) {
-            small(
-                ui,
-                format!(
+            panel = panel.child(label(
+                lang.message(
                     "Save original keeps every byte in {}. Open only loads known fields into memory. Saving that version later can omit newer fields.",
-                    self.prefs.recordings.display()
+                    [self.prefs.recordings.display().to_string()]
                 ),
+                13., p.muted,
+            ));
+        }
+        // A non-empty filter always resolves to one exact match or an error.
+        if let [item] = entries {
+            panel = panel.child(self.exchange_entry(0, item, true, cx));
+        } else {
+            panel = panel.child(
+                list::list(
+                    "exchange-inbox",
+                    lang.text("Shared copies"),
+                    entries.len(),
+                    (ROW_HEIGHT, 4),
+                    cx,
+                    |app, index, active, cx| {
+                        let item = app.exchange.inbox.as_ref()?.items.get(index)?;
+                        Some(app.exchange_entry(index, item, active, cx))
+                    },
+                )
+                .on_key("enter", |app, index| {
+                    let items = app.exchange.inbox.as_ref().map(|listing| &listing.items);
+                    if let Some(item) = items.and_then(|items| items.get(index)).cloned() {
+                        app.receive_shared(&item, false);
+                    }
+                }),
             );
         }
-        let wide = ui.available_width() >= 770.;
-        let row_height = if wide {
-            34.
-        } else {
-            68. + ui.spacing().item_spacing.y
-        };
-        egui::ScrollArea::vertical()
-            .id_salt(("inbound", !self.exchange.query.trim().is_empty()))
-            .max_height(260.)
-            .show_rows(ui, row_height, entries.len(), |ui, rows| {
-                for item in &entries[rows] {
-                    ui.push_id((&item.id, item.kind.label()), |ui| {
-                        let details = |ui: &mut Ui| {
-                            badge(
-                                ui,
-                                item.kind.label(),
-                                if item.kind == Content::Archive {
-                                    pal.gold
-                                } else {
-                                    pal.trace
-                                },
-                            );
-                            copy_id(ui, &item.id);
-                            small(ui, format!("{} bytes", item.bytes));
-                        };
-                        if !wide {
-                            ui.horizontal(details);
-                        }
-                        ui.horizontal(|ui| {
-                            if wide {
-                                details(ui);
-                            }
-                            if let Some(problem) = item.state.problem() {
-                                let state = if item.state == Availability::OnlineOnly {
-                                    "Online only"
-                                } else {
-                                    "Wrong size"
-                                };
-                                ui.colored_label(pal.gold, state).on_hover_text(problem);
-                            } else if item.kind == Content::Archive {
-                                if ui.add_enabled(idle, secondary("Open only")).clicked() {
-                                    self.jobs.push(Job::Exchange(Request::Open(
-                                        folder.clone(),
-                                        item.id.clone(),
-                                    )));
-                                }
-                                if ui.add_enabled(idle, secondary("Save original")).clicked() {
-                                    self.jobs.push(Job::Exchange(Request::Import(
-                                        folder.clone(),
-                                        item.id.clone(),
-                                        self.prefs.recordings.clone(),
-                                    )));
-                                }
-                            } else if ui.add_enabled(idle, secondary("Read summary")).clicked() {
-                                self.exchange.inspected = None;
-                                self.jobs.push(Job::Exchange(Request::Inspect(
-                                    folder.clone(),
-                                    item.id.clone(),
-                                )));
-                            }
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(
-                                        item.modified.as_deref().unwrap_or("Unknown date"),
-                                    )
-                                    .size(13.)
-                                    .color(pal.muted),
-                                )
-                                .truncate(),
-                            );
-                        });
-                    });
-                }
-            });
         if let Some((id, lines)) = &self.exchange.inspected {
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                section(ui, "Verified summary");
-                copy_id(ui, id);
-            });
+            let mut summary = col().gap(px(6.)).p(px(12.)).rounded_md().bg(p.tile).child(
+                row()
+                    .flex_wrap()
+                    .child(heading(lang.text("Verified summary"), p))
+                    .child(copy_id("exchange-verified-id", id, lang, cx)),
+            );
             for line in lines {
-                small(ui, line);
+                summary = summary.child(label(line, 13., p.text));
             }
+            panel = panel.child(summary);
         }
+        panel
     }
 }
 
@@ -285,6 +444,40 @@ mod tests {
                 .is_err()
         );
         assert_eq!(std::fs::metadata(&file).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn stale_or_unavailable_rows_cannot_queue_a_read() {
+        let mut app = Desktop::default();
+        app.navigate(Page::Exchange);
+        let folder = PathBuf::from("inbox");
+        app.exchange.select_folder(folder.clone());
+        let local = Item {
+            id: "ab".repeat(32),
+            kind: Content::Archive,
+            bytes: 42,
+            state: Availability::Local,
+            modified: None,
+        };
+        let online = Item {
+            id: "cd".repeat(32),
+            state: Availability::OnlineOnly,
+            ..local.clone()
+        };
+        app.exchange.inbox = Some(Listing {
+            path: folder,
+            items: vec![local.clone(), online.clone()],
+            ignored: 0,
+        });
+        app.exchange.inspected = Some(("prior".into(), vec![]));
+        app.exchange.filter_inbox(online.id[..8].into());
+        assert!(app.exchange.inspected.is_none());
+        app.receive_shared(&local, false);
+        app.receive_shared(&online, false);
+        assert!(!app.jobs.busy());
+        app.exchange.filter_inbox(local.id[..8].into());
+        app.receive_shared(&local, false);
+        assert!(app.jobs.editing());
     }
 
     #[test]

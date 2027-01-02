@@ -1,10 +1,14 @@
-//! Which tracks measure power, and which of them is the power of the graphics card.
+//! Which tracks measure power, and which of them is the power of the GPU that rendered the run.
 
+use super::gpus::{Loads, gpu};
 use crate::model::{Run, SensorTrack};
 
 /// A track that reads less than this many watts on average did not see a game rendered. It is the
 /// input of a meter without a cable or a sensor that the card does not have.
 const IDLE_W: f64 = 1.0;
+
+/// Neither did a GPU with a lower average load, whether another one is known or not.
+const UNUSED_PCT: f64 = 3.0;
 
 /// What names a track of a graphics card.
 const GPU: [&str; 7] = [
@@ -41,7 +45,12 @@ struct Candidate<'run> {
     mean_w: f64,
 }
 
-/// The track with the power of the graphics card that rendered the run.
+/// What the user should know about a recording without [`gpu_power`], although it has the power of
+/// a GPU.
+const POWER_OF_ANOTHER_GPU: &str = "FPS per 10 W is missing. The GPU that rendered the game \
+     reports no power here, only another one does. HWiNFO can add the reading.";
+
+/// The track with the power of the GPU that rendered the run. None if only other GPUs have one.
 ///
 /// Of several kinds of reading that is the first in this list: a meter at the card, the total board
 /// power, "GPU Power", the chip alone, a simulated board power. The rails, the memory and the limits
@@ -49,10 +58,15 @@ struct Candidate<'run> {
 /// driver feed to a secondary HWiNFO feed. Within one source prefer the card that
 /// drew the most. An idle or missing reading only counts without another.
 ///
+/// Before all that, the loads of the GPUs rule out those that did not render (see `gpus`). A meter
+/// counts whatever they say, because somebody connected it to the card under test.
+///
 /// The name of the track tells which reading it is. Another one can be passed to
 /// [`efficiency`](super::efficiency).
 pub fn gpu_power(run: &Run) -> Option<&SensorTrack> {
-    let candidates: Vec<Candidate> = run.sensors.iter().filter_map(Candidate::new).collect();
+    let loads = Loads::new(&run.sensors, average);
+    let mut candidates: Vec<Candidate> = run.sensors.iter().filter_map(Candidate::new).collect();
+    candidates.retain(|candidate| !candidate.is_ruled_out(&loads));
     let mut draws = std::collections::BTreeMap::new();
     for candidate in &candidates {
         let peak = draws.entry(candidate.device).or_insert(0_f64);
@@ -82,21 +96,49 @@ pub fn gpu_power(run: &Run) -> Option<&SensorTrack> {
     Some(best.track)
 }
 
+/// A sentence for a recording whose readings have the power of a GPU, but not of the busy one.
+pub(crate) fn note(tracks: &[SensorTrack]) -> Option<&'static str> {
+    let loads = Loads::new(tracks, average);
+    let candidates = tracks.iter().filter_map(Candidate::new);
+    let mut working = candidates
+        .filter(|candidate| candidate.mean_w >= IDLE_W)
+        .peekable();
+    let is_missing = working.peek().is_some()
+        && working.all(|candidate| {
+            candidate.source != Source::Meter
+                && candidate.device.is_some_and(|gpu| loads.rule_out(gpu))
+        });
+    is_missing.then_some(POWER_OF_ANOTHER_GPU)
+}
+
+/// The plain average of the readings in a track. None without one.
+fn average(track: &SensorTrack) -> Option<f64> {
+    let readings = track.samples.iter().filter_map(|sample| sample.value);
+    let (sum, count) = readings
+        .filter(|value| value.is_finite())
+        .fold((0.0, 0_u32), |(sum, count), value| (sum + value, count + 1));
+    (count > 0).then(|| sum / f64::from(count))
+}
+
 impl<'run> Candidate<'run> {
     /// None for a track that is not the power of a graphics card.
     fn new(track: &'run SensorTrack) -> Option<Self> {
         let watts_per_unit = watts_per_unit(track)?;
         let source = source(track)?;
-        let readings = track.samples.iter().filter_map(|sample| sample.value);
-        let (sum, count) = readings
-            .filter(|value| value.is_finite())
-            .fold((0.0, 0_u32), |(sum, count), value| (sum + value, count + 1));
         Some(Self {
             track,
             source,
-            device: device(track),
-            mean_w: watts_per_unit * sum / f64::from(count.max(1)),
+            device: gpu(track),
+            mean_w: watts_per_unit * average(track).unwrap_or_default(),
         })
+    }
+
+    /// Whether the loads say that this GPU did not render the run.
+    fn is_ruled_out(&self, loads: &Loads) -> bool {
+        self.source != Source::Meter
+            && self.device.is_some_and(|gpu| {
+                loads.of(gpu).is_some_and(|load| load < UNUSED_PCT) || loads.rule_out(gpu)
+            })
     }
 }
 
@@ -114,7 +156,7 @@ pub(super) fn watts_per_unit(track: &SensorTrack) -> Option<f64> {
     }
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(feature = "hud")]
 pub(crate) fn is_gpu_power(track: &SensorTrack) -> bool {
     watts_per_unit(track).is_some() && source(track).is_some()
 }
@@ -140,12 +182,4 @@ fn source(track: &SensorTrack) -> Option<Source> {
     } else {
         Source::Driver
     })
-}
-
-/// The device in a key such as `/gpu-nvidia/0/power/0`. None if the key names none, as those of
-/// other programs do.
-fn device(track: &SensorTrack) -> Option<&str> {
-    let kind = format!("/{}/", track.kind.to_ascii_lowercase());
-    let end = track.key.to_ascii_lowercase().find(&kind)?;
-    track.key.get(..end)
 }

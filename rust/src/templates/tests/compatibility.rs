@@ -64,6 +64,12 @@ fn compatibility_layout_scales() {
 
 #[test]
 #[ignore = "requires fixtures/overlay-templates"]
+fn compatibility_layout_layers() {
+    check_layers(&originals());
+}
+
+#[test]
+#[ignore = "requires fixtures/overlay-templates"]
 fn compatibility_layout_history() {
     check_history(
         &folder().join("Capture-Session.json"),

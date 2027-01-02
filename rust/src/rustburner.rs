@@ -79,7 +79,7 @@ fn now_ms() -> i64 {
 /// An explicitly chosen RustBurner feed for an application drawing its own
 /// RustCapX HUD texture. There is no capture, driver session or worker thread.
 /// Read this from a HUD worker a few times a second, off the presentation path.
-#[cfg(feature = "desktop")]
+#[cfg(feature = "hud")]
 pub struct HudFeed {
     index: u32,
     origin: Instant,
@@ -87,7 +87,7 @@ pub struct HudFeed {
     log: Log,
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(feature = "hud")]
 impl HudFeed {
     /// Select a RustBurner GPU. No Windows mapping is opened until the first sample.
     pub fn new(index: u32) -> anyhow::Result<Self> {
@@ -248,7 +248,7 @@ impl Log {
         notes
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "hud")]
     fn latest(&self) -> Vec<SensorTrack> {
         self.series
             .values()

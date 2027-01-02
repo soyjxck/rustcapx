@@ -2,7 +2,7 @@
 //! A capture can start before any frame and the largest swap chain may arrive later.
 //! In particular, the wall time of the first CSV line is not the frame's timestamp.
 use crate::capture::{CaptureHandle, CaptureOptions};
-use crate::model::{Run, SensorTrack, Session};
+use crate::model::{Frame, Run, SensorTrack, Session};
 use crate::native_capture::NativeCapture;
 use crate::{hwinfo, telemetry};
 use std::time::{Duration, Instant};
@@ -78,6 +78,57 @@ impl ActiveCapture {
             Self::Console(h) => h.try_finish(),
         }
     }
+}
+
+/// A frame time ends with a present. If a game stops presenting before the end of a recording, or
+/// only begins some time after its start, no frame time shows it, and this is all that tells.
+///
+/// The recording lasts `length_s`, with the first present after `before_s` and the last one
+/// `after_s` before its end. `frame_s` is the usual time of a frame.
+pub(crate) fn silence(before_s: f64, after_s: f64, length_s: f64, frame_s: f64) -> Option<String> {
+    // The edges of a recording lie somewhere between two presents. A slow game needs more time.
+    let usual_s = f64::max(0.5, 3.0 * frame_s);
+    let edges: Vec<String> = [("first", before_s), ("last", after_s)]
+        .into_iter()
+        .filter(|(_, silent_s)| *silent_s > usual_s)
+        .map(|(edge, silent_s)| format!("the {edge} {silent_s:.1}"))
+        .collect();
+    (!edges.is_empty()).then(|| {
+        format!(
+            "No frame came in {} of {length_s:.1} s. The results do not include this time, even if \
+             the game froze.",
+            edges.join(" and ")
+        )
+    })
+}
+
+/// The mean time from one frame to the next, 0 for a single one.
+pub(crate) fn spacing_s(frames: &[Frame]) -> f64 {
+    match frames {
+        [first, .., last] => (last.time_s - first.time_s) / (frames.len() - 1) as f64,
+        _ => 0.0,
+    }
+}
+
+/// The time between the frames of a run that no frame time covers, and in how many gaps.
+///
+/// PresentMon counts a present from the one before. But CX-PresentMon and newer builds of Intel
+/// forget a swap chain four seconds after its last present. Then the first one after a freeze gets
+/// no row, and the next row is counted from it. The graphs of the Compare page break at the same
+/// gaps.
+pub(crate) fn uncovered(frames: &[Frame]) -> (usize, f64) {
+    // A time can be that of the present or that of the work before it, so either of the two
+    // intervals may be the one that lies between.
+    let covered_s = |pair: &[Frame]| {
+        let intervals_ms = pair.iter().filter_map(|frame| frame.present_ms);
+        intervals_ms.fold(0.0, f64::max) / 1e3
+    };
+    let slack_s = 0.1 + 4.0 * spacing_s(frames);
+    frames
+        .windows(2)
+        .map(|pair| pair[1].time_s - pair[0].time_s - covered_s(pair))
+        .filter(|gap_s| *gap_s > slack_s)
+        .fold((0, 0.0), |(gaps, sum_s), gap_s| (gaps + 1, sum_s + gap_s))
 }
 
 /// Immutable provider choices made for one capture. Each source is independent.
@@ -298,6 +349,9 @@ impl Readings {
                     .push(format!("RustBurner unavailable. {error}")),
             }
         }
+        session
+            .warnings
+            .extend(crate::sensors::power_note(&tracks).map(str::to_owned));
         self.clock.attach(session, tracks, elapsed);
     }
 }
@@ -328,7 +382,60 @@ mod alignment;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Frame, Sample};
+    use crate::model::Sample;
+
+    #[test]
+    fn only_a_silence_longer_than_some_frames_is_reported() {
+        let told = |before_s, after_s, frame_s| {
+            let text = silence(before_s, after_s, 20.0, frame_s)?;
+            let (said, _) = text.split_once(" s. The results do not include")?;
+            Some(said.to_owned())
+        };
+        for usual in [(0.016, 0.01, 0.0167), (0.5, 0.5, 0.0), (1.9, 2.9, 1.0)] {
+            assert_eq!(told(usual.0, usual.1, usual.2), None, "{usual:?}");
+        }
+        // The last frame of a slow game can end after the recording.
+        assert_eq!(told(0.0, -7.0, 8.0), None);
+        for (before_s, after_s, said) in [
+            (0.0, 6.0, "No frame came in the last 6.0 of 20.0"),
+            (6.01, 0.0, "No frame came in the first 6.0 of 20.0"),
+            (
+                2.0,
+                3.0,
+                "No frame came in the first 2.0 and the last 3.0 of 20.0",
+            ),
+        ] {
+            assert_eq!(told(before_s, after_s, 0.0167).unwrap(), said);
+        }
+    }
+
+    #[test]
+    fn time_that_no_interval_covers_is_found_between_two_frames() {
+        // 50 FPS for two seconds, with the time at the start of the CPU work, then a pause.
+        let frames = |pause_s: f64, after_ms: Option<f64>| -> Vec<Frame> {
+            (0..100)
+                .map(|n| Frame {
+                    time_s: f64::from(n) * 0.02 + if n < 50 { 0.0 } else { pause_s },
+                    present_ms: if n == 50 { after_ms } else { Some(20.0) },
+                    ..Frame::default()
+                })
+                .collect()
+        };
+        assert_eq!(uncovered(&frames(0.0, Some(20.0))), (0, 0.0));
+        for after_ms in [Some(20.0), None] {
+            let (gaps, gap_s) = uncovered(&frames(5.0, after_ms));
+            assert_eq!(gaps, 1);
+            assert!((gap_s - 5.0).abs() < 1e-9, "{gap_s}");
+        }
+        // The freeze is a frame of its own, whether its time is that of the present or before.
+        assert_eq!(uncovered(&frames(5.0, Some(5_020.0))), (0, 0.0));
+        let mut early = frames(5.0, Some(20.0));
+        early[49].present_ms = Some(5_020.0);
+        assert_eq!(uncovered(&early), (0, 0.0));
+        for few in [&[][..], &early[..1]] {
+            assert_eq!(uncovered(few), (0, 0.0));
+        }
+    }
 
     #[test]
     fn rustburner_is_opt_in_and_replaces_duplicate_hardware_queries() {

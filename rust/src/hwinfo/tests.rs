@@ -569,6 +569,35 @@ mod readings {
         assert!(crate::sensors::gpu_power(&run).is_none());
     }
 
+    #[test]
+    fn the_memory_usage_of_a_radeon_is_no_unknown_unit() {
+        let pc = |unit, value| {
+            let usage = (OTHER, 0, "GPU Memory Usage", unit, value);
+            Pc::new(
+                &["dGPU [#0]: AMD Radeon RX 9070 XT"],
+                &[
+                    (USAGE, 0, "GPU Utilization", "%", 99.0),
+                    usage,
+                    (OTHER, 0, "GPU D3D Memory Dedicated", "MB", 5120.0),
+                ],
+            )
+        };
+        let load = ("GPU Core", "%", Some(99.0));
+        let used = ("GPU Dedicated Memory Used", "GB", Some(5.0));
+        let share = ("GPU Memory", "%", Some(35.0));
+        for (unit, value, expected, unknown) in [
+            // The size is known from a better reading, and this one is no load.
+            ("MB", 5524.0, vec![load, used], 0),
+            ("%", 35.0, vec![load, share, used], 0),
+            ("pages", 7.0, vec![load, used], 1),
+        ] {
+            let mut reader = reader(Selection::Hardware, &source(&pc(unit, value)));
+            let tracks = news(reader.sample_at(at(0), 0.0));
+            assert_eq!(values(&tracks), expected, "{unit}");
+            assert_eq!(reader.diagnostics.unknown_units, unknown, "{unit}");
+        }
+    }
+
     fn cores() -> Pc {
         Pc::new(
             &["CPU [#0]: hybrid"],
@@ -759,6 +788,35 @@ mod readings {
         assert_eq!(tracks[0].key, "/cpu-hwinfo/0/temperature/package-tctl-tdie");
         assert_eq!(tracks[5].key, "/gpu-hwinfo/1/temperature/core");
         assert_eq!(tracks[13].key, "/gpu-hwinfo/i0/temperature/core");
+    }
+
+    #[test]
+    fn cards_of_nvidia_have_the_first_numbers_as_in_the_other_readings() {
+        let pc = Pc::new(
+            &[
+                "dGPU [#0]: AMD Radeon RX 9070 XT",
+                "iGPU [#0]: AMD Radeon",
+                "dGPU [#1]: NVIDIA GeForce RTX 3060: ",
+            ],
+            &[
+                (POWER, 0, "GPU Power", "W", 290.0),
+                (POWER, 1, "GPU Power", "W", 15.0),
+                (POWER, 2, "GPU Power", "W", 11.5),
+            ],
+        );
+        let tracks = tracks(&pc, Selection::Hardware);
+        let found: Vec<_> = tracks
+            .iter()
+            .map(|track| (&*track.name, &*track.key, track.samples[0].value))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("GPU1 Power", "/gpu-hwinfo/0/power/power", Some(290.0)),
+                ("GPU Power", "/gpu-hwinfo/1/power/power", Some(11.5)),
+                ("GPU2 Power", "/gpu-hwinfo/i0/power/power", Some(15.0)),
+            ]
+        );
     }
 
     #[test]

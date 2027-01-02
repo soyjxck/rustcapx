@@ -4,7 +4,8 @@ use std::fmt;
 use std::io::Read;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
-use egui::{Align, Color32};
+use emath::Align;
+use epaint::Color32;
 use serde::de::{Error as _, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
@@ -456,7 +457,7 @@ pub(super) fn clean(text: &str, limit: usize) -> String {
         .chars()
         .filter(|&character| !is_hidden(character))
         .map(|character| match character {
-            // The fonts of egui have no filled circle, only this smaller one.
+            // The fonts of epaint have no filled circle, only this smaller one.
             '●' => '•',
             _ if character.is_control() || character.is_whitespace() => ' ',
             _ => character,

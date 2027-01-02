@@ -223,6 +223,8 @@ pub(super) struct Recorder {
     pid: u32,
     pub providers: Providers,
     pub ledger: Ledger,
+    /// The same calls for a preview, which cannot wait for the ledger.
+    pub preview: Ledger,
     /// Calls that a preview can show. It never gets less, whatever becomes of the calls.
     pub received: u64,
     /// Notices about lost events.
@@ -240,11 +242,30 @@ impl Recorder {
             pid,
             providers,
             ledger: Ledger::new(limit),
+            preview: Ledger::of_a_preview(),
             received: 0,
             losses: 0,
             unreadable: 0,
             fault: None,
         }
+    }
+
+    /// Tells when the recording begins and ends, see [`Ledger::begin`].
+    pub(super) fn begin(&mut self, since: i64, until: i64) {
+        self.ledger.begin(since, until);
+        self.preview.begin(since, until);
+    }
+
+    /// The recording ends here already, and so does its preview.
+    pub(super) fn cut(&mut self, until: i64) {
+        self.ledger.cut(until);
+        self.preview.cut(until);
+    }
+
+    /// Hands the ledger over. An event that comes even later finds one that takes nothing.
+    pub(super) fn take_ledger(&mut self) -> Ledger {
+        self.preview = Ledger::closed();
+        std::mem::replace(&mut self.ledger, Ledger::closed())
     }
 
     /// Takes over the start or return of a call of the target, or a notice about lost events.
@@ -271,6 +292,7 @@ impl Recorder {
             match read_start(event, &start, self.losses) {
                 Some(present) => {
                     let is_shown = self.ledger.start(present);
+                    self.preview.start(present);
                     self.received = self.received.wrapping_add(u64::from(is_shown));
                 }
                 None => {
@@ -288,7 +310,10 @@ impl Recorder {
             }
         } else if event.identity.id == stop.identity.id && subscription == Subscription::Calls {
             match read_stop(event, &stop, self.losses) {
-                Some(returned) => self.ledger.stop(returned),
+                Some(returned) => {
+                    self.ledger.stop(returned);
+                    self.preview.stop(returned);
+                }
                 None => self.unreadable += 1,
             }
         }

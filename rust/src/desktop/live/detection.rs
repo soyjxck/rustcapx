@@ -3,8 +3,12 @@
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
-use super::{Desktop, Ui, platform, small};
+use super::{Desktop, platform};
 use super::{Duration, Instant, Live, Plan, Preferences, Result, Source, ensure};
+#[cfg(windows)]
+use crate::desktop::ui::*;
+#[cfg(windows)]
+use gpui::{Context, Div, prelude::*};
 
 const POLL: Duration = Duration::from_millis(500);
 const STABLE: Duration = Duration::from_secs(1);
@@ -91,7 +95,26 @@ impl Live {
 
 #[cfg(windows)]
 impl Desktop {
-    pub(super) fn automatic_control(&mut self, ui: &mut Ui) {
+    fn set_automatic_monitor(&mut self, enabled: bool) {
+        self.live.disarm_detection();
+        if !enabled {
+            return;
+        }
+        let pid = self.live.target_pid(&self.prefs).ok();
+        if let Some(t) = self.live.targets.iter().find(|t| Some(t.pid) == pid)
+            && let Some(game) = platform::Game::selected(t)
+        {
+            self.live.watch = Some(Watch {
+                game,
+                selected: t.pid,
+                trigger: Trigger::default(),
+            });
+        } else {
+            self.fail(anyhow::anyhow!("Cannot verify the selected executable. Refresh Find windows and select the game again."));
+        }
+    }
+
+    pub(super) fn automatic_control(&mut self, cx: &mut Context<Self>) -> Div {
         let pid = self.live.target_pid(&self.prefs).ok();
         if self
             .live
@@ -101,42 +124,36 @@ impl Desktop {
         {
             self.live.disarm_detection();
         }
-        let target = self.live.targets.iter().find(|t| Some(t.pid) == pid);
-        let name = self
-            .live
-            .watch
-            .as_ref()
-            .map(|w| &w.game.name)
-            .or_else(|| target.map(|t| &t.name));
-        let mut enabled = self.live.watch.is_some();
-        let label = name.map_or_else(
+        let name = self.live.watch.as_ref().map(|w| &w.game.name).or_else(|| {
+            self.live
+                .targets
+                .iter()
+                .find(|t| Some(t.pid) == pid)
+                .map(|t| &t.name)
+        });
+        let title = name.map_or_else(
             || "Auto-monitor this session".into(),
             |name| format!("Auto-monitor {name} this session"),
         );
-        if ui.add_enabled(name.is_some(), egui::Checkbox::new(&mut enabled, label))
-            .on_hover_text("Choose a game with Find windows. While idle, RustCapX checks foreground focus twice a second, even when minimized.")
-            .changed()
-        {
-            if enabled {
-                if let Some(t) = target && let Some(game) = platform::Game::selected(t) {
-                    self.live.watch = Some(Watch { game, selected: t.pid, trigger: Trigger::default() });
-                    ui.ctx().request_repaint_after(POLL);
-                } else {
-                    self.fail(anyhow::anyhow!("Cannot verify the selected executable. Refresh Find windows and select the game again."));
-                }
-            } else {
-                self.live.disarm_detection();
-            }
-        }
-        if self.live.watch.is_some() {
-            small(
-                ui,
-                "Starts after 1 s in focus, once per process, including relaunches. No delay, sensors, OBS or saves. Stop disables it.",
-            );
-        }
+        let enabled = self.live.watch.is_some();
+        let hint = if enabled {
+            "Starts after 1 s in focus, once per process, including relaunches. No delay, sensors, OBS or saves. Stop disables it."
+        } else {
+            "Choose a game with Find windows. While idle, RustCapX checks foreground focus twice a second, even when minimized."
+        };
+        col()
+            .child(toggle(
+                "auto-monitor",
+                title,
+                enabled,
+                name.is_some(),
+                cx,
+                Self::set_automatic_monitor,
+            ))
+            .child(label(hint, 12., colors(cx).muted))
     }
 
-    pub(in crate::desktop) fn detect_game(&mut self, ctx: &egui::Context, closing: bool) {
+    pub(in crate::desktop) fn detect_game(&mut self, closing: bool) {
         let Some(watch) = self.live.watch.as_ref() else {
             return;
         };
@@ -149,8 +166,6 @@ impl Desktop {
             self.live.disarm_detection();
             return;
         }
-        // Keep a wakeup scheduled across monitor completion and minimization.
-        ctx.request_repaint_after(POLL + Duration::from_millis(50));
         let paused = self.live.busy()
             || self.modal()
             || self.screenshot.is_some()
